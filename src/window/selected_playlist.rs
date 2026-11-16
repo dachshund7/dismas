@@ -575,7 +575,12 @@ impl Window {
                         i18n("The name can't start with a dot, or have slashes or line breaks")
                     }
                     Err(NameError::TooLong) => i18n("The name is too long"),
-                    Err(NameError::Exists) => i18n("A playlist with this name already exists"),
+                    Err(NameError::Exists(playlists::Kind::Playlist)) => {
+                        i18n("A playlist with this name already exists")
+                    }
+                    Err(NameError::Exists(playlists::Kind::SmartPlaylist)) => {
+                        i18n("A smart playlist with this name already exists")
+                    }
                 };
                 error_label.set_label(&message);
                 error_label.set_visible(!message.is_empty());

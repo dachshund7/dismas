@@ -43,10 +43,6 @@ use crate::{
 
 // The version of the syntax that saved rules are written in, so that a
 // later one can read them as they were meant
-#[allow(
-    dead_code,
-    reason = "the smart playlists made by the user will save it"
-)]
 pub(crate) const SYNTAX_VERSION: u32 = 1;
 
 // How deep parentheses can go
@@ -142,10 +138,6 @@ impl Query {
 
     // The query written the way a saved rule keeps it, which reads back as
     // the same query, see `print`
-    #[allow(
-        dead_code,
-        reason = "the smart playlists made by the user will save their rules with it"
-    )]
     pub(crate) fn to_text(&self) -> String {
         print::query(&self.root, &self.directives)
     }

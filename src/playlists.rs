@@ -5,7 +5,10 @@
 // queue.m3u8, and the others in the playlists directory, one file for
 // each, named after the playlist. Functions taking a name take an empty
 // one for the queue. A shuffled playlist keeps its order from before, to
-// restore it, in a file of the same name in the unshuffled directory
+// restore it, in a file of the same name in the unshuffled directory. The
+// rules of the smart playlists made by the user are in the playlists
+// directory too, see `rule_files`, and share their names with the saved
+// playlists, see `name_taken()`
 
 use std::{
     borrow::Cow,
@@ -26,6 +29,28 @@ use crate::{
 
 const EXTENSION: &str = "m3u8";
 
+// What a file in the playlists directory holds, by its extension. A name
+// is one kind's, see `name_taken()`, but a file of each kind with one name
+// can still come about, from the trash or by hand; each is listed with its
+// kind, and has a file of its own
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Playlist,
+    // A smart playlist made by the user, see `rule_files`
+    SmartPlaylist,
+}
+
+impl Kind {
+    const ALL: [Self; 2] = [Self::Playlist, Self::SmartPlaylist];
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Playlist => EXTENSION,
+            Self::SmartPlaylist => "rule",
+        }
+    }
+}
+
 // Why a name can't be used for a new playlist
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NameError {
@@ -34,15 +59,12 @@ pub(crate) enum NameError {
     Invalid,
     // Longer than a file name can be
     TooLong,
-    Exists,
+    // A playlist or a smart playlist has it
+    Exists(Kind),
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     glib::user_data_dir().join("dismas")
-}
-
-fn playlists_dir() -> PathBuf {
-    data_dir().join("playlists")
 }
 
 // The file of a playlist, empty for the queue
@@ -56,28 +78,38 @@ fn unshuffled_path(name: &str) -> Option<PathBuf> {
 
 // The file of a playlist. The queue is outside the directory of the saved
 // playlists, so that it isn't listed with them, and can't have the name of
-// one. A name that can't be the name of a file of its own has no file:
-// names also come from the settings, and from an action that other programs
-// can activate over D-Bus, where "../x" or "/x" would reach other files
+// one
 fn path_in(dir: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty() {
         Some(dir.join(format!("queue.{EXTENSION}")))
-    } else if is_valid_name(name) {
-        Some(dir.join("playlists").join(format!("{name}.{EXTENSION}")))
+    } else {
+        file_in(dir, name, Kind::Playlist)
+    }
+}
+
+// The file of a saved playlist or of a smart playlist, in a data dir. A
+// name that can't be the name of a file of its own has no file: names also
+// come from the settings, and from an action that other programs can
+// activate over D-Bus, where "../x" or "/x" would reach other files. An
+// empty name has none either, as only the playlists have a queue
+pub(crate) fn file_in(dir: &Path, name: &str, kind: Kind) -> Option<PathBuf> {
+    if !name.is_empty() && is_valid_name(name) {
+        let file_name = format!("{name}.{}", kind.extension());
+        Some(dir.join("playlists").join(file_name))
     } else {
         warn!("Ignoring the playlist name {name:?}");
         None
     }
 }
 
-fn invalid_name(name: &str) -> std::io::Error {
+pub(crate) fn invalid_name(name: &str) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
         format!("Invalid playlist name {name:?}"),
     )
 }
 
-fn invalid_name_error(name: &str) -> glib::Error {
+pub(crate) fn invalid_name_error(name: &str) -> glib::Error {
     glib::Error::new(
         gio::IOErrorEnum::InvalidFilename,
         &format!("Invalid playlist name {name:?}"),
@@ -93,32 +125,63 @@ fn unreadable_error(name: &str) -> glib::Error {
 
 // The names of the saved playlists, in alphabetical order
 pub(crate) fn names() -> Vec<String> {
-    let mut names = names_in(&playlists_dir());
+    sorted_names_in(&data_dir(), Kind::Playlist)
+}
+
+// The names of the files of a kind in a data dir, in alphabetical order
+pub(crate) fn sorted_names_in(dir: &Path, kind: Kind) -> Vec<String> {
+    let mut names = names_in(&dir.join("playlists"), kind);
     names.sort_by_cached_key(|name| name.to_lowercase());
     names
 }
 
-// The names of the playlists with a file in a directory
-fn names_in(dir: &Path) -> Vec<String> {
+// The names of the files of a kind in a directory
+fn names_in(dir: &Path, kind: Kind) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == EXTENSION))
+        .filter(|path| path.extension().is_some_and(|ext| ext == kind.extension()))
         .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
         .filter(|name| is_valid_name(name))
         .collect()
 }
 
+// Whether a saved playlist has the name; a smart playlist's doesn't count,
+// as the callers go on to the playlist's file
 pub(crate) fn exists(name: &str) -> bool {
-    !name.is_empty() && playlist_path(name).is_some_and(|path| path.is_file())
+    exists_in(&data_dir(), name)
+}
+
+fn exists_in(dir: &Path, name: &str) -> bool {
+    !name.is_empty() && path_in(dir, name).is_some_and(|path| path.is_file())
+}
+
+// Which kind of playlist has the name, if one has: the saved playlists and
+// the smart playlists are listed together, and a name is one's or the
+// other's
+pub(crate) fn name_taken(name: &str) -> Option<Kind> {
+    name_taken_in(&data_dir(), name)
+}
+
+fn name_taken_in(dir: &Path, name: &str) -> Option<Kind> {
+    if name.is_empty() {
+        return None;
+    }
+    Kind::ALL
+        .into_iter()
+        .find(|&kind| file_in(dir, name, kind).is_some_and(|path| path.is_file()))
 }
 
 // Whether the name, without surrounding spaces, can be used for a new
-// playlist; it's also the name of the file
+// playlist or smart playlist; it's also the name of the file
 pub(crate) fn check_name(name: &str) -> Result<(), NameError> {
+    check_name_in(&data_dir(), name)
+}
+
+fn check_name_in(dir: &Path, name: &str) -> Result<(), NameError> {
     let name = name.trim();
     if name.is_empty() {
         Err(NameError::Empty)
@@ -126,8 +189,8 @@ pub(crate) fn check_name(name: &str) -> Result<(), NameError> {
         Err(NameError::Invalid)
     } else if !fits_file_name(name) {
         Err(NameError::TooLong)
-    } else if exists(name) {
-        Err(NameError::Exists)
+    } else if let Some(kind) = name_taken_in(dir, name) {
+        Err(NameError::Exists(kind))
     } else {
         Ok(())
     }
@@ -137,12 +200,18 @@ fn is_valid_name(name: &str) -> bool {
     !name.starts_with('.') && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
 }
 
-// File names are limited to 255 bytes, and the playlist is written to a
+// File names are limited to 255 bytes, and a file is written to a
 // temporary file first, whose name GLib makes by adding ".XXXXXX" to the
-// file's own, e.g. "Mix.m3u8.A1B2C3"
+// file's own, e.g. "Mix.m3u8.A1B2C3". A name is checked for the longer
+// extension, as either kind can take it
 fn fits_file_name(name: &str) -> bool {
     const TEMPORARY_SUFFIX: &str = ".XXXXXX";
-    name.len() + ".".len() + EXTENSION.len() + TEMPORARY_SUFFIX.len() <= 255
+    let extension = Kind::ALL
+        .map(|kind| kind.extension().len())
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    name.len() + ".".len() + extension + TEMPORARY_SUFFIX.len() <= 255
 }
 
 // Creates an empty playlist; the name has been checked with `check_name()`
@@ -257,7 +326,7 @@ pub(crate) fn retain_unshuffled(names: &[String]) {
 
 fn retain_unshuffled_in(dir: &Path, names: &[String]) {
     let unshuffled_dir = dir.join("unshuffled");
-    for name in names_in(&unshuffled_dir.join("playlists")) {
+    for name in names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {
         if !names.contains(&name)
             && let Some(path) = path_in(&unshuffled_dir, &name)
             && let Err(e) = remove_if_exists(&path)
@@ -619,9 +688,10 @@ fn folded(name: &str) -> String {
 }
 
 // A name for a new playlist, from the name of a file: without the
-// characters a name can't have, and numbered if it's taken
+// characters a name can't have, and numbered if a playlist or a smart
+// playlist has it
 pub(crate) fn free_name(name: &str) -> String {
-    free_name_among(name, exists)
+    free_name_among(name, |name| name_taken(name).is_some())
 }
 
 fn free_name_among(name: &str, taken: impl Fn(&str) -> bool) -> String {
@@ -933,7 +1003,7 @@ fn write_path(path: &Path, files: &[gio::File]) -> Result<(), glib::Error> {
 
 // Writes a new file as `write_path()` writes a playlist's, but not over a
 // file that came to have its name, which fails as `AlreadyExists`
-fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         glib::mkdir_with_parents(dir, 0o700);
     }
@@ -2030,6 +2100,53 @@ mod tests {
         assert_eq!(check_name(&"x".repeat(243)), Ok(()));
         assert_eq!(check_name(&"x".repeat(244)), Err(NameError::TooLong));
         assert!(is_valid_name("Road trip: 2026 (best)"));
+    }
+
+    #[test]
+    fn playlists_and_smart_playlists_share_their_names() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        write_path(&path_in(&dir, "Mix").unwrap(), &[]).unwrap();
+        // Only whether the file is there counts
+        std::fs::write(file_in(&dir, "Bach", Kind::SmartPlaylist).unwrap(), "").unwrap();
+
+        assert_eq!(name_taken_in(&dir, "Mix"), Some(Kind::Playlist));
+        assert_eq!(name_taken_in(&dir, "Bach"), Some(Kind::SmartPlaylist));
+        assert_eq!(name_taken_in(&dir, "Handel"), None);
+        assert_eq!(name_taken_in(&dir, ""), None);
+        assert_eq!(
+            check_name_in(&dir, " Bach "),
+            Err(NameError::Exists(Kind::SmartPlaylist))
+        );
+        assert_eq!(
+            check_name_in(&dir, "Mix"),
+            Err(NameError::Exists(Kind::Playlist))
+        );
+        assert_eq!(check_name_in(&dir, "Handel"), Ok(()));
+        let taken = |name: &str| name_taken_in(&dir, name).is_some();
+        assert_eq!(free_name_among("Bach", taken), "Bach 2");
+
+        // The callers of `exists()` go on to the playlist's file, which a
+        // smart playlist doesn't have
+        assert!(exists_in(&dir, "Mix"));
+        assert!(!exists_in(&dir, "Bach"));
+        assert_eq!(sorted_names_in(&dir, Kind::Playlist), ["Mix"]);
+        assert_eq!(sorted_names_in(&dir, Kind::SmartPlaylist), ["Bach"]);
+        // The queue isn't a smart playlist, and a smart playlist named
+        // "queue" is one like any other
+        assert_eq!(file_in(&dir, "", Kind::SmartPlaylist), None);
+        assert_ne!(
+            file_in(&dir, "queue", Kind::SmartPlaylist),
+            path_in(&dir, "")
+        );
+
+        // A file of each kind with one name, as from the trash, is listed
+        // with each, and the playlist's file is still its own
+        std::fs::write(file_in(&dir, "Mix", Kind::SmartPlaylist).unwrap(), "").unwrap();
+        assert_eq!(name_taken_in(&dir, "Mix"), Some(Kind::Playlist));
+        assert_eq!(sorted_names_in(&dir, Kind::SmartPlaylist), ["Bach", "Mix"]);
+        assert_eq!(load_in(&dir, "Mix"), Some(Vec::new()));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

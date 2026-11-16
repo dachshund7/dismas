@@ -35,6 +35,11 @@ mod push_bin;
 mod queue_row;
 mod resume_point;
 mod reveal_bin;
+#[allow(
+    dead_code,
+    reason = "the Playlists page will list the smart playlists made by the user"
+)]
+mod rule_files;
 mod sandbox;
 mod search;
 mod search_query;
