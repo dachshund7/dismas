@@ -4,7 +4,8 @@
 //! A query written back as text, the way a saved rule keeps it: names in
 //! lowercase, `=` for `==`, `-field:=x` for `field:!=x`, quotes only where
 //! they're needed, parentheses only where OR needs them, and the
-//! directives at the end. Reading it gives the same query again
+//! directives at the end, always with `by:`, and with `year` as
+//! `recorded`, which it stands for. Reading it gives the same query again
 
 use itertools::Itertools;
 
@@ -28,9 +29,7 @@ pub(super) fn query(root: &Node, directives: &Directives) -> String {
         };
         parts.push(format!("limit:{limit}"));
     }
-    if let Some(by) = directives.by {
-        parts.push(format!("by:{}", by.name()));
-    }
+    parts.push(format!("by:{}", directives.by.name()));
     parts.join(" ")
 }
 

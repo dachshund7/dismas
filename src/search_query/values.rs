@@ -5,11 +5,14 @@
 //! catalogue numbers and paths, as a search writes them and as the fields
 //! of a track keep them
 
-use std::{borrow::Cow, cell::RefCell};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+};
 
 use gtk::glib;
 
-use super::{Field, Op, ProblemKind, Test};
+use super::{Field, Kind, Op, ProblemKind, Test};
 use crate::{audio::normalize_search_text, catalogue, tag_date::TagDate};
 
 // Numbers between two bounds, both included; a missing one is open
@@ -25,13 +28,30 @@ impl NumberRange {
     }
 }
 
+// A value at the end of the search, where a range whose end is still
+// being typed reads as open, see `numbers()`, and whether one did, which
+// the search keeps as it reads
+#[derive(Default)]
+struct AtEnd {
+    opened: Cell<bool>,
+}
+
+impl AtEnd {
+    fn open(at_end: Option<&Self>) {
+        if let Some(at_end) = at_end {
+            at_end.opened.set(true);
+        }
+    }
+}
+
 // The test of a field of numbers, or of lengths, which `parse` reads.
-// While a range is typed at the end of the search, an upper bound below
-// the lower one reads as open, as "1960..1" is on its way to "1960..1970"
-pub(super) fn numbers(
+// While a range is typed at the end of the search (`at_end`), an upper
+// bound below the lower one reads as open, as "1960..1" is on its way to
+// "1960..1970"
+fn numbers(
     op: Op,
     value: &str,
-    at_end: bool,
+    at_end: Option<&AtEnd>,
     parse: impl Fn(&str) -> Option<i64>,
     error: ProblemKind,
 ) -> Result<Test, ProblemKind> {
@@ -63,6 +83,36 @@ pub(super) fn numbers(
     Ok(Test::Numbers(NumberRange { lo, hi }))
 }
 
+// The test of a field whose values have an order, from what follows its
+// operator, and whether it's a range whose end reads as open, as it's still
+// being typed at the end of the search (`at_end`), see `numbers()`; none
+// for a field of text or of paths
+pub(super) fn ordered(
+    field: Field,
+    op: Op,
+    value: &str,
+    at_end: bool,
+) -> Option<(Result<Test, ProblemKind>, bool)> {
+    let end = AtEnd::default();
+    let at_end = at_end.then_some(&end);
+    let test = match field.kind() {
+        Kind::Number => numbers(op, value, at_end, number, ProblemKind::NotANumber(field)),
+        Kind::Duration => durations(field, op, value, at_end),
+        Kind::Date => dates(field, op, value, at_end),
+        Kind::Catalogue => catalogue(op, value, at_end),
+        Kind::Text | Kind::Path => return None,
+    };
+    Some((test, end.opened.get()))
+}
+
+// A range as it reads while its end is still being typed: from its start,
+// with no end, e.g. "1960.." for "1960..1"
+pub(super) fn open_range(value: &str) -> String {
+    value
+        .split_once("..")
+        .map_or_else(|| value.to_string(), |(from, _)| format!("{from}.."))
+}
+
 pub(super) fn number(s: &str) -> Option<i64> {
     s.parse().ok()
 }
@@ -73,12 +123,13 @@ pub(super) fn number(s: &str) -> Option<i64> {
 fn open_if_reversed<T>(
     end: &mut Option<T>,
     reversed: bool,
-    at_end: bool,
+    at_end: Option<&AtEnd>,
 ) -> Result<(), ProblemKind> {
     if reversed {
-        if !at_end {
+        if at_end.is_none() {
             return Err(ProblemKind::ReversedRange);
         }
+        AtEnd::open(at_end);
         *end = None;
     }
     Ok(())
@@ -143,16 +194,19 @@ fn duration_being_typed(s: &str) -> bool {
 // reads as open, as a reversed one does in `numbers()`, and a length on its
 // own is `Incomplete`, which leaves it out until it's whole, as `dates()`
 // does with a date
-pub(super) fn durations(
+fn durations(
     field: Field,
     op: Op,
     value: &str,
-    at_end: bool,
+    at_end: Option<&AtEnd>,
 ) -> Result<Test, ProblemKind> {
-    let typing = |s: &str| at_end && duration_being_typed(s);
+    let typing = |s: &str| at_end.is_some() && duration_being_typed(s);
     let value = match value.split_once("..") {
         Some(("", hi)) if typing(hi) => return Err(ProblemKind::Incomplete),
-        Some((lo, hi)) if typing(hi) => Cow::Owned(format!("{lo}..")),
+        Some((lo, hi)) if typing(hi) => {
+            AtEnd::open(at_end);
+            Cow::Owned(format!("{lo}.."))
+        }
         None if typing(value) => return Err(ProblemKind::Incomplete),
         _ => Cow::Borrowed(value),
     };
@@ -366,8 +420,8 @@ fn whole_date(s: &str) -> Option<TagDate> {
 // still being typed, see `date_being_typed()`, a range's end reads as open,
 // as a reversed one does in `numbers()`, and a date on its own is
 // `Incomplete`, which leaves it out until it's whole
-pub(super) fn dates(field: Field, op: Op, value: &str, at_end: bool) -> Result<Test, ProblemKind> {
-    let typing = |s: &str| at_end && date_being_typed(s);
+fn dates(field: Field, op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, ProblemKind> {
+    let typing = |s: &str| at_end.is_some() && date_being_typed(s);
     let error = |s: &str| {
         if typing(s) {
             ProblemKind::Incomplete
@@ -385,7 +439,10 @@ pub(super) fn dates(field: Field, op: Op, value: &str, at_end: bool) -> Result<T
         };
         let from = bound(from)?;
         let until = match bound(until_text) {
-            Err(_) if typing(until_text) => None,
+            Err(_) if typing(until_text) => {
+                AtEnd::open(at_end);
+                None
+            }
             until => until?,
         };
         if from.is_none() && until.is_none() {
@@ -453,7 +510,7 @@ enum CatalogueNumberTest {
     Range(Option<u32>, Option<u32>),
 }
 
-pub(super) fn catalogue(op: Op, value: &str, at_end: bool) -> Result<Test, ProblemKind> {
+fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, ProblemKind> {
     let error = || ProblemKind::NotACatalogueNumber;
     if !matches!(op, Op::Contains | Op::Equals) {
         return Err(ProblemKind::CantCompare(Field::Catalogue));
@@ -619,7 +676,7 @@ mod tests {
 
     #[test]
     fn catalogue_numbers_match_by_their_parts() {
-        let test = |value: &str| match catalogue(Op::Contains, value, false).unwrap() {
+        let test = |value: &str| match catalogue(Op::Contains, value, None).unwrap() {
             Test::Catalogue(test) => test,
             _ => unreachable!(),
         };
@@ -634,9 +691,9 @@ mod tests {
         assert!(test("bwv1046..1051").matches("bwv 1050"));
         assert!(!test("bwv1046..1051").matches("bwv 1052"));
         assert!(test("bwv1046..").matches("bwv 1080"));
-        assert!(catalogue(Op::Contains, "nothing", false).is_err());
+        assert!(catalogue(Op::Contains, "nothing", None).is_err());
         assert_eq!(
-            catalogue(Op::Contains, "bwv1051..1046", false),
+            catalogue(Op::Contains, "bwv1051..1046", None),
             Err(ProblemKind::ReversedRange)
         );
     }

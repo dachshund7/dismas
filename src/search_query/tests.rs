@@ -330,6 +330,26 @@ fn a_date_still_being_typed_is_left_out() {
 }
 
 #[test]
+fn a_range_still_being_typed_is_open_in_a_search_only() {
+    for (text, printed) in [
+        ("track:5..1", "track:5.. by:work"),
+        ("year:1980..19", "year:1980.. by:work"),
+        ("released:1986..1985", "released:1986.. by:work"),
+        ("length:3:00..4:", "length:3:00.. by:work"),
+        ("catalogue:bwv1046..10", "catalogue:bwv1046.. by:work"),
+    ] {
+        // A search reads it as open, and a rule printed from the search
+        // keeps it so, with the directives after it
+        let query = search(text);
+        assert!(query.problems().is_empty(), "{text}");
+        assert_eq!(query.to_text(), printed, "{text}");
+        assert_eq!(rule(printed).root, query.root, "{text}");
+        // A rule is saved as it is
+        assert_eq!(kinds(&rule(text)), [ProblemKind::Incomplete], "{text}");
+    }
+}
+
+#[test]
 fn lengths_are_compared_in_seconds() {
     let candidate = track("", BACH);
     assert!(finds("length:>5min", &candidate));
@@ -576,6 +596,8 @@ fn rules_refuse_what_a_search_lets_through() {
         "limit:0",
         "limit:many",
         "by:composer",
+        "by:whole",
+        "is:missing",
     ] {
         assert!(rule(text).has_errors(), "{text}");
     }
@@ -585,16 +607,30 @@ fn rules_refuse_what_a_search_lets_through() {
 }
 
 #[test]
+fn is_missing_is_only_for_the_queue() {
+    // It finds tracks of the queue whose files are gone, which the library
+    // never has
+    assert!(!search("is:missing").has_errors());
+    assert_eq!(kinds(&rule("is:missing")), [ProblemKind::MissingInRule]);
+    assert_eq!(
+        kinds(&rule("bach -is:missing")),
+        [ProblemKind::MissingInRule]
+    );
+}
+
+#[test]
 fn rules_take_directives() {
     let query = rule("composer:bach sort:-released,album pick:-year limit:1h30min by:album");
     assert!(query.problems().is_empty(), "{:?}", query.problems());
     assert_eq!(query.root, search("composer:bach").root);
     let directives = query.directives();
+    // The dates go by the albums' dates, as the Sort menu's sorts do, and
+    // `year` is the Recorded sort, as `year:` goes on to its dates
     assert_eq!(
         directives.sort,
         [
             SortKey {
-                by: SortBy::Field(Field::Released),
+                by: SortBy::Date(DateKind::Released),
                 descending: true
             },
             SortKey {
@@ -606,22 +642,100 @@ fn rules_take_directives() {
     assert_eq!(
         directives.pick,
         [SortKey {
-            by: SortBy::Year,
+            by: SortBy::Date(DateKind::Recorded),
             descending: true
         }]
     );
     assert_eq!(directives.limit, Some(Limit::Duration(5400)));
-    assert_eq!(directives.by, Some(Unit::Album));
+    assert_eq!(directives.by, Unit::Album);
     assert_eq!(
         rule("limit:100").directives().limit,
         Some(Limit::Count(100))
+    );
+    assert_eq!(
+        rule("sort:-added,length").directives().sort,
+        [
+            SortKey {
+                by: SortBy::Field(Field::Added),
+                descending: true
+            },
+            SortKey {
+                by: SortBy::Field(Field::Length),
+                descending: false
+            }
+        ]
     );
     // Text fields other than the queue's sorts don't sort
     assert!(rule("sort:genre").has_errors());
 }
 
-// Every kind of node, as a rule could be written
-const CORPUS: [&str; 18] = [
+#[test]
+fn year_sorts_as_recorded() {
+    assert_eq!(
+        rule("sort:year pick:-YEAR").directives(),
+        rule("sort:recorded pick:-recorded").directives()
+    );
+    assert_eq!(rule("sort:year").to_text(), "sort:recorded by:work");
+    assert_eq!(rule("pick:original").to_text(), "pick:original by:work");
+}
+
+#[test]
+fn a_random_order_only_goes_last_and_one_way() {
+    for text in [
+        "sort:random",
+        "pick:shuffle",
+        "sort:-added,shuffle",
+        "sort:album sort:random",
+        "pick:album,random sort:shuffle",
+    ] {
+        assert!(rule(text).problems().is_empty(), "{text}");
+    }
+    for (text, directive) in [
+        // Nothing would be left for the keys after it to order
+        ("sort:random,album", "sort"),
+        ("pick:shuffle,-plays", "pick"),
+        ("sort:shuffle sort:album", "sort"),
+        ("sort:random,random", "sort"),
+        // Nor is there another way round
+        ("sort:-random", "sort"),
+        ("pick:album,-shuffle", "pick"),
+    ] {
+        assert_eq!(
+            kinds(&rule(text)),
+            [ProblemKind::BadDirective(directive)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn every_unit_is_written_out() {
+    for (text, unit) in [
+        ("by:work", Unit::Work),
+        ("by:album", Unit::Album),
+        ("by:track", Unit::Track),
+        ("by:whole-album", Unit::WholeAlbum),
+        ("by:Whole-Work", Unit::WholeWork),
+    ] {
+        let query = rule(text);
+        assert!(query.problems().is_empty(), "{text}");
+        assert_eq!(query.directives().by, unit, "{text}");
+    }
+    // Without `by:`, it's by work, and the text says so, so that the
+    // default can change without changing what a saved rule means
+    assert_eq!(rule("bach").directives().by, Unit::Work);
+    assert_eq!(rule("bach").to_text(), "bach by:work");
+    assert_eq!(rule("").to_text(), "by:work");
+    // The last one counts, as for `limit:`
+    assert_eq!(
+        rule("by:album by:whole-work").directives().by,
+        Unit::WholeWork
+    );
+}
+
+// Every kind of node, as a rule could be written, and every unit; the
+// first has no `by:`
+const CORPUS: [&str; 21] = [
     "bach",
     "\"ach gott\" OR handel",
     "a OR b c",
@@ -640,6 +754,9 @@ const CORPUS: [&str; 18] = [
     "\"-live\" \">2000\"",
     "title:\"=x\" title:\"(x)\"",
     "bach sort:-released,album pick:random limit:1h30min by:work",
+    "composer:bach is:favorite-album sort:-added limit:20 by:whole-album",
+    "pick:played,shuffle limit:2h by:whole-work",
+    "has:played pick:-played limit:100 sort:year,-plays by:track",
 ];
 
 #[test]
@@ -663,8 +780,74 @@ fn print_then_parse_is_identity() {
         // And printing is stable
         assert_eq!(again.to_text(), printed, "{text}");
     }
-    assert_eq!(rule("Composer:==Bach").to_text(), "composer:=Bach");
-    assert_eq!(rule("year:<>1980").to_text(), "-year:=1980");
+    assert_eq!(rule("Composer:==Bach").to_text(), "composer:=Bach by:work");
+    assert_eq!(rule("year:<>1980").to_text(), "-year:=1980 by:work");
+}
+
+// Searches that a search box takes as they are, though a rule wouldn't
+const LENIENT: [&str; 25] = [
+    "Composer: Bach",
+    "composer:==Bach",
+    "a AND b",
+    "NOT a",
+    "--a",
+    "a )",
+    "a -",
+    "a OR",
+    "OR a",
+    "(a",
+    "„Ach Gott“",
+    "Re: x",
+    "composr:bach",
+    "bach*",
+    "title:a?",
+    "@x [x]",
+    "!",
+    ">2000",
+    "\"unclosed",
+    "bach composer:",
+    "year:19",
+    "length:3:",
+    "bach year:1985..19",
+    "sort:-plays bach limit:10",
+    "composer:(bach OR handel) year:(<1960 OR >1980)",
+];
+
+// So that a search can be saved as a smart playlist: what a search box
+// finds is what the rule printed from it finds
+#[test]
+fn every_search_without_an_error_is_a_rule() {
+    let deep = [
+        format!("{}bach{}", "(".repeat(100), ")".repeat(100)),
+        format!("{}bach", "-".repeat(101)),
+    ];
+    let texts = CORPUS
+        .iter()
+        .chain(&LENIENT)
+        .copied()
+        .chain(deep.iter().map(String::as_str));
+    for text in texts {
+        let search = search(text);
+        assert!(!search.has_errors(), "{text}: {:?}", search.problems());
+        let printed = search.to_text();
+        let rule = rule(&printed);
+        assert!(
+            rule.problems().is_empty(),
+            "{text} -> {printed}: {:?}",
+            rule.problems()
+        );
+        assert_eq!(rule.root, search.root, "{text} -> {printed}");
+        // A search ignores the directives
+        assert_eq!(*rule.directives(), Directives::default(), "{text}");
+    }
+    // But for the one term a search takes that a rule refuses, see
+    // `is_missing_is_only_for_the_queue()`
+    let missing = search("bach is:missing");
+    assert!(!missing.has_errors());
+    assert_eq!(
+        kinds(&rule(&missing.to_text())),
+        [ProblemKind::MissingInRule]
+    );
 }
 
 #[test]
@@ -707,6 +890,10 @@ fn every_problem_has_a_message() {
         ">2",
         "composr:x",
         "sort:x",
+        "sort:-random",
+        "limit:x",
+        "by:x",
+        "is:missing",
     ] {
         for problem in search(text).problems().iter().chain(rule(text).problems()) {
             assert!(!problem.message().is_empty(), "{text}");

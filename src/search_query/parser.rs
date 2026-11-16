@@ -353,15 +353,20 @@ impl Parser {
         if value.unclosed {
             self.rule_problem(span.clone(), ProblemKind::Incomplete);
         }
-        let raw = value.text();
+        let mut raw = value.text();
         if value.is_empty() {
             self.rule_problem(span, ProblemKind::Incomplete);
             return Node::All;
         }
-        let at_end = self.at_end();
-
-        let test = match field.kind() {
-            Kind::Text => match op {
+        // A range whose end is still being typed reads as open at the end of
+        // the text, see `values::numbers()`, but not before more text, as
+        // when a rule is printed with its directives after it
+        let ordered = values::ordered(field, op, &raw, self.at_end());
+        let typed_range = ordered.as_ref().is_some_and(|(_, opened)| *opened);
+        let test = match (field.kind(), ordered) {
+            (_, Some((test, _))) => test,
+            (Kind::Path, None) => values::path(op, &raw),
+            (_, None) => match op {
                 Op::Contains => Ok(Test::Contains(normalize_search_text(&raw))),
                 Op::Equals => {
                     let text = normalize_search_text(&raw);
@@ -372,22 +377,17 @@ impl Parser {
                 }
                 _ => Err(ProblemKind::CantCompare(field)),
             },
-            Kind::Number => values::numbers(
-                op,
-                &raw,
-                at_end,
-                values::number,
-                ProblemKind::NotANumber(field),
-            ),
-            Kind::Duration => values::durations(field, op, &raw, at_end),
-            Kind::Date => values::dates(field, op, &raw, at_end),
-            Kind::Catalogue => values::catalogue(op, &raw, at_end),
-            Kind::Path => values::path(op, &raw),
         };
         let test = match test {
-            Ok(test) => test,
+            // A search keeps it as it reads, so that a rule printed from the
+            // search finds the same
+            Ok(test) if typed_range && self.mode == Mode::Search => {
+                raw = values::open_range(&raw);
+                test
+            }
+            Ok(test) if !typed_range => test,
             // A value still being typed is left out until it's whole
-            Err(ProblemKind::Incomplete) => {
+            Ok(_) | Err(ProblemKind::Incomplete) => {
                 self.rule_problem(span, ProblemKind::Incomplete);
                 return Node::All;
             }
@@ -418,6 +418,10 @@ impl Parser {
         let name = value.text();
         if is {
             if let Some(flag) = IsFlag::from_name(&name) {
+                if flag == IsFlag::Missing && self.mode == Mode::Rule {
+                    self.problem(span, ProblemKind::MissingInRule);
+                    return Node::All;
+                }
                 Node::Is(flag)
             } else {
                 self.problem(span, ProblemKind::UnknownFlag(name));
@@ -449,27 +453,17 @@ impl Parser {
         let bad = || ProblemKind::BadDirective(directive.name());
         let ok = match directive {
             Directive::Sort | Directive::Pick => {
-                let keys: Option<Vec<SortKey>> = text
-                    .split(',')
-                    .map(|key| {
-                        let (descending, name) = match key.strip_prefix('-') {
-                            Some(name) => (true, name),
-                            None => (false, key),
-                        };
-                        SortBy::from_name(name).map(|by| SortKey { by, descending })
-                    })
-                    .collect();
-                match keys {
-                    Some(keys) if !text.is_empty() => {
-                        let list = if directive == Directive::Sort {
-                            &mut self.directives.sort
-                        } else {
-                            &mut self.directives.pick
-                        };
+                let list = if directive == Directive::Sort {
+                    &mut self.directives.sort
+                } else {
+                    &mut self.directives.pick
+                };
+                match sort_keys(&text, list) {
+                    Some(keys) => {
                         list.extend(keys);
                         true
                     }
-                    _ => false,
+                    None => false,
                 }
             }
             Directive::Limit => {
@@ -484,10 +478,8 @@ impl Parser {
                 limit.is_some()
             }
             Directive::By => {
-                let unit = [Unit::Work, Unit::Album, Unit::Track]
-                    .into_iter()
-                    .find(|unit| unit.name().eq_ignore_ascii_case(&text));
-                self.directives.by = unit.or(self.directives.by);
+                let unit = Unit::from_name(&text);
+                self.directives.by = unit.unwrap_or(self.directives.by);
                 unit.is_some()
             }
         };
@@ -512,6 +504,31 @@ impl Parser {
             self.problem(span, ProblemKind::ReservedCharacter(character));
         }
     }
+}
+
+// The keys of `sort:` or `pick:`, e.g. "-added,album", to go after the
+// `earlier` ones of the same directive; none if one isn't known, or if a
+// random order isn't the last, or has a "-", which would mean nothing
+fn sort_keys(text: &str, earlier: &[SortKey]) -> Option<Vec<SortKey>> {
+    if text.is_empty() {
+        return None;
+    }
+    let keys: Vec<SortKey> = text
+        .split(',')
+        .map(|key| {
+            let (descending, name) = match key.strip_prefix('-') {
+                Some(name) => (true, name),
+                None => (false, key),
+            };
+            SortBy::from_name(name).map(|by| SortKey { by, descending })
+        })
+        .collect::<Option<_>>()?;
+    let all: Vec<&SortKey> = earlier.iter().chain(&keys).collect();
+    let misplaced = all
+        .iter()
+        .enumerate()
+        .any(|(i, key)| key.by.is_random() && (key.descending || i + 1 < all.len()));
+    (!misplaced).then_some(keys)
 }
 
 // Whether a word starts with the name of a field, a flag or a directive and

@@ -38,6 +38,7 @@ use values::{CatalogueTest, DateRange, NumberRange, PathTest};
 use crate::{
     audio::{FieldCode, Flag},
     i18n::{i18n, i18n_k},
+    tag_date::DateKind,
 };
 
 // The version of the syntax that saved rules are written in, so that a
@@ -681,7 +682,9 @@ pub(crate) struct Directives {
     // The order to choose tracks in for the limit, if it isn't `sort`
     pub(crate) pick: Vec<SortKey>,
     pub(crate) limit: Option<Limit>,
-    pub(crate) by: Option<Unit>,
+    // A saved rule always writes it out, so that the default could change
+    // without changing what a saved rule means
+    pub(crate) by: Unit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -692,28 +695,47 @@ pub(crate) struct SortKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SortBy {
-    // The queue's sorts, see `audio::SortKey`
+    // The queue's sorts, see `audio::SortKey`: the dates go by the albums'
+    // dates, with their fallbacks, as the Sort menu's sorts of the same
+    // names do, not by each track's own date, as their fields would
     Album,
     Artist,
     Composer,
     Title,
-    Year,
+    Date(DateKind),
     FileName,
+    // Only as the last key, and without "-", see `is_random()`
     Random,
     // The queue's shuffle, by the play stats
     Shuffle,
-    // A field with numbers, lengths or dates
+    // A field with numbers, lengths or dates, other than those of the
+    // albums
     Field(Field),
 }
 
 impl SortBy {
+    const NAMED: [Self; 10] = [
+        Self::Album,
+        Self::Artist,
+        Self::Composer,
+        Self::Title,
+        Self::Date(DateKind::Recorded),
+        Self::Date(DateKind::OriginalRelease),
+        Self::Date(DateKind::Released),
+        Self::FileName,
+        Self::Random,
+        Self::Shuffle,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Self::Album => "album",
             Self::Artist => "artist",
             Self::Composer => "composer",
             Self::Title => "title",
-            Self::Year => "year",
+            Self::Date(DateKind::Recorded) => "recorded",
+            Self::Date(DateKind::OriginalRelease) => "original",
+            Self::Date(DateKind::Released) => "released",
             Self::FileName => "file-name",
             Self::Random => "random",
             Self::Shuffle => "shuffle",
@@ -722,23 +744,27 @@ impl SortBy {
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Album,
-            Self::Artist,
-            Self::Composer,
-            Self::Title,
-            Self::Year,
-            Self::FileName,
-            Self::Random,
-            Self::Shuffle,
-        ]
-        .into_iter()
-        .find(|by| by.name().eq_ignore_ascii_case(name))
-        .or_else(|| {
-            Field::from_name(name)
-                .filter(|field| matches!(field.kind(), Kind::Number | Kind::Duration | Kind::Date))
-                .map(Self::Field)
-        })
+        Self::NAMED
+            .into_iter()
+            .find(|by| by.name().eq_ignore_ascii_case(name))
+            // As `year:` goes on to the dates the Recorded sort goes by
+            .or_else(|| {
+                name.eq_ignore_ascii_case("year")
+                    .then_some(Self::Date(DateKind::Recorded))
+            })
+            .or_else(|| {
+                Field::from_name(name)
+                    .filter(|field| {
+                        matches!(field.kind(), Kind::Number | Kind::Duration | Kind::Date)
+                    })
+                    .map(Self::Field)
+            })
+    }
+
+    // Whether it's an order with nothing left for a key after it to
+    // order, and no other way round
+    pub(crate) fn is_random(self) -> bool {
+        matches!(self, Self::Random | Self::Shuffle)
     }
 }
 
@@ -750,24 +776,46 @@ pub(crate) enum Limit {
     Duration(u64),
 }
 
-// What `pick`, `limit` and `sort` move as one
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// What `pick`, `limit` and `sort` move as one. A recording of a work is
+// what the Works page counts as one, and a track that isn't part of a
+// work is a unit of its own, under `Work` and `WholeWork` alike
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Unit {
-    // A recording's movements of a work, kept together and in order, and
-    // each other track on its own
+    // The matching tracks of a recording of a work, together and in order
+    #[default]
     Work,
-    // The tracks of an album
+    // The matching tracks of an album
     Album,
     Track,
+    // The albums and the recordings that have a matching track, with all
+    // their tracks, as the Albums and Works pages play them
+    WholeAlbum,
+    WholeWork,
 }
 
 impl Unit {
+    const ALL: [Self; 5] = [
+        Self::Work,
+        Self::Album,
+        Self::Track,
+        Self::WholeAlbum,
+        Self::WholeWork,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Self::Work => "work",
             Self::Album => "album",
             Self::Track => "track",
+            Self::WholeAlbum => "whole-album",
+            Self::WholeWork => "whole-work",
         }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|unit| unit.name().eq_ignore_ascii_case(name))
     }
 }
 
@@ -834,6 +882,9 @@ pub(crate) enum ProblemKind {
     ReservedCharacter(char),
     EqualsEmpty(Field),
     BadDirective(&'static str),
+    // `is:missing`, which is never true of the library's tracks, and is
+    // kept free to mean something there later
+    MissingInRule,
 }
 
 impl Problem {
@@ -860,7 +911,8 @@ impl Problem {
             | K::Incomplete
             | K::ReservedCharacter(_)
             | K::EqualsEmpty(_)
-            | K::BadDirective(_) => true,
+            | K::BadDirective(_)
+            | K::MissingInRule => true,
         }
     }
 
@@ -948,11 +1000,14 @@ impl Problem {
             ),
             K::BadDirective(directive) => match *directive {
                 "sort" | "pick" => i18n(
-                    "sort: and pick: take a field with numbers or dates, album, artist, composer, title, file-name, random or shuffle",
+                    "sort: and pick: take a field with numbers or dates, album, artist, composer, title or file-name; random and shuffle only go last, without “-”",
                 ),
                 "limit" => i18n("limit: takes a number, or a length, e.g. limit:100 or limit:2h"),
-                _ => i18n("by: takes work, album or track"),
+                _ => i18n("by: takes work, album, track, whole-work or whole-album"),
             },
+            K::MissingInRule => i18n(
+                "is:missing finds the queue's tracks whose files are gone, and a smart playlist only finds tracks in the library",
+            ),
         }
     }
 }
