@@ -41,7 +41,7 @@ use crate::{
     audio::cover_cache::{AlbumCover, CoverArt, CoverCache},
     cue_sheet::{self, Claims, CueTrack, SplitSheet},
     i18n::{i18n, i18n_f},
-    library::{self, Disc, folder_album_title, is_mbid},
+    library::{Disc, folder_album_title, is_mbid},
     search_query::{Candidate, Context, Query},
     utils::{self, ATTRIBUTE_HOST_PATH},
 };
@@ -62,14 +62,14 @@ pub(crate) use credits::{
 };
 use fields::sane_length;
 pub(crate) use fields::{AudioProperties, FieldCode, FieldParts, Flag, field_values};
-pub(crate) use file_name::title_from_file_name;
-use file_name::{fallback_album, title_from_name};
+use file_name::title_from_name;
+pub(crate) use file_name::{cue_track_title, fallback_album, title_from_file_name};
 pub(crate) use loader::load_tracks;
 use lofty_gaps::Fills;
 pub(crate) use search::{normalize_key_text, normalize_search_text, search_key, track_search_text};
-use tags::track_album;
 pub(crate) use tags::{
-    ExtraComments, FileTags, ReadOptions, plain_commas, read_file_tags, track_artist, track_title,
+    ExtraComments, FileTags, ReadOptions, plain_commas, read_file_tags, track_album, track_artist,
+    track_title,
 };
 pub(crate) use work_hierarchy::Arrangement;
 use work_hierarchy::{MovementName, WorkHierarchy, WorkLabels};
@@ -428,10 +428,7 @@ impl TrackData {
         let path = file.path().unwrap_or_default();
         let (fallback_title, fallback_album) =
             if let Some((sheet, number)) = cue_sheet::missing_location_parts(&path) {
-                (
-                    i18n_f("Track {}", &[&number.to_string()]),
-                    fallback_album(sheet),
-                )
+                (cue_track_title(number), fallback_album(sheet))
             } else {
                 let stem = path
                     .file_stem()
@@ -976,54 +973,20 @@ impl Track {
 
     // What sorting the playlist goes by, see `sort::sorted_order()`, under
     // a single borrow of the tags, as every track of the queue is asked at
-    // once. Whether the track continues the work of the one before it is
-    // left to the queue, which knows that track
-    pub(super) fn sort_entry(&self) -> super::sort::Entry {
+    // once
+    pub(crate) fn sort_entry(&self) -> super::sort::Entry {
         let data = self.imp().data.borrow();
-        let credits = data.credits();
-        let path = data
-            .file
-            .path()
-            .unwrap_or_else(|| PathBuf::from(data.uri()));
-        // The folder the sheet of a track of a sheet is in, worked out from
-        // the path alone, without asking the disk
-        let file =
-            cue_sheet::missing_location_parts(&path).map_or(path.as_path(), |(sheet, _)| sheet);
-        let folder = library::album_folder(file).map(Path::to_path_buf);
-        // The artist only stands in for the composers of a work
-        let artist = data.artist().filter(|_| credits.work.is_some());
-        let composers = library::credited_work_composers(credits, artist);
-        let work_name = credits
-            .work
-            .clone()
-            .unwrap_or_else(|| data.shown_title().to_string());
-        // As the library tells works apart without the plugin's id
-        let work_key = credits
-            .work_id
-            .clone()
-            .unwrap_or_else(|| library::named_work_key(&work_name, &composers));
-        super::sort::Entry {
-            continues_work: false,
-            album: data.album().map(ToString::to_string),
-            shown_album: data.shown_album().to_string(),
-            album_artist: credits.album_artist.clone(),
-            release: credits.musicbrainz.release.clone(),
-            folder,
-            disc: credits.disc_number,
-            track: credits.track_number,
-            artist: data.artist().map(ToString::to_string),
-            artist_sort: credits.artist_sort.clone(),
-            composers,
-            work_key,
-            work_name,
-            work_title: credits.work_title.clone(),
-            heading: credits
-                .movement_work()
-                .unwrap_or_else(|| data.shown_title())
-                .to_string(),
-            tag_dates: credits.tag_dates(),
-            path,
-        }
+        super::sort::Entry::new(super::sort::EntryTags {
+            credits: data.credits(),
+            artist: data.artist(),
+            album: data.album(),
+            shown_album: data.shown_album(),
+            shown_title: data.shown_title(),
+            path: data
+                .file
+                .path()
+                .unwrap_or_else(|| PathBuf::from(data.uri())),
+        })
     }
 
     // The artist that shuffling keeps from coming twice in a row: the

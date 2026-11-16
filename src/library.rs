@@ -16,6 +16,7 @@ mod filter;
 mod folders;
 mod people;
 mod scan;
+mod sort_entries;
 mod watch;
 mod works;
 
@@ -52,9 +53,11 @@ pub(crate) use works::*;
 use crate::{
     audio::{
         Arrangement, AudioProperties, CoverCache, ExtraComments, FieldCode, FieldParts, FileTags,
-        ListedPerformer, PerformerKind, ReadOptions, TrackCredits, field_values,
-        first_and_last_names, has_name, normalize_key_text, normalize_search_text, plain_commas,
-        read_file_tags, search_key, title_from_file_name, track_artist, track_search_text,
+        ListedPerformer, PerformerKind, ReadOptions, TrackCredits, cue_track_title, fallback_album,
+        field_values, first_and_last_names, has_name, normalize_key_text, normalize_search_text,
+        plain_commas, read_file_tags, search_key,
+        sort::{Entry as SortEntry, EntryTags, entry_folder},
+        title_from_file_name, track_album as album_of_tag, track_artist, track_search_text,
         track_title,
     },
     catalogue::{self, CatalogueNumber},

@@ -17,6 +17,7 @@ use std::{
 use gtk::glib;
 
 use crate::{
+    audio::TrackCredits,
     cue_sheet,
     library::{self, TrackOrder, WorkComposer, WorkToOrder},
     tag_date::{DateKind, Earliest, SortDates, TagDates},
@@ -57,9 +58,9 @@ impl SortKey {
     }
 }
 
-// What a sort knows of a track
-#[derive(Debug, Default)]
-pub(super) struct Entry {
+// What a sort knows of a track, see `Entry::new()`
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Entry {
     // Whether the track is a movement that continues the work of the
     // track before it, as in the headers of the queue (`continues_work()`)
     pub(crate) continues_work: bool,
@@ -96,6 +97,79 @@ pub(super) struct Entry {
     // The dates as the tags have it, see `TrackCredits::tag_dates()`; the
     // sorts go by the album's, see `album_dates()`
     pub(crate) tag_dates: TagDates,
+}
+
+// What an entry is made from: what the queue's tracks keep of their tags
+// (`TrackData`), which the library's scan reads from the tags the same way
+pub(crate) struct EntryTags<'a> {
+    pub(crate) credits: &'a TrackCredits,
+    // All the artists, see `track_artist()`
+    pub(crate) artist: Option<&'a str>,
+    // The album, see `track_album()`, and the one shown, which is the name
+    // of its folder for a track without one, see `fallback_album()`
+    pub(crate) album: Option<&'a str>,
+    pub(crate) shown_album: &'a str,
+    // The title, or else the one from the name of the file, or for a track
+    // of a CUE sheet, from its number, see `cue_track_title()`
+    pub(crate) shown_title: &'a str,
+    // Where the track is: a path under its sheet for a track of a CUE sheet
+    pub(crate) path: PathBuf,
+}
+
+impl Entry {
+    // The entry of a track, from its tags, for the queue and for the
+    // library alike, so that a smart playlist's rule sorts the library's
+    // tracks as the queue sorts them. Whether the track continues the work
+    // of the one before it is left to the queue, which knows that track
+    pub(crate) fn new(tags: EntryTags) -> Self {
+        let EntryTags {
+            credits,
+            artist,
+            album,
+            shown_album,
+            shown_title,
+            path,
+        } = tags;
+        // The artist only stands in for the composers of a work
+        let composers =
+            library::credited_work_composers(credits, artist.filter(|_| credits.work.is_some()));
+        let work_name = credits
+            .work
+            .clone()
+            .unwrap_or_else(|| shown_title.to_string());
+        // As the library tells works apart without the plugin's id
+        let work_key = credits
+            .work_id
+            .clone()
+            .unwrap_or_else(|| library::named_work_key(&work_name, &composers));
+        Entry {
+            continues_work: false,
+            album: album.map(ToString::to_string),
+            shown_album: shown_album.to_string(),
+            album_artist: credits.album_artist.clone(),
+            release: credits.musicbrainz.release.clone(),
+            folder: entry_folder(&path),
+            disc: credits.disc_number,
+            track: credits.track_number,
+            artist: artist.map(ToString::to_string),
+            artist_sort: credits.artist_sort.clone(),
+            composers,
+            work_key,
+            work_name,
+            work_title: credits.work_title.clone(),
+            heading: credits.movement_work().unwrap_or(shown_title).to_string(),
+            tag_dates: credits.tag_dates(),
+            path,
+        }
+    }
+}
+
+// The folder of the album of a track at `path`, worked out from the path
+// alone, without asking the disk: for a track of a sheet, the sheet's
+// folder's
+pub(crate) fn entry_folder(path: &Path) -> Option<PathBuf> {
+    let file = cue_sheet::missing_location_parts(path).map_or(path, |(sheet, _)| sheet);
+    library::album_folder(file).map(Path::to_path_buf)
 }
 
 // The positions of the tracks in their sorted order. Past

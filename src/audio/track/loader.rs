@@ -467,9 +467,7 @@ impl TrackData {
             missing: None,
             artist,
             title,
-            // Translators: the title of a track of a CUE sheet that has
-            // none; `{}` is its number
-            fallback_title: i18n_f("Track {}", &[&track.number.to_string()]),
+            fallback_title: cue_track_title(track.number),
             // The album is in the folder of the sheet
             fallback_album: if album.is_none() {
                 fallback_album(&sheet.path)

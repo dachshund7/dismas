@@ -79,6 +79,42 @@ pub(super) struct TrackTags {
     // The values the fields of the search look into, as in the queue, see
     // `FieldParts`
     fields: Option<String>,
+    // What the queue's sort reads, as the queue makes it, see
+    // `sort_entries`
+    pub(super) sort: Option<SortEntry>,
+}
+
+// Where a track is, for what its file gives that its tags don't
+#[derive(Clone, Copy)]
+pub(super) enum TrackPlace<'a> {
+    // A whole audio file, whose name gives the title of a track without
+    // one
+    File(&'a Path),
+    // A track of the CUE sheet at `sheet`, at its path under it, with its
+    // number in it
+    Sheet {
+        sheet: &'a Path,
+        location: &'a Path,
+        number: u32,
+    },
+}
+
+impl<'a> TrackPlace<'a> {
+    // The file the track's album is in the folder of
+    fn file(self) -> &'a Path {
+        match self {
+            Self::File(path) => path,
+            Self::Sheet { sheet, .. } => sheet,
+        }
+    }
+
+    // Where the track is, as the library keeps it
+    fn location(self) -> &'a Path {
+        match self {
+            Self::File(path) => path,
+            Self::Sheet { location, .. } => location,
+        }
+    }
 }
 
 // The work of a track, as the library keeps it
@@ -417,10 +453,14 @@ pub(super) fn scan_with(
                   work_title, work_collection, work_composers, movement_order, performers,
                   label, catalog_number, work_arrangement_of, work_arrangement,
                   work_arrangement_of_id, work_part_ids, fields, release_sort_date,
-                  date_tag_sort_date, original_sort_date, recorded_sort_date)
+                  date_tag_sort_date, original_sort_date, recorded_sort_date, sort_album,
+                  sort_shown_album, sort_album_artist, sort_release, sort_artist,
+                  sort_artist_sort, sort_composers, sort_work_key, sort_work_name,
+                  sort_work_title, sort_heading)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                          ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
-                         ?31, ?32, ?33, ?34)",
+                         ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44,
+                         ?45)",
             )?;
             // The files are read a few at a time, and written here, in the
             // transaction, as they come
@@ -469,6 +509,8 @@ pub(super) fn scan_with(
                 let text = |date: Option<TagDate>| date.map(TagDate::sort_text);
                 for (path, tags) in tracks {
                     let work = tags.work.as_ref();
+                    // Read back by `sort_entries::entry()`
+                    let sort = tags.sort.as_ref();
                     insert.execute(params![
                         path_bytes(&path),
                         key,
@@ -504,6 +546,17 @@ pub(super) fn scan_with(
                         text(tags.tag_dates.date),
                         text(tags.tag_dates.original),
                         text(tags.tag_dates.recorded),
+                        sort.and_then(|e| e.album.as_ref()),
+                        sort.map(|e| &e.shown_album),
+                        sort.and_then(|e| e.album_artist.as_ref()),
+                        sort.and_then(|e| e.release.as_ref()),
+                        sort.and_then(|e| e.artist.as_ref()),
+                        sort.and_then(|e| e.artist_sort.as_ref()),
+                        sort.and_then(|e| sort_entries::composers_text(&e.composers)),
+                        sort.map(|e| &e.work_key),
+                        sort.map(|e| &e.work_name),
+                        sort.and_then(|e| e.work_title.as_ref()),
+                        sort.map(|e| &e.heading),
                     ])?;
                     n_changed += 1;
                     // A changed track might have new cover art; new tracks
@@ -630,7 +683,7 @@ fn read_tags(path: &Path) -> Vec<(PathBuf, TrackTags)> {
     }
 
     // A file without tags is in the album of its folder too
-    let tags = TrackTags::from_tag(&tag, path, Some(path), &extra, file.whole());
+    let tags = TrackTags::from_tag(&tag, TrackPlace::File(path), &extra, file.whole());
     vec![(path.to_path_buf(), tags)]
 }
 
@@ -696,23 +749,29 @@ fn cue_track_tags(
     // The album is in the folder of the sheet, and the items that lofty
     // doesn't read are about the whole audio file
     let extra = ExtraComments::default();
-    let tags = TrackTags::from_tag(&tag, &sheet.path, None, &extra, file.part(track));
-    (sheet.location(track), tags)
+    let location = sheet.location(track);
+    let place = TrackPlace::Sheet {
+        sheet: &sheet.path,
+        location: &location,
+        number: track.number,
+    };
+    let tags = TrackTags::from_tag(&tag, place, &extra, file.part(track));
+    (location, tags)
 }
 
 impl TrackTags {
-    // The title of a track without one is the name of its `file`, which
-    // is searched like the queue searches it; the tracks of CUE sheets
-    // have none. The items that lofty doesn't read, like the sort names of
-    // the composers and the "Work Hierarchy" tag, are in `extra`
+    // The title of a track of a whole file without one is the name of the
+    // file, which is searched like the queue searches it; the tracks of CUE
+    // sheets have none. The items that lofty doesn't read, like the sort
+    // names of the composers and the "Work Hierarchy" tag, are in `extra`
     pub(super) fn from_tag(
         tag: &Tag,
-        path: &Path,
-        file: Option<&Path>,
+        place: TrackPlace,
         extra: &ExtraComments,
         (format, properties): (Option<&str>, Option<AudioProperties>),
     ) -> Self {
         let get = |key| tag.get_string(key).map(|s| s.trim().to_string());
+        let path = place.file();
 
         let album = get(ItemKey::AlbumTitle).filter(|s| !s.is_empty());
         let album_artist = tag
@@ -725,8 +784,11 @@ impl TrackTags {
         // and the work of the track take all of them, as the queue does, so
         // that both find the same tracks: the tags of a duet can name each
         // singer as an artist of their own
-        let artists = track_artist(tag);
-        let artists = artists.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let all_artists = track_artist(tag);
+        let artists = all_artists
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         // The release id from MusicBrainz tells apart albums with the same
         // name; without it, we use the album artist, so the discs of an
@@ -758,10 +820,10 @@ impl TrackTags {
         // As `Track::with_search_key()` makes it, so that searching the albums
         // matches the same tracks as searching the queue
         let title = track_title(tag);
-        let searched_title = title
-            .as_deref()
-            .map(Cow::Borrowed)
-            .or_else(|| file.map(|file| title_from_file_name(file).into()));
+        let searched_title = title.as_deref().map(Cow::Borrowed).or_else(|| match place {
+            TrackPlace::File(file) => Some(title_from_file_name(file).into()),
+            TrackPlace::Sheet { .. } => None,
+        });
         let search = search_key(
             artists,
             searched_title.as_deref(),
@@ -780,6 +842,30 @@ impl TrackTags {
         }
         .encode();
         let performers = performer_entries(&performers);
+
+        // As the loader reads them for the queue's tracks, see `TrackData`
+        let tag_album = album_of_tag(tag);
+        let shown_title = match (searched_title.as_deref(), place) {
+            (Some(title), _) => Cow::Borrowed(title),
+            (None, TrackPlace::Sheet { number, .. }) => Cow::Owned(cue_track_title(number)),
+            (None, TrackPlace::File(file)) => Cow::Owned(title_from_file_name(file)),
+        };
+        // Two of the texts the entry keeps are made up in the language
+        // Dismas runs in: the title from its number of a sheet's track
+        // without one, and "Unknown album" for a file whose folder has no
+        // name, which only the filesystem's root lacks. After the language
+        // changes, a rule sorts the tracks of sheets without titles by the
+        // old words, and the queue by the new ones, until a new version of
+        // the schema reads them again: too rare to make them up each time
+        // an entry is read instead
+        let sort = SortEntry::new(EntryTags {
+            credits: &credits,
+            artist: all_artists.as_deref(),
+            album: tag_album.as_deref(),
+            shown_album: &tag_album.clone().unwrap_or_else(|| fallback_album(path)),
+            shown_title: &shown_title,
+            path: place.location().to_path_buf(),
+        });
         TrackTags {
             album_id: Some(album_id),
             album: album.or(folder_album),
@@ -787,9 +873,11 @@ impl TrackTags {
             album_artist: album_artist.map(plain_commas),
             artist: artist.map(plain_commas),
             artist_sort: credits.album_artist_sort.clone(),
-            tag_dates: credits.tag_dates(),
-            disc: tag.disk(),
-            track: tag.track(),
+            // The entry's, which `sort_entries::entry()` reads back from
+            // their columns
+            tag_dates: sort.tag_dates,
+            disc: sort.disc,
+            track: sort.track,
             title,
             search: Some(search),
             composers: composer_entries(&credits.composers, &credits.composer_sorts),
@@ -798,6 +886,7 @@ impl TrackTags {
             label: credits.labels.into_iter().next(),
             catalog_number: credits.catalog_numbers.into_iter().next(),
             fields: Some(fields),
+            sort: Some(sort),
         }
     }
 }

@@ -60,7 +60,7 @@ mod player;
 mod queue;
 pub(crate) mod shuffle;
 mod sleep_timer;
-mod sort;
+pub(crate) mod sort;
 mod state;
 mod track;
 mod waveform_generator;
@@ -76,9 +76,9 @@ pub(crate) use state::{PlayerState, is_muted, same_volume};
 pub(crate) use track::{
     Arrangement, AudioProperties, ExtraComments, FieldCode, FieldParts, FileDetails, FileTags,
     Flag, Gains, ListedPerformer, Missing, MusicBrainzIds, PerformerKind, ReadOptions, Track,
-    TrackCredits, discovered, field_values, first_and_last_names, has_name, load_tracks,
-    normalize_key_text, normalize_search_text, plain_commas, read_file_tags, search_key,
-    title_from_file_name, track_artist, track_search_text, track_title,
+    TrackCredits, cue_track_title, discovered, fallback_album, field_values, first_and_last_names,
+    has_name, load_tracks, normalize_key_text, normalize_search_text, plain_commas, read_file_tags,
+    search_key, title_from_file_name, track_album, track_artist, track_search_text, track_title,
 };
 pub(crate) use waveform_generator::WaveformGenerator;
 

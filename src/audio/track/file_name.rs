@@ -9,8 +9,16 @@ use super::*;
 
 // The album of a track without one in its tags: the folder it's in, as in
 // the album grid
-pub(super) fn fallback_album(path: &Path) -> String {
+pub(crate) fn fallback_album(path: &Path) -> String {
     folder_album_title(path).unwrap_or_else(|| i18n("Unknown album"))
+}
+
+// The title of a track of a CUE sheet without one, by its number in the
+// sheet
+pub(crate) fn cue_track_title(number: u32) -> String {
+    // Translators: the title of a track of a CUE sheet that has none; `{}`
+    // is its number
+    i18n_f("Track {}", &[&number.to_string()])
 }
 
 // The title of a track without one in its tags, from the name of its file,

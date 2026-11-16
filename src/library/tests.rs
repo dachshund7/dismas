@@ -95,8 +95,7 @@ fn tracks_without_titles_are_searched_by_file_name() {
     let mut tag = Tag::new(TagType::VorbisComments);
     let tags = super::TrackTags::from_tag(
         &tag,
-        path,
-        Some(path),
+        super::TrackPlace::File(path),
         &super::ExtraComments::default(),
         (None, None),
     );
@@ -108,8 +107,7 @@ fn tracks_without_titles_are_searched_by_file_name() {
     tag.insert_text(ItemKey::AlbumTitle, "Album".to_string());
     let tags = super::TrackTags::from_tag(
         &tag,
-        path,
-        Some(path),
+        super::TrackPlace::File(path),
         &super::ExtraComments::default(),
         (None, None),
     );
@@ -121,8 +119,7 @@ fn tracks_without_titles_are_searched_by_file_name() {
     tag.insert_text(ItemKey::TrackTitle, "Overture".to_string());
     let tags = super::TrackTags::from_tag(
         &tag,
-        path,
-        Some(path),
+        super::TrackPlace::File(path),
         &super::ExtraComments::default(),
         (None, None),
     );
@@ -147,8 +144,7 @@ fn the_album_artist_of_a_track_that_is_not_a_movement_is_kept_as_an_artist() {
         }
         super::TrackTags::from_tag(
             &tag,
-            path,
-            Some(path),
+            super::TrackPlace::File(path),
             &super::ExtraComments::default(),
             (None, None),
         )
@@ -177,7 +173,7 @@ fn works_are_told_apart_by_their_ids_or_names_and_composers() {
                 lofty::tag::ItemValue::Text((*composer).to_string()),
             ));
         }
-        super::TrackTags::from_tag(&tag, path, Some(path), extra, (None, None))
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), extra, (None, None))
             .work
             .unwrap()
     };
@@ -241,7 +237,7 @@ fn a_whole_work_in_a_track_is_kept_as_an_arrangement() {
         let mut tag = Tag::new(TagType::VorbisComments);
         tag.insert_text(ItemKey::Work, prelude.to_string());
         tag.insert_text(ItemKey::MusicBrainzWorkId, work_id.to_string());
-        super::TrackTags::from_tag(&tag, path, Some(path), &extra, (None, None))
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None))
             .work
             .unwrap()
     };
@@ -281,7 +277,7 @@ fn an_arranged_movement_is_kept_by_its_own_id() {
         tag.insert_text(ItemKey::MovementNumber, "4".to_string());
         tag.insert_text(ItemKey::Composer, "Franz Schubert".to_string());
         tag.insert_text(ItemKey::MusicBrainzWorkId, CATCH_ALL.to_string());
-        super::TrackTags::from_tag(&tag, path, Some(path), &extra, (None, None))
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None))
             .work
             .unwrap()
     };
@@ -378,9 +374,10 @@ fn tracks_are_searched_by_the_names_in_the_work_hierarchy() {
                 { "id": "f", "title": "…: Fugue", "name": "Fugue", "number": 2 },
             ] }] });
     let extra = super::ExtraComments::with_work_hierarchy(&hierarchy.to_string());
-    let search = super::TrackTags::from_tag(&tag, path, Some(path), &extra, (None, None))
-        .search
-        .unwrap();
+    let search =
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None))
+            .search
+            .unwrap();
     assert!(search.contains("praludium und fuge"));
     assert!(search.contains("well-tempered clavier"));
     assert!(search.contains("prelude and fugue in c major"));
@@ -1343,6 +1340,201 @@ fn the_queue_and_the_library_encode_the_same_fields() {
     assert!(
         duet.contains("pf\tjanet baker, dietrich fischer-dieskau\n"),
         "{duet}"
+    );
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// The tracks of `tagged_test_files()`, and what else the queue's sort
+// reads: an artist and an album artist whose sort names differ, the
+// composers of a track that isn't part of a work, with their sort names, a
+// MusicBrainz release id, an original date, and a loose file without an
+// album in the music folder itself
+fn sort_test_files(name: &str) -> (PathBuf, Vec<PathBuf>) {
+    use std::borrow::Cow;
+
+    use lofty::{
+        TextEncoding,
+        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    };
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    let tagged = |path: &Path, frames: &[(&'static str, &str)], user: &[(&str, &str)]| {
+        write_test_wav(path, 1);
+        let mut id3v2 = Id3v2Tag::new();
+        for (id, value) in frames {
+            id3v2.insert(Frame::Text(TextInformationFrame::new(
+                FrameId::Valid(Cow::Borrowed(*id)),
+                TextEncoding::UTF8,
+                value.to_string(),
+            )));
+        }
+        for (description, value) in user {
+            let _ = id3v2.insert_user_text(description.to_string(), value.to_string());
+        }
+        write_test_id3v2(path, &id3v2, false);
+    };
+
+    let (music, mut files) = tagged_test_files(name);
+    let album = music.join("Village Green");
+    std::fs::create_dir_all(&album).unwrap();
+    let song = album.join("01 Village Green.wav");
+    tagged(
+        &song,
+        &[
+            ("TIT2", "Village Green"),
+            ("TPE1", "Ray Davies"),
+            ("TSOP", "Davies, Ray"),
+            ("TPE2", "The Kinks"),
+            ("TSO2", "Kinks, The"),
+            (
+                "TALB",
+                "The Kinks Are the Village Green Preservation Society",
+            ),
+            ("TCOM", "Ray Davies"),
+            ("TSOC", "Davies, Ray"),
+            ("TRCK", "3"),
+            ("TDRC", "2018"),
+            ("TDOR", "1968-11-22"),
+        ],
+        &[(
+            "MusicBrainz Album Id",
+            "5d1e3a8f-7a33-4f5b-9b3c-1c2d3e4f5a6b",
+        )],
+    );
+    let loose = music.join("Waterloo Sunset.wav");
+    tagged(
+        &loose,
+        &[("TIT2", "Waterloo Sunset"), ("TPE1", "The Kinks")],
+        &[],
+    );
+    files.extend([song, loose]);
+    (music, files)
+}
+
+// So that a smart playlist's rule can sort the library's tracks as the
+// queue sorts them
+#[test]
+fn the_queue_and_the_library_make_the_same_sort_entries() {
+    use std::collections::BTreeMap;
+
+    use super::{SortEntry, sort_entries};
+
+    let (music, files) = sort_test_files("sorts");
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    let library: BTreeMap<PathBuf, SortEntry> = conn
+        .prepare(&format!("SELECT {} FROM tracks", sort_entries::COLUMNS))
+        .unwrap()
+        .query_map([], |row| {
+            let entry = sort_entries::entry(row, 0)?;
+            Ok((entry.path.clone(), entry))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+
+    let files = files.iter().map(gtk::gio::File::for_path).collect();
+    let receiver = crate::audio::load_tracks(files, false);
+    let queue: BTreeMap<PathBuf, SortEntry> = std::iter::from_fn(|| receiver.recv_blocking().ok())
+        .flatten()
+        .map(|data| {
+            let entry = crate::audio::Track::new(data).sort_entry();
+            (entry.path.clone(), entry)
+        })
+        .collect();
+
+    assert_eq!(library.len(), 7);
+    assert_eq!(
+        queue.keys().collect::<Vec<_>>(),
+        library.keys().collect::<Vec<_>>()
+    );
+    for (path, queue) in &queue {
+        let library = &library[path];
+        // Field by field, for a message that names the field, and every
+        // field by name, so that one added to the entry is compared too
+        macro_rules! same {
+            ($($field:ident),* $(,)?) => {
+                let SortEntry { $($field: _),* } = queue;
+                $(
+                    assert_eq!(
+                        queue.$field,
+                        library.$field,
+                        "{} of {}",
+                        stringify!($field),
+                        path.display()
+                    );
+                )*
+            };
+        }
+        same!(
+            continues_work,
+            album,
+            shown_album,
+            album_artist,
+            release,
+            folder,
+            disc,
+            track,
+            path,
+            artist,
+            artist_sort,
+            composers,
+            work_key,
+            work_name,
+            work_title,
+            heading,
+            tag_dates,
+        );
+    }
+
+    // What the entries have, which the library's other columns don't: the
+    // artist's sort name, not the album artist's; all the artists; no album
+    // for a file without one, though it's in its folder's; the composers of
+    // a track without a work; a title from the file's name; and the tags'
+    // release id
+    let song = &library[&music.join("Village Green/01 Village Green.wav")];
+    assert_eq!(song.artist_sort.as_deref(), Some("Davies, Ray"));
+    assert_eq!(
+        song.release.as_deref(),
+        Some("5d1e3a8f-7a33-4f5b-9b3c-1c2d3e4f5a6b")
+    );
+    let composers: Vec<(&str, &str)> = song
+        .composers
+        .iter()
+        .map(|composer| (composer.name.as_str(), composer.sort.as_str()))
+        .collect();
+    assert_eq!(composers, [("Ray Davies", "Davies, Ray")]);
+    assert_eq!(
+        song.tag_dates.original,
+        crate::tag_date::TagDate::parse("1968-11-22")
+    );
+    let duet = &library[&music.join("Compilation/07 Duet.wav")];
+    assert_eq!(
+        duet.artist.as_deref(),
+        Some("Janet Baker, Dietrich Fischer-Dieskau")
+    );
+    let loose = &library[&music.join("Waterloo Sunset.wav")];
+    assert_eq!(loose.album, None);
+    assert_eq!(
+        loose.shown_album,
+        music.file_name().unwrap().to_string_lossy()
+    );
+    let gigue = &library[&music.join("Untagged/CD 2/03 - Gigue.wav")];
+    assert_eq!(gigue.heading, "Gigue");
+    assert_eq!(
+        gigue.folder.as_deref(),
+        Some(music.join("Untagged").as_path())
+    );
+    let untitled = &library[&music.join("Sheet/Recital.cue/track02")];
+    assert_eq!(untitled.heading, "Track 2");
+    let movement = &library[&music.join("Brandenburg Concertos/01 Allegro.wav")];
+    assert_eq!(movement.work_key, "1a0d0fe3-55e6-4d0e-b4b3-6d1a8e6c3f9b");
+    assert_eq!(
+        movement.heading,
+        "Brandenburg Concerto no. 2 in F major, BWV 1047"
     );
 
     std::fs::remove_dir_all(&music).unwrap();
@@ -4723,8 +4915,7 @@ fn albums_have_the_year_they_were_made_and_their_label() {
     tag.insert_text(ItemKey::CatalogNumber, "CDA67100".to_string());
     let tags = super::TrackTags::from_tag(
         &tag,
-        path,
-        Some(path),
+        super::TrackPlace::File(path),
         &ExtraComments::default(),
         (None, None),
     );
@@ -4733,7 +4924,8 @@ fn albums_have_the_year_they_were_made_and_their_label() {
     assert_eq!(tags.label.as_deref(), Some("Hyperion"));
     assert_eq!(tags.catalog_number.as_deref(), Some("CDA67100"));
     let extra = ExtraComments::with_recording_date("1960-05/1960-06");
-    let tags = super::TrackTags::from_tag(&tag, path, Some(path), &extra, (None, None));
+    let tags =
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None));
     assert_eq!(year(&tags), Some(1960));
 
     // The album has the earliest year of its tracks, and its label
@@ -4770,7 +4962,8 @@ fn albums_have_the_earliest_date_of_each_kind() {
     tag.insert_text(ItemKey::RecordingDate, "2007-3-1".to_string());
     tag.insert_text(ItemKey::OriginalReleaseDate, "1961".to_string());
     let extra = ExtraComments::with_recording_date("1960-05-02/1960-06-30");
-    let tags = super::TrackTags::from_tag(&tag, path, Some(path), &extra, (None, None));
+    let tags =
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None));
     let text = |date: Option<TagDate>| date.map(|date| date.to_string());
     let sort_dates = tags.tag_dates.sort_dates();
     assert_eq!(text(sort_dates.date).as_deref(), Some("2007-03-01"));

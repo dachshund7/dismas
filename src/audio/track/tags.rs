@@ -449,7 +449,7 @@ pub(crate) fn track_title(tag: &Tag) -> Option<String> {
 }
 
 // The album in a tag, unless it's blank
-pub(super) fn track_album(tag: &Tag) -> Option<String> {
+pub(crate) fn track_album(tag: &Tag) -> Option<String> {
     tag.album()
         .filter(|album| !album.trim().is_empty())
         .map(|album| album.to_string())

@@ -5,7 +5,7 @@ use super::*;
 
 // Bump when the schema or the way the tags are read changes, so that
 // the whole library is read again
-pub(super) const SCHEMA_VERSION: i32 = 40;
+pub(super) const SCHEMA_VERSION: i32 = 41;
 
 // The paths of the tracks are kept as bytes, as they are not always valid
 // UTF-8. The path of a track of a CUE sheet is under its sheet, which is
@@ -52,7 +52,22 @@ pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
         work_arrangement TEXT,
         work_arrangement_of_id TEXT,
         work_part_ids TEXT,
-        fields TEXT
+        fields TEXT,
+        -- What the queue's sort reads of the track, as the queue reads it
+        -- from the tags, beside the path, the disc and track numbers and
+        -- the dates, see `sort_entries`; NULL for a file whose tags
+        -- couldn't be read
+        sort_album TEXT,
+        sort_shown_album TEXT,
+        sort_album_artist TEXT,
+        sort_release TEXT,
+        sort_artist TEXT,
+        sort_artist_sort TEXT,
+        sort_composers TEXT,
+        sort_work_key TEXT,
+        sort_work_name TEXT,
+        sort_work_title TEXT,
+        sort_heading TEXT
     );
     CREATE INDEX tracks_album ON tracks (album_id);
     CREATE INDEX tracks_file ON tracks (file);
