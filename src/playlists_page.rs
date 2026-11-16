@@ -10,9 +10,14 @@
 // `win.select-playlist`, as the menu of the pane's title does. The radio
 // only shows which one is selected. Whether a saved playlist's copy is
 // kept in the export folder is a check item of its menu, through an action
-// of its row, which `win.keep-playlist-copy` changes
+// of its row, which `win.keep-playlist-copy` changes. The rows are made
+// again when the playlists change, and the focus stays with its row, see
+// `refocus()`
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+};
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{CompositeTemplate, gdk, gio, glib};
@@ -39,8 +44,11 @@ mod imp {
         // its copy is kept
         pub(crate) keep_copy_actions: RefCell<HashMap<String, gio::SimpleAction>>,
         // The rows of the smart playlists made by the user, after the
-        // built-in ones
-        pub(crate) user_smart_rows: RefCell<Vec<adw::ActionRow>>,
+        // built-in ones, by their names
+        pub(crate) user_smart_rows: RefCell<Vec<(String, adw::ActionRow)>>,
+        // The last built-in smart playlist's row, which takes the focus
+        // once the last of the user's is deleted, see `refocus()`
+        pub(crate) last_builtin_row: OnceCell<adw::ActionRow>,
     }
 
     #[glib::object_subclass]
@@ -72,7 +80,7 @@ mod imp {
             // The Menu key opens the ⋯ menu of the row with the focus
             crate::utils::setup_menu_key(&*self.playlists_list, open_menu_of);
             crate::utils::setup_menu_key(&*self.smart_group, open_menu_of);
-            for kind in SmartPlaylist::ALL {
+            let rows = SmartPlaylist::ALL.map(|kind| {
                 let row = adw::ActionRow::builder()
                     .title(kind.title())
                     .subtitle(kind.description())
@@ -81,6 +89,10 @@ mod imp {
                     .action_target(&kind.name().to_variant())
                     .build();
                 self.smart_group.add(&row);
+                row
+            });
+            if let Some(row) = rows.last() {
+                let _ = self.last_builtin_row.set(row.clone());
             }
         }
 
@@ -150,20 +162,56 @@ impl PlaylistsPage {
     pub(crate) fn set_user_smart_playlists(&self, listed: &[rule_files::Listed]) {
         let imp = self.imp();
         let mut rows = imp.user_smart_rows.borrow_mut();
-        for row in rows.drain(..) {
+        let focused = focused_row(&rows);
+        for (_, row) in rows.drain(..) {
             imp.smart_group.remove(&row);
         }
         for listed in listed {
             let row = user_smart_row(listed);
             imp.smart_group.add(&row);
-            rows.push(row);
+            rows.push((listed.name.clone(), row));
+        }
+        if let Some(focused) = focused {
+            refocus(&rows, focused, imp.last_builtin_row.get());
         }
     }
 }
 
+// The name and the place of the row that has the focus, or that a widget
+// with it is in, such as its ⋯ button
+fn focused_row(rows: &[(String, adw::ActionRow)]) -> Option<(String, usize)> {
+    let focus = rows.first()?.1.root()?.focus()?;
+    let index = rows
+        .iter()
+        .position(|(_, row)| focus == *row.upcast_ref::<gtk::Widget>() || focus.is_ancestor(row))?;
+    Some((rows[index].0.clone(), index))
+}
+
+// Once the rows are made again, the one that had the focus is gone, and
+// the focus with it. It goes to the row of the same name, or else, as
+// when its playlist was deleted, to the row that takes its place: the one
+// after it, or the one before when it was the last, or `fallback` when
+// none is left
+fn refocus(
+    rows: &[(String, adw::ActionRow)],
+    (name, index): (String, usize),
+    fallback: Option<&adw::ActionRow>,
+) {
+    if let Some(row) = rows
+        .iter()
+        .find(|(row_name, _)| *row_name == name)
+        .or_else(|| rows.get(index))
+        .or(rows.last())
+        .map(|(_, row)| row)
+        .or(fallback)
+    {
+        row.grab_focus();
+    }
+}
+
 // The row of a smart playlist made by the user: its rule, on one line, and
-// a menu to play it. One whose rule can't be carried out says why, and
-// does nothing
+// a menu to play it, export it or delete it. One whose rule can't be
+// carried out says why, and can only be deleted
 fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     let name = listed.name.as_str();
     let (subtitle, usable) = match &listed.rule {
@@ -186,16 +234,21 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     // and the subtitle's label, which takes `use-markup` from the row by
     // them, would still read it as markup
     row.set_subtitle(&subtitle);
+    let target = name.to_variant();
+    let menu = gio::Menu::new();
+    let item = |label: &str, action: &str| {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some(action), Some(&target));
+        menu.append_item(&item);
+    };
     if usable {
-        let target = name.to_variant();
         row.set_action_name(Some("win.show-user-smart-playlist"));
         row.set_action_target_value(Some(&target));
-        let menu = gio::Menu::new();
-        let play = gio::MenuItem::new(Some(&i18n("_Play")), None);
-        play.set_action_and_target_value(Some("win.play-user-smart-playlist"), Some(&target));
-        menu.append_item(&play);
-        row.add_suffix(&menu_button(name, &menu));
+        item(&i18n("_Play"), "win.play-user-smart-playlist");
+        item(&i18n("_Export…"), "win.export-user-smart-playlist");
     }
+    item(&i18n("_Delete…"), "win.delete-user-smart-playlist");
+    row.add_suffix(&menu_button(name, &menu));
     row
 }
 

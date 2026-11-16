@@ -682,26 +682,37 @@ impl Window {
     }
 
     pub(super) fn show_delete_playlist_dialog(&self, name: &str) {
+        let body = i18n("The playlist is moved to the trash. Its tracks stay where they are.");
+        let deleted = name.to_string();
+        self.show_delete_dialog(name, &body, move |win| win.delete_playlist(&deleted));
+    }
+
+    // Asks before a playlist or a smart playlist is moved to the trash,
+    // which `delete` does. The dialog closes before it responds, so the
+    // focus is back where it was by then
+    pub(super) fn show_delete_dialog(
+        &self,
+        name: &str,
+        body: &str,
+        delete: impl Fn(&Self) + 'static,
+    ) {
         let dialog = adw::AlertDialog::builder()
             // Translators: `{playlist}` must be left unmodified; it is
             // expanded to the name of a playlist
             .heading(i18n_k("Delete “{playlist}”?", &[("playlist", name)]))
-            .body(i18n(
-                "The playlist is moved to the trash. Its tracks stay where they are.",
-            ))
+            .body(body)
             .close_response("cancel")
             .default_response("cancel")
             .build();
         dialog.add_responses(&[("cancel", &i18n("_Cancel")), ("delete", &i18n("_Delete"))]);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
 
-        let name = name.to_string();
         dialog.connect_response(
             Some("delete"),
             clone!(
                 #[weak(rename_to = win)]
                 self,
-                move |_, _| win.delete_playlist(&name)
+                move |_, _| delete(&win)
             ),
         );
 
@@ -718,7 +729,7 @@ impl Window {
         }
         ResumePoints::update(&self.imp().settings, |points| points.remove(name));
         self.kept_playlist_deleted(name);
-        self.shown_playlist_deleted(name);
+        self.shown_playlist_deleted(name, playlists::Kind::Playlist);
 
         if self.selected_playlist() == name {
             self.select_playlist("");
@@ -795,9 +806,25 @@ impl Window {
     }
 
     // Saves a playlist where the user picks, e.g. to copy it with the
-    // music to a phone; the tracks in that folder have relative paths
+    // music to a phone; the tracks in that folder have relative paths. Its
+    // file is read once the place is picked, in another thread, as it can
+    // be on a slow drive
     pub(super) async fn export_playlist(&self, name: &str) {
-        let title = playlist_title(name);
+        let read = name.to_string();
+        self.export_tracks(&playlist_title(name), move || {
+            playlists::load(&read).unwrap_or_default()
+        })
+        .await;
+    }
+
+    // Saves tracks as a playlist where the user picks, named `title`: a
+    // playlist's, or those a smart playlist picked. `files` gives them, in
+    // the thread that writes them
+    pub(super) async fn export_tracks(
+        &self,
+        title: &str,
+        files: impl FnOnce() -> Vec<gio::File> + Send + 'static,
+    ) {
         let dialog = playlist_file_dialog(&i18n("Export the Playlist")).await;
         dialog.set_initial_name(Some(&format!("{title}.m3u8")));
         let Ok(file) = dialog.save_future(Some(self)).await else {
@@ -811,10 +838,9 @@ impl Window {
 
         // Written in another thread, as it's often to a USB stick or a phone
         let export = {
-            let name = name.to_string();
             let path = path.clone();
             let options = playlists::ExportOptions::from_settings(&self.imp().settings);
-            gio::spawn_blocking(move || playlists::export(&name, &path, &options)).await
+            gio::spawn_blocking(move || playlists::export(&files(), &path, &options)).await
         };
         let Ok(export) = export else {
             return;
@@ -822,7 +848,7 @@ impl Window {
         let report = match export {
             Ok(report) => report,
             Err(e) => {
-                log::warn!("Unable to export the playlist '{name}' to {path:?}: {e}");
+                log::warn!("Unable to export the playlist '{title}' to {path:?}: {e}");
                 self.add_toast(i18n("Unable to export the playlist"));
                 return;
             }
@@ -830,7 +856,7 @@ impl Window {
         self.add_toast(match report.n_absolute {
             // Translators: `{playlist}` must be left unmodified; it is
             // expanded to the name of a playlist
-            0 => i18n_k("Exported “{playlist}”", &[("playlist", &title)]),
+            0 => i18n_k("Exported “{playlist}”", &[("playlist", title)]),
             n_absolute => ni18n_k(
                 // Translators: `{playlist}` and `{n}` must be left
                 // unmodified; they are expanded to the name of a playlist,
@@ -839,7 +865,7 @@ impl Window {
                 "Exported “{playlist}”; one track isn't in its folder, so other devices won't find it",
                 "Exported “{playlist}”; {n} tracks aren't in its folder, so other devices won't find them",
                 n_absolute as u32,
-                &[("playlist", &title), ("n", &n_absolute.to_string())],
+                &[("playlist", title), ("n", &n_absolute.to_string())],
             ),
         });
         if report.n_cue > 0 {

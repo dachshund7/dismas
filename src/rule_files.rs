@@ -309,7 +309,6 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
 }
 
 // Moves a smart playlist's file to the trash, from where it can be restored
-#[allow(dead_code, reason = "the Playlists page will delete smart playlists")]
 pub(crate) fn trash(name: &str) -> Result<(), glib::Error> {
     let path =
         path_in(&playlists::data_dir(), name).ok_or_else(|| playlists::invalid_name_error(name))?;

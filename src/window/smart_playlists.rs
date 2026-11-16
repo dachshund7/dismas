@@ -119,6 +119,41 @@ impl Window {
         request
     }
 
+    // Saves the tracks a smart playlist made by the user picks now as a
+    // playlist, where the user picks, as Export… does a playlist's. They're
+    // picked first, so that a rule that finds nothing says so, rather than
+    // asking where to save nothing
+    pub(super) async fn export_user_smart_playlist(&self, name: &str) {
+        let picked = self.user_smart_playlist_files(name).await;
+        if let Some((_, files)) = self.ok_or_toast(picked) {
+            self.export_tracks(name, move || files).await;
+        }
+    }
+
+    pub(super) fn show_delete_user_smart_playlist_dialog(&self, name: &str) {
+        let body = i18n(
+            "The smart playlist is moved to the trash. The tracks it picks stay where they are.",
+        );
+        let deleted = name.to_string();
+        self.show_delete_dialog(name, &body, move |win| {
+            win.delete_user_smart_playlist(&deleted);
+        });
+    }
+
+    // Moves a smart playlist made by the user to the trash, from the dialog
+    // that asked, which has closed and given the focus back to the row the
+    // menu opened on; the row that takes its place takes it once the rows
+    // are made again
+    fn delete_user_smart_playlist(&self, name: &str) {
+        if let Err(e) = rule_files::trash(name) {
+            log::warn!("Unable to move the smart playlist '{name}' to the trash: {e}");
+            self.add_toast(i18n("Unable to delete the smart playlist"));
+            return;
+        }
+        self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
+        self.update_user_smart_playlists();
+    }
+
     // Lists the smart playlists made by the user on the Playlists page,
     // reading their files, as it's shown. They're only read again, and the
     // rows made again, when a file changed, came or went since, so that

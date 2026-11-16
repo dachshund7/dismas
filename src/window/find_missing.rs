@@ -169,7 +169,7 @@ impl Window {
     // shown, take the tags of their new files. A read of it going on
     // starts over, as it could have read the old file
     async fn shown_playlist_changed(&self, name: &str, uris: &HashMap<String, gio::File>) {
-        if self.reading_preview_of(name) {
+        if self.reading_preview_of(name, playlists::Kind::Playlist) {
             self.show_playlist_preview(name);
             return;
         }

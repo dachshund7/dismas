@@ -265,14 +265,19 @@ mod imp {
         // an album's tracks or a smart playlist's, which play in place of
         // the queue
         pub(crate) shown_playlist: RefCell<Option<String>>,
+        // The smart playlist made by the user whose tracks the tracks page
+        // shows, by its name, so that the page can go once it's deleted
+        pub(crate) shown_smart_playlist: RefCell<Option<String>>,
         // Bumped each time the tracks page is asked for other tracks, so
         // that a playlist read meanwhile doesn't take their place
         pub(crate) shown_request: Cell<u32>,
         // Bumped each time other tracks are asked to play, see
         // `request_play()`
         pub(crate) play_request: Cell<u32>,
-        // The playlist being read for the tracks page, if any
-        pub(crate) shown_reading: RefCell<Option<String>>,
+        // The playlist being read for the tracks page, if any, or the
+        // smart playlist made by the user whose tracks are being picked for
+        // it, which can have the name of a playlist
+        pub(crate) shown_reading: RefCell<Option<(playlists::Kind, String)>>,
         // The files the Playlists page's rows of the smart playlists made
         // by the user were made from, see `update_user_smart_playlists()`
         pub(crate) user_smart_stamps: RefCell<Option<rule_files::Stamps>>,
@@ -539,6 +544,27 @@ mod imp {
                     }
                 },
             );
+            // On the class, so that other programs can't write files
+            klass.install_action_async(
+                "win.export-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                async move |win, _, param| {
+                    debug!("Window::win.export-user-smart-playlist()");
+                    if let Some(name) = param.and_then(|p| p.get::<String>()) {
+                        win.export_user_smart_playlist(&name).await;
+                    }
+                },
+            );
+            klass.install_action(
+                "win.delete-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.delete-user-smart-playlist()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.show_delete_user_smart_playlist_dialog(&name);
+                    }
+                },
+            );
             klass.install_action(
                 "win.rename-playlist",
                 Some(glib::VariantTy::STRING),
@@ -740,6 +766,7 @@ mod imp {
                 after_startup: RefCell::default(),
                 pending_playlist: RefCell::default(),
                 shown_playlist: RefCell::default(),
+                shown_smart_playlist: RefCell::default(),
                 shown_request: Cell::default(),
                 play_request: Cell::default(),
                 shown_reading: RefCell::default(),

@@ -761,17 +761,17 @@ impl ExportOptions {
     }
 }
 
-// Writes a playlist for other players and devices, as an M3U8 file, see
-// `ExportPaths`. This blocks
+// Writes tracks as a playlist for other players and devices, an M3U8
+// file, see `ExportPaths`: those of a playlist, or those a smart playlist
+// picks. This blocks
 pub(crate) fn export(
-    name: &str,
+    files: &[gio::File],
     path: &Path,
     options: &ExportOptions,
 ) -> Result<ExportReport, glib::Error> {
-    let files = load(name).unwrap_or_default();
-    let infos = export_infos(&files);
+    let infos = export_infos(files);
     let write = |dir: Option<PathBuf>| {
-        let (text, report) = format_export(&files, &mut ExportPaths::new(dir, options), &infos);
+        let (text, report) = format_export(files, &mut ExportPaths::new(dir, options), &infos);
         glib::file_set_contents(path, text.as_bytes()).map(|()| report)
     };
     if let Some(dir) = export_dir(path) {
