@@ -5,14 +5,16 @@ use super::*;
 
 // Bump when the schema or the way the tags are read changes, so that
 // the whole library is read again
-pub(super) const SCHEMA_VERSION: i32 = 41;
+pub(super) const SCHEMA_VERSION: i32 = 42;
 
 // The paths of the tracks are kept as bytes, as they are not always valid
 // UTF-8. The path of a track of a CUE sheet is under its sheet, which is
 // the file the track comes from, with the audio files the sheet splits;
 // the times and the size are those of the files. The tracks are made again
 // for each version, but not the covers, nor the times their files were
-// added, see `keep_added_times()`
+// added, see `keep_added_times()`, nor the files the library has had, see
+// `seen`. A column added since to a table that outlives the versions is
+// added to the table an older version made, see `add_cover_files_column()`
 pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
     CREATE TABLE tracks (
         path BLOB PRIMARY KEY,
@@ -80,7 +82,40 @@ pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
     CREATE TABLE IF NOT EXISTS added_times (
         file BLOB PRIMARY KEY,
         added INTEGER NOT NULL
-    );";
+    );
+    -- A row for each file the scan has read, kept when the file goes: an
+    -- audio file, a CUE sheet, and each audio file a sheet splits. What
+    -- tells the file apart, see `Identity`, with the times in nanoseconds,
+    -- NULL until the scan reads a file that a new version of the schema
+    -- took from `added_times`; when the file was added, in seconds; and its
+    -- arrival number, see `seen::Arrival`
+    CREATE TABLE IF NOT EXISTS seen_files (
+        path BLOB PRIMARY KEY,
+        inode INTEGER,
+        created INTEGER,
+        mtime INTEGER,
+        size INTEGER,
+        added INTEGER,
+        arrival INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS seen_files_identity ON seen_files (inode, created);
+    CREATE INDEX IF NOT EXISTS seen_files_arrival ON seen_files (arrival)
+        WHERE arrival IS NOT NULL;
+    -- The music folders that a scan has read whole, see `seen::finish_scan()`
+    CREATE TABLE IF NOT EXISTS read_folders (
+        path BLOB PRIMARY KEY
+    );
+    -- One row: an id made with the database, which a database made again
+    -- doesn't have; when the last scan that finished started, in seconds,
+    -- NULL until one has; and the last arrival number given
+    CREATE TABLE IF NOT EXISTS library_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        library_id TEXT NOT NULL,
+        last_scan INTEGER,
+        last_arrival INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO library_state (id, library_id, last_arrival)
+        VALUES (1, lower(hex(randomblob(16))), 0);";
 
 fn data_dir() -> PathBuf {
     let mut dir = glib::user_data_dir();
@@ -125,9 +160,11 @@ fn open() -> rusqlite::Result<Connection> {
     open_or_recreate(&dir.join("library.db"))
 }
 
-// The database is only a cache of the tags, so a damaged one is made again,
-// rather than leaving the album grid empty for good; the files of the
-// covers are kept
+// The database is mostly a cache of the tags, so a damaged one is made
+// again, rather than leaving the album grid empty for good; the files of
+// the covers are kept. What it can't read again from the files is lost:
+// the files it has had, so when the files that came in later were added,
+// and which were new, see `seen`
 pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
     match open_at(path) {
         Err(e)
@@ -177,6 +214,7 @@ pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
         keep_added_times(&tx);
         tx.execute_batch(SCHEMA)?;
         add_cover_files_column(&tx)?;
+        seen::fill(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.commit()?;

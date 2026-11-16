@@ -155,6 +155,11 @@ pub(crate) fn scan(
     sender: &Sender<ScanEvent>,
 ) {
     let now = Instant::now();
+    // The time of the scan, one for all of it, so that an album read in two
+    // chunks has one time. It's taken before the folders are read: a file
+    // made while they're read, which this scan can miss, is then made since
+    // this scan, and the next one adds it at the time it was made
+    let started = play_stats::now();
     let roots = roots(folders);
     debug!("Library: reading {roots:?}");
     let mut trees = read_roots(&roots);
@@ -168,7 +173,7 @@ pub(crate) fn scan(
         .flat_map(|tree| std::mem::take(&mut tree.unread))
         .collect();
     let mut result = with_connection(|conn| {
-        let (mut result, stale_albums) = scan_with(conn, &roots, paths, &unread, sender)?;
+        let (mut result, stale_albums) = scan_with(conn, &roots, paths, &unread, started, sender)?;
         let made = update_covers(
             conn,
             &covers_dir(),
@@ -296,41 +301,49 @@ struct Stamp {
 struct Source {
     path: PathBuf,
     stamp: Stamp,
-    // When it was created; a new track counts as added then, so that the
-    // tracks that were in the music folders before the library existed, or
-    // before their folder was added, are sorted by when they were added too
+    // When the first of its files was created, in seconds; a new track can
+    // count as added then, see `seen::added_time()`
     created: i64,
     // The audio files a sheet splits
     audio: Vec<PathBuf>,
+    // What tells apart the file and the audio files, in the order of
+    // `files()`
+    identities: Vec<seen::Identity>,
 }
 
 impl Source {
     fn new(path: PathBuf, audio: Vec<PathBuf>) -> std::io::Result<Self> {
-        let seconds = |t: std::io::Result<std::time::SystemTime>| {
-            t.ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-        };
         let mut stamp = Stamp {
             mtime: 0,
             ctime: 0,
             size: 0,
         };
         let mut created = i64::MAX;
+        let mut identities = Vec::with_capacity(1 + audio.len());
         for file in std::iter::once(&path).chain(&audio) {
-            let metadata = std::fs::metadata(file)?;
-            let mtime = seconds(metadata.modified()).unwrap_or_default();
-            stamp.mtime = stamp.mtime.max(mtime);
-            stamp.ctime = stamp.ctime.max(change_time(&metadata));
-            stamp.size += metadata.len() as i64;
-            created = created.min(seconds(metadata.created()).unwrap_or(mtime));
+            let status = seen::file_status(file)?;
+            stamp.mtime = stamp.mtime.max(status.mtime_seconds());
+            stamp.ctime = stamp.ctime.max(status.changed);
+            stamp.size += status.identity.size;
+            created = created.min(status.created_seconds());
+            identities.push(status.identity);
         }
         Ok(Self {
             path,
             stamp,
             created,
             audio,
+            identities,
         })
+    }
+
+    // The file and the audio files, with what tells them apart
+    fn files(&self) -> Vec<(&Path, seen::Identity)> {
+        std::iter::once(&self.path)
+            .chain(&self.audio)
+            .map(PathBuf::as_path)
+            .zip(self.identities.iter().copied())
+            .collect()
     }
 }
 
@@ -346,17 +359,20 @@ fn is_not_there(error: &std::io::Error) -> bool {
 // Updates the tracks from the files of the music folders, the `paths` of
 // `read_roots()`, and returns the albums whose cover should be looked for
 // again. The files in the `unread` folders, which couldn't be read whole,
-// keep their tracks
+// keep their tracks. The scan `started` reading the folders then, in
+// seconds since the epoch
 pub(super) fn scan_with(
     conn: &mut Connection,
     roots: &Roots,
     paths: Vec<PathBuf>,
     unread: &[PathBuf],
+    started: i64,
     sender: &Sender<ScanEvent>,
 ) -> rusqlite::Result<(ScanResult, HashSet<String>)> {
     // The CUE sheets that split audio files have their tracks, in place
     // of the files
     let claims = Claims::new(paths.iter().map(PathBuf::as_path));
+    let state = seen::ScanState::read(conn, started)?;
 
     // When each file changed at the last scan, and when its tracks were
     // added
@@ -462,6 +478,7 @@ pub(super) fn scan_with(
                          ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44,
                          ?45)",
             )?;
+            let mut seen = seen::SeenFiles::new(&tx)?;
             // The files are read a few at a time, and written here, in the
             // transaction, as they come
             let read = |source: &Source| {
@@ -496,15 +513,21 @@ pub(super) fn scan_with(
                 // tracks of an audio file that a CUE sheet splits now, and
                 // those of a file read again for a new version of the schema
                 let was_known = known.contains_key(key);
-                let added = std::iter::once(&source.path)
-                    .chain(&source.audio)
-                    .flat_map(|path| {
+                let files = source.files();
+                let had = files
+                    .iter()
+                    .flat_map(|(path, _)| {
                         let file = path_bytes(path);
                         let known = known.get(file).map(|(_, added)| *added);
                         known.into_iter().chain(kept.get(file).copied())
                     })
-                    .min()
-                    .unwrap_or(source.created);
+                    .min();
+                // Whether its tags could be read: a file new to the library
+                // whose tags can't be, as one that's still being copied, is
+                // kept as a track without tags, and waits for its arrival
+                // number until it's read again, see `seen::WAITING`
+                let readable = tracks.iter().any(|(_, tags)| tags.album_id.is_some());
+                let added = seen.record(&state, &files, had, source.created, readable)?;
 
                 let text = |date: Option<TagDate>| date.map(TagDate::sort_text);
                 for (path, tags) in tracks {
@@ -597,34 +620,42 @@ pub(super) fn scan_with(
     };
     let gone: Vec<&[u8]> = known.keys().map(Vec::as_slice).filter(is_gone).collect();
     let kept_gone: Vec<&[u8]> = kept.keys().map(Vec::as_slice).filter(is_gone).collect();
-    if !gone.is_empty() || !kept.is_empty() {
-        let tx = conn.transaction()?;
-        if !gone.is_empty() {
-            debug!("Library: {} files of tracks removed", gone.len());
-            let mut old_albums = tx.prepare(
-                "SELECT DISTINCT album_id FROM tracks WHERE file = ?1 AND album_id IS NOT NULL",
-            )?;
-            let mut delete = tx.prepare("DELETE FROM tracks WHERE file = ?1")?;
-            for file in gone {
-                for id in old_albums.query_map([file], |row| row.get::<_, String>(0))? {
-                    stale_albums.insert(id?);
-                }
-                n_changed += delete.execute([file])?;
+    // The music folders read whole: those that aren't kept, and have no
+    // folder in them that couldn't be read
+    let read_whole = roots
+        .available
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|root| !kept_folders.iter().any(|folder| folder.starts_with(root)));
+    let tx = conn.transaction()?;
+    if !gone.is_empty() {
+        debug!("Library: {} files of tracks removed", gone.len());
+        let mut old_albums = tx.prepare(
+            "SELECT DISTINCT album_id FROM tracks WHERE file = ?1 AND album_id IS NOT NULL",
+        )?;
+        let mut delete = tx.prepare("DELETE FROM tracks WHERE file = ?1")?;
+        for file in gone {
+            for id in old_albums.query_map([file], |row| row.get::<_, String>(0))? {
+                stale_albums.insert(id?);
             }
+            n_changed += delete.execute([file])?;
         }
-        if !kept.is_empty() {
-            let mut forget = tx.prepare("DELETE FROM added_times WHERE file = ?1")?;
-            for file in kept_gone {
-                forget.execute([file])?;
-            }
-            // The tracks of the files read again have their times now
-            tx.execute(
-                "DELETE FROM added_times WHERE file IN (SELECT file FROM tracks)",
-                [],
-            )?;
-        }
-        tx.commit()?;
     }
+    if !kept.is_empty() {
+        let mut forget = tx.prepare("DELETE FROM added_times WHERE file = ?1")?;
+        for file in kept_gone {
+            forget.execute([file])?;
+        }
+        // The tracks of the files read again have their times now
+        tx.execute(
+            "DELETE FROM added_times WHERE file IN (SELECT file FROM tracks)",
+            [],
+        )?;
+    }
+    // Only once the files are read without failing: a scan that failed
+    // returned before, and the folders it read may not have been read whole
+    seen::finish_scan(&tx, read_whole, started)?;
+    tx.commit()?;
 
     Ok((
         ScanResult {
@@ -634,25 +665,6 @@ pub(super) fn scan_with(
         },
         stale_albums,
     ))
-}
-
-// When the file last changed, in nanoseconds: unlike the modification
-// time, taggers can't keep it from changing when they write the tags, as
-// some do to keep the files in the order they were added
-fn change_time(metadata: &std::fs::Metadata) -> i64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        metadata
-            .ctime()
-            .saturating_mul(1_000_000_000)
-            .saturating_add(metadata.ctime_nsec())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        0
-    }
 }
 
 // An audio file's tags, and the items lofty leaves out of them, which have

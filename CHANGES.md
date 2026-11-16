@@ -9,6 +9,14 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Update dependencies
+- The Added sort and added: go by when a file came into the library. A
+  file moved into a music folder, such as an album ripped months ago, is
+  added when Dismas first finds it, rather than when the file was made,
+  and keeps that time when it's renamed. A folder that appears inside a
+  music folder, such as one taken off the folders left out, or a drive
+  mounted there, has its files added when they're found, while a folder
+  added as a music folder keeps the times its files were made. The
+  library is read again once
 
 ### Fixed
 

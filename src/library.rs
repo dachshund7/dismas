@@ -16,6 +16,7 @@ mod filter;
 mod folders;
 mod people;
 mod scan;
+mod seen;
 mod sort_entries;
 mod watch;
 mod works;

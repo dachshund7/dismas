@@ -24,6 +24,16 @@ fn scan_roots(
     roots: &Roots,
     sender: &async_channel::Sender<super::ScanEvent>,
 ) -> rusqlite::Result<(super::ScanResult, std::collections::HashSet<String>)> {
+    scan_roots_at(conn, roots, sender, crate::play_stats::now())
+}
+
+// The same, as if the scan started at `started`, in seconds since the epoch
+fn scan_roots_at(
+    conn: &mut rusqlite::Connection,
+    roots: &Roots,
+    sender: &async_channel::Sender<super::ScanEvent>,
+    started: i64,
+) -> rusqlite::Result<(super::ScanResult, std::collections::HashSet<String>)> {
     use gtk::gio::prelude::FileExt;
 
     let trees = super::read_roots(roots);
@@ -36,7 +46,7 @@ fn scan_roots(
         .flat_map(|tree| tree.files)
         .filter_map(|file| file.path())
         .collect();
-    super::scan_with(conn, roots, paths, &unread, sender)
+    super::scan_with(conn, roots, paths, &unread, started, sender)
 }
 
 fn watch_list(folders: &[MusicFolder]) -> super::WatchList {
@@ -1016,7 +1026,8 @@ fn the_tracks_of_a_music_folder_that_goes_while_it_is_read_are_kept() {
         .filter_map(|file| file.path())
         .collect();
     std::fs::remove_dir_all(&drive).unwrap();
-    super::scan_with(&mut conn, &roots, paths, &[], &sender).unwrap();
+    let started = crate::play_stats::now();
+    super::scan_with(&mut conn, &roots, paths, &[], started, &sender).unwrap();
     assert_eq!(count(&conn), 2);
 
     std::fs::remove_dir_all(&music).unwrap();
@@ -1149,6 +1160,612 @@ fn a_new_version_of_the_schema_keeps_when_the_tracks_were_added() {
     for dir in [&music, &away, &dir] {
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+// The arrival number of a file the library has had, see `seen::Arrival`
+fn arrival(conn: &rusqlite::Connection, path: &Path) -> Option<i64> {
+    use rusqlite::OptionalExtension;
+
+    conn.query_row(
+        "SELECT arrival FROM seen_files WHERE path = ?1",
+        [path_bytes(path)],
+        |row| row.get(0),
+    )
+    .optional()
+    .unwrap()
+    .flatten()
+}
+
+// The last arrival number given, which counts the files new to the library
+fn last_arrival(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT last_arrival FROM library_state", [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+// When the tracks of a file were added
+fn added_at(conn: &rusqlite::Connection, file: &Path) -> i64 {
+    conn.query_row(
+        "SELECT MIN(added) FROM tracks WHERE file = ?1",
+        [path_bytes(file)],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+// When a file was created, in seconds, as the scan reads it
+fn created_at(path: &Path) -> i64 {
+    super::seen::file_status(path).unwrap().created_seconds()
+}
+
+// A CUE sheet that splits the audio file `audio` next to it into two
+// tracks, as one track wouldn't split it
+fn write_test_sheet(path: &Path, audio: &str) {
+    std::fs::write(
+        path,
+        format!(
+            "TITLE \"Album\"\nFILE \"{audio}\" WAVE\n\
+             TRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\n\
+             TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:00:30\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn files_that_come_after_the_first_scan_are_new() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("arrivals-first");
+    write_test_wav(&music.join("First.wav"), 1);
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let last_scan = |conn: &rusqlite::Connection| -> Option<i64> {
+        conn.query_row("SELECT last_scan FROM library_state", [], |row| row.get(0))
+            .unwrap()
+    };
+    let read_folders = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM read_folders", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    // A scan that fails keeps neither the folders it read nor its time
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail BEFORE INSERT ON tracks
+         BEGIN SELECT RAISE(ABORT, 'a test of a scan that fails'); END;",
+    )
+    .unwrap();
+    assert!(scan_roots(&mut conn, &roots, &sender).is_err());
+    assert_eq!(last_scan(&conn), None);
+    assert_eq!(read_folders(&conn), 0);
+    conn.execute_batch("DROP TRIGGER fail").unwrap();
+
+    // So the next one is still the first to finish, and gives no numbers:
+    // the files were there before
+    write_test_wav(&music.join("Second.wav"), 1);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert!(last_scan(&conn).is_some());
+    assert_eq!(read_folders(&conn), 1);
+    assert_eq!(arrival(&conn, &music.join("First.wav")), None);
+    assert_eq!(arrival(&conn, &music.join("Second.wav")), None);
+    assert_eq!(last_arrival(&conn), 0);
+
+    // A file that comes after it is new
+    write_test_wav(&music.join("Third.wav"), 1);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &music.join("Third.wav")), Some(1));
+    assert_eq!(arrival(&conn, &music.join("First.wav")), None);
+    assert_eq!(last_arrival(&conn), 1);
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// None of these is new music, so none takes a number: a smart playlist
+// that the queue follows would take back the tracks removed from it
+#[cfg(unix)]
+#[test]
+fn files_the_library_has_had_are_not_new() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("arrivals-had");
+    let other = test_dir("arrivals-had-other");
+    let trash = test_dir("arrivals-had-trash");
+    std::fs::create_dir_all(music.join("Album")).unwrap();
+    std::fs::create_dir_all(other.join("Linked")).unwrap();
+    write_test_wav(&music.join("Album/One.wav"), 1);
+    write_test_wav(&music.join("Album/Two.wav"), 1);
+    write_test_wav(&music.join("Loose.wav"), 1);
+    write_test_wav(&other.join("Linked/Three.wav"), 1);
+    std::os::unix::fs::symlink(other.join("Linked"), music.join("Link")).unwrap();
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let scan = |conn: &mut rusqlite::Connection| {
+        scan_roots(conn, &roots, &sender).unwrap();
+        assert_eq!(last_arrival(conn), 0);
+    };
+    scan(&mut conn);
+    let album = music.join("Album");
+
+    // A file changed in place, and one written again under its name, as
+    // some taggers write a new file that takes the place of the old one
+    write_test_wav(&album.join("One.wav"), 2);
+    scan(&mut conn);
+    write_test_wav(&album.join(".One.wav.part"), 3);
+    std::fs::rename(album.join(".One.wav.part"), album.join("One.wav")).unwrap();
+    scan(&mut conn);
+
+    // A file renamed, and a folder
+    std::fs::rename(music.join("Loose.wav"), music.join("Renamed.wav")).unwrap();
+    scan(&mut conn);
+    let album = music.join("Album 2");
+    std::fs::rename(music.join("Album"), &album).unwrap();
+    scan(&mut conn);
+
+    // A file deleted and put back from the trash
+    std::fs::rename(music.join("Renamed.wav"), trash.join("Renamed.wav")).unwrap();
+    scan(&mut conn);
+    std::fs::rename(trash.join("Renamed.wav"), music.join("Renamed.wav")).unwrap();
+    scan(&mut conn);
+
+    // A folder left out, then read again
+    let left_out = Roots {
+        excluded: vec![album.clone()],
+        ..roots_of(&[&music])
+    };
+    scan_roots(&mut conn, &left_out, &sender).unwrap();
+    assert!(
+        !tracks(&conn, &music)
+            .iter()
+            .any(|row| row.path.starts_with("Album 2"))
+    );
+    scan(&mut conn);
+
+    // The files of a symbolic link that leads nowhere, and then is back
+    std::fs::remove_file(music.join("Link")).unwrap();
+    scan(&mut conn);
+    std::os::unix::fs::symlink(other.join("Linked"), music.join("Link")).unwrap();
+    scan(&mut conn);
+
+    // A sheet put beside an audio file, and taken away
+    write_test_sheet(&album.join("One.cue"), "One.wav");
+    scan(&mut conn);
+    assert!(
+        tracks(&conn, &music)
+            .iter()
+            .any(|row| row.path == "Album 2/One.cue/track01")
+    );
+    std::fs::remove_file(album.join("One.cue")).unwrap();
+    scan(&mut conn);
+
+    // A hard link to a file
+    std::fs::hard_link(album.join("Two.wav"), music.join("Two again.wav")).unwrap();
+    scan(&mut conn);
+    assert_eq!(tracks(&conn, &music).len(), 5);
+
+    // But a copy is new
+    std::fs::copy(album.join("Two.wav"), music.join("Copy.wav")).unwrap();
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &music.join("Copy.wav")), Some(1));
+    assert_eq!(last_arrival(&conn), 1);
+
+    for dir in [&music, &other, &trash] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn files_new_to_the_library_take_arrival_numbers() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("arrivals-new");
+    let elsewhere = test_dir("arrivals-new-elsewhere");
+    write_test_wav(&music.join("Here.wav"), 1);
+    write_test_wav(&elsewhere.join("Old.wav"), 1);
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let now = crate::play_stats::now();
+
+    // The files a music folder has when it's first read were added when
+    // they were created
+    scan_roots_at(&mut conn, &roots, &sender, now + 100).unwrap();
+    let here = music.join("Here.wav");
+    assert_eq!(added_at(&conn, &here), created_at(&here));
+
+    // A file moved in from another folder, made before the last scan, is
+    // added at the time of the scan that finds it
+    let old = music.join("Old.wav");
+    std::fs::rename(elsewhere.join("Old.wav"), &old).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 200).unwrap();
+    assert_eq!(arrival(&conn, &old), Some(1));
+    assert_eq!(added_at(&conn, &old), now + 200);
+
+    // A file that can't be read yet, as one still being copied, waits for
+    // its number until it can be
+    let copied = music.join("Copied.wav");
+    std::fs::write(&copied, b"").unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 300).unwrap();
+    assert_eq!(arrival(&conn, &copied), Some(super::seen::WAITING));
+    assert_eq!(last_arrival(&conn), 1);
+    write_test_wav(&copied, 1);
+    scan_roots_at(&mut conn, &roots, &sender, now + 400).unwrap();
+    assert_eq!(arrival(&conn, &copied), Some(2));
+
+    // A renamed file keeps its number
+    let renamed = music.join("Renamed.wav");
+    std::fs::rename(&old, &renamed).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 500).unwrap();
+    assert_eq!(arrival(&conn, &renamed), Some(1));
+    assert_eq!(last_arrival(&conn), 2);
+
+    std::fs::remove_dir_all(&music).unwrap();
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+}
+
+// The time a file moved in was added at is kept with the file, not only
+// with its path
+#[test]
+fn a_file_keeps_when_it_was_added() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("added-kept");
+    let elsewhere = test_dir("added-kept-elsewhere");
+    write_test_wav(&music.join("Here.wav"), 1);
+    write_test_wav(&elsewhere.join("Moved.wav"), 1);
+    write_test_wav(&elsewhere.join("Album.wav"), 1);
+    write_test_sheet(&elsewhere.join("Album.cue"), "Album.wav");
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let now = crate::play_stats::now();
+    scan_roots_at(&mut conn, &roots, &sender, now + 100).unwrap();
+
+    let moved = music.join("Moved.wav");
+    std::fs::rename(elsewhere.join("Moved.wav"), &moved).unwrap();
+    for name in ["Album.wav", "Album.cue"] {
+        std::fs::rename(elsewhere.join(name), music.join(name)).unwrap();
+    }
+    scan_roots_at(&mut conn, &roots, &sender, now + 200).unwrap();
+    assert_eq!(added_at(&conn, &moved), now + 200);
+    assert_eq!(added_at(&conn, &music.join("Album.cue")), now + 200);
+    let number = arrival(&conn, &moved);
+    assert!(number.is_some());
+
+    // Renamed
+    let renamed = music.join("Renamed.wav");
+    std::fs::rename(&moved, &renamed).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 300).unwrap();
+    assert_eq!(added_at(&conn, &renamed), now + 200);
+
+    // Without its sheet
+    std::fs::remove_file(music.join("Album.cue")).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 400).unwrap();
+    assert_eq!(added_at(&conn, &music.join("Album.wav")), now + 200);
+
+    // Gone and back
+    std::fs::rename(&renamed, elsewhere.join("Renamed.wav")).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 500).unwrap();
+    std::fs::rename(elsewhere.join("Renamed.wav"), &renamed).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 600).unwrap();
+    assert_eq!(added_at(&conn, &renamed), now + 200);
+
+    // But a file copied in again is another file, which gets a new time,
+    // and isn't new to the library, as it has its path
+    std::fs::remove_file(&renamed).unwrap();
+    scan_roots_at(&mut conn, &roots, &sender, now + 700).unwrap();
+    write_test_wav(&renamed, 1);
+    scan_roots_at(&mut conn, &roots, &sender, now + 800).unwrap();
+    assert_eq!(added_at(&conn, &renamed), now + 800);
+    assert_eq!(arrival(&conn, &renamed), number);
+    assert_eq!(last_arrival(&conn), 2);
+
+    std::fs::remove_dir_all(&music).unwrap();
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+}
+
+#[test]
+fn a_file_moved_in_is_added_at_the_scan_only_in_a_folder_read_before() {
+    use crate::utils::write_test_wav;
+
+    let first = test_dir("read-first");
+    let second = test_dir("read-second");
+    let no_tracks = test_dir("read-no-tracks");
+    let empty = test_dir("read-empty");
+    let elsewhere = test_dir("read-elsewhere");
+    write_test_wav(&first.join("First.wav"), 1);
+    write_test_wav(&second.join("Second.wav"), 1);
+    std::fs::write(no_tracks.join("Notes.txt"), "Some notes").unwrap();
+    write_test_wav(&elsewhere.join("Moved.wav"), 1);
+    write_test_wav(&elsewhere.join("Into empty.wav"), 1);
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let now = crate::play_stats::now();
+    scan_roots_at(&mut conn, &roots_of(&[&first]), &sender, now + 100).unwrap();
+
+    // A second music folder keeps the creation times of its files, as the
+    // first did
+    let all = || roots_of(&[&first, &second, &no_tracks, &empty]);
+    scan_roots_at(&mut conn, &all(), &sender, now + 200).unwrap();
+    let file = second.join("Second.wav");
+    assert_eq!(added_at(&conn, &file), created_at(&file));
+
+    // A music folder read while it had no tracks was read: an old file
+    // moved into it is added at the scan that finds it
+    let moved = no_tracks.join("Moved.wav");
+    std::fs::rename(elsewhere.join("Moved.wav"), &moved).unwrap();
+    // A folder without anything in it counts as not there, as it's often
+    // where a drive is mounted, so it wasn't read
+    let into_empty = empty.join("Into empty.wav");
+    std::fs::rename(elsewhere.join("Into empty.wav"), &into_empty).unwrap();
+    scan_roots_at(&mut conn, &all(), &sender, now + 300).unwrap();
+    assert_eq!(added_at(&conn, &moved), now + 300);
+    assert_eq!(added_at(&conn, &into_empty), created_at(&into_empty));
+
+    for dir in [&first, &second, &no_tracks, &empty, &elsewhere] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// The tables of the files the library has had are filled from the times
+// kept through a new version of the schema, and kept through it
+#[test]
+fn the_files_the_library_has_had_outlive_a_new_version_of_the_schema() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("had-schema-music");
+    let away = test_dir("had-schema-away");
+    write_test_wav(&music.join("Kept.wav"), 1);
+    write_test_wav(&away.join("Away.wav"), 1);
+    let dir = test_dir("had-schema-db");
+    let path = dir.join("library.db");
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = || roots_of(&[&music, &away]);
+    let away_file = away.join("Away.wav");
+    let kept_file = music.join("Kept.wav");
+    let has_inode = |conn: &rusqlite::Connection, path: &Path| -> bool {
+        conn.query_row(
+            "SELECT inode IS NOT NULL FROM seen_files WHERE path = ?1",
+            [path_bytes(path)],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+
+    // As a database of a version without the tables, at whose last new
+    // version the drive was away: the time its file was added is kept,
+    // but its tracks are gone
+    let mut conn = super::open_at(&path).unwrap();
+    scan_roots(&mut conn, &roots(), &sender).unwrap();
+    conn.execute_batch("DROP TABLE seen_files; DROP TABLE read_folders; DROP TABLE library_state;")
+        .unwrap();
+    conn.execute(
+        "DELETE FROM tracks WHERE file = ?1",
+        [path_bytes(&away_file)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO added_times (file, added) VALUES (?1, 100)",
+        [path_bytes(&away_file)],
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", super::SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(conn);
+    std::fs::remove_dir_all(&away).unwrap();
+
+    let mut conn = super::open_at(&path).unwrap();
+    assert!(!has_inode(&conn, &kept_file));
+    assert!(!has_inode(&conn, &away_file));
+    scan_roots(&mut conn, &roots(), &sender).unwrap();
+    assert!(has_inode(&conn, &kept_file));
+
+    // A new version again, on the same tables, as after an older Dismas
+    // ran in between: they're kept as they are
+    conn.pragma_update(None, "user_version", super::SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(conn);
+    let mut conn = super::open_at(&path).unwrap();
+    assert!(has_inode(&conn, &kept_file));
+
+    // None of the files read again is new, nor the file of the drive
+    // that's back, but one that came meanwhile is
+    std::fs::create_dir_all(&away).unwrap();
+    write_test_wav(&away_file, 1);
+    write_test_wav(&music.join("New.wav"), 1);
+    scan_roots(&mut conn, &roots(), &sender).unwrap();
+    assert_eq!(arrival(&conn, &kept_file), None);
+    assert_eq!(arrival(&conn, &away_file), None);
+    assert_eq!(added_at(&conn, &away_file), 100);
+    assert_eq!(arrival(&conn, &music.join("New.wav")), Some(1));
+    assert_eq!(last_arrival(&conn), 1);
+
+    drop(conn);
+    for dir in [&music, &away, &dir] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_database_made_again_gives_no_arrival_numbers_at_first() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("had-again-music");
+    write_test_wav(&music.join("First.wav"), 1);
+    let dir = test_dir("had-again-db");
+    let path = dir.join("library.db");
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+
+    let mut conn = super::open_at(&path).unwrap();
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    write_test_wav(&music.join("Second.wav"), 1);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(last_arrival(&conn), 1);
+    drop(conn);
+
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(&file);
+    }
+    std::fs::write(&path, vec![0xa5; 8192]).unwrap();
+    let mut conn = super::open_or_recreate(&path).unwrap();
+    write_test_wav(&music.join("Third.wav"), 1);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &music.join("Second.wav")), None);
+    assert_eq!(arrival(&conn, &music.join("Third.wav")), None);
+    assert_eq!(last_arrival(&conn), 0);
+
+    drop(conn);
+    std::fs::remove_dir_all(&music).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_rows_of_the_files_the_library_has_had() {
+    use crate::utils::write_test_wav;
+
+    let music = test_dir("had-rows");
+    write_test_wav(&music.join("Song.wav"), 1);
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+
+    // A file written again through a temporary file takes the place of
+    // the old one, so its row takes the new inode, by which its rename is
+    // known
+    write_test_wav(&music.join(".Song.wav.part"), 2);
+    std::fs::rename(music.join(".Song.wav.part"), music.join("Song.wav")).unwrap();
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    std::fs::rename(music.join("Song.wav"), music.join("Renamed.wav")).unwrap();
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(last_arrival(&conn), 0);
+
+    // Two paths to one new file, read in one scan, are one file
+    let new = music.join("New.wav");
+    write_test_wav(&new, 1);
+    std::fs::hard_link(&new, music.join("New again.wav")).unwrap();
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &new), Some(1));
+    assert_eq!(arrival(&conn, &music.join("New again.wav")), Some(1));
+    assert_eq!(last_arrival(&conn), 1);
+
+    // A sheet put beside a file that has a number has it too, as the
+    // tracks are then kept under the sheet's path
+    std::fs::remove_file(music.join("New again.wav")).unwrap();
+    let sheet = music.join("New.cue");
+    write_test_sheet(&sheet, "New.wav");
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &sheet), Some(1));
+
+    // And a file read again keeps it
+    write_test_wav(&new, 2);
+    scan_roots(&mut conn, &roots, &sender).unwrap();
+    assert_eq!(arrival(&conn, &sheet), Some(1));
+    assert_eq!(arrival(&conn, &new), Some(1));
+    assert_eq!(last_arrival(&conn), 1);
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+#[test]
+fn what_tells_two_files_apart() {
+    use super::seen::Identity;
+
+    let file = Identity {
+        inode: 7,
+        created: Some(1_000),
+        mtime: 2_000,
+        size: 3,
+    };
+    assert!(file.is_same_file(&file));
+    // A file written to since
+    assert!(file.is_same_file(&Identity {
+        mtime: 2_001,
+        size: 4,
+        ..file
+    }));
+    // An inode number of 0 tells nothing
+    let unknown = Identity { inode: 0, ..file };
+    assert!(!unknown.is_same_file(&unknown));
+    assert!(!file.is_same_file(&Identity { inode: 8, ..file }));
+    // The inode of a file deleted, given to another
+    assert!(!file.is_same_file(&Identity {
+        created: Some(1_001),
+        ..file
+    }));
+
+    // Without a creation time, the size and the modification time tell
+    let uncreated = Identity {
+        created: None,
+        ..file
+    };
+    assert!(uncreated.is_same_file(&uncreated));
+    assert!(!uncreated.is_same_file(&Identity {
+        mtime: 2_001,
+        ..uncreated
+    }));
+    assert!(!uncreated.is_same_file(&Identity {
+        size: 4,
+        ..uncreated
+    }));
+    // So too with a creation time on one side only
+    assert!(file.is_same_file(&uncreated));
+    assert!(uncreated.is_same_file(&file));
+    assert!(!file.is_same_file(&Identity {
+        mtime: 2_001,
+        ..uncreated
+    }));
+}
+
+#[test]
+fn when_a_file_was_added() {
+    use super::seen::added_time;
+
+    let now = 10_000;
+    // As the library had it
+    assert_eq!(added_time(Some(100), 5_000, Some(9_000), now), 100);
+    // In a folder read before: made since the last scan, or moved in
+    assert_eq!(added_time(None, 9_500, Some(9_000), now), 9_500);
+    assert_eq!(added_time(None, 9_000, Some(9_000), now), 9_000);
+    assert_eq!(added_time(None, 5_000, Some(9_000), now), now);
+    // In a folder read for the first time
+    assert_eq!(added_time(None, 5_000, None, now), 5_000);
+    // A creation time in the future is the scan's
+    assert_eq!(added_time(None, 20_000, None, now), now);
+    assert_eq!(added_time(None, 20_000, Some(9_000), now), now);
+}
+
+#[test]
+fn which_arrival_number_a_file_takes() {
+    use super::seen::{Arrival, WAITING, arrival};
+
+    // New, after a scan that finished: once its tags can be read
+    assert_eq!(arrival(&[], true, true), Arrival::Next);
+    assert_eq!(arrival(&[], false, true), Arrival::Keep(Some(WAITING)));
+    // At the first scan
+    assert_eq!(arrival(&[], true, false), Arrival::Keep(None));
+    assert_eq!(arrival(&[], false, false), Arrival::Keep(None));
+    // Had: the number of its files, the latest, or the next if it waited
+    assert_eq!(arrival(&[None], true, true), Arrival::Keep(None));
+    assert_eq!(arrival(&[Some(3)], false, true), Arrival::Keep(Some(3)));
+    assert_eq!(
+        arrival(&[Some(3), None, Some(5)], true, true),
+        Arrival::Keep(Some(5))
+    );
+    assert_eq!(arrival(&[Some(WAITING)], true, true), Arrival::Next);
+    assert_eq!(
+        arrival(&[Some(WAITING)], false, true),
+        Arrival::Keep(Some(WAITING))
+    );
+    assert_eq!(
+        arrival(&[Some(WAITING), Some(2)], true, true),
+        Arrival::Keep(Some(2))
+    );
 }
 
 // Times a first scan of a few thousand tagged tracks, which are in the
