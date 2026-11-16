@@ -672,6 +672,7 @@ impl Window {
         });
         self.kept_playlist_renamed(name, new_name);
         self.shown_playlist_renamed(name, new_name);
+        self.imp().playlists_page.playlist_renamed(name, new_name);
 
         if self.selected_playlist() == name {
             self.set_selected_playlist(new_name);
@@ -720,7 +721,9 @@ impl Window {
     }
 
     // The queue takes the place of the selected playlist, when it's the
-    // one deleted
+    // one deleted. The rows of the Playlists page are made again, at once,
+    // or once the queue's tracks are read for the selected one, and the
+    // focus goes from the row of the one deleted to the row in its place
     fn delete_playlist(&self, name: &str) {
         if let Err(e) = playlists::trash(name) {
             log::warn!("Unable to move the playlist '{name}' to the trash: {e}");

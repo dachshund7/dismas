@@ -43,6 +43,12 @@ mod imp {
         // The action of each saved playlist's row, whose state is whether
         // its copy is kept
         pub(crate) keep_copy_actions: RefCell<HashMap<String, gio::SimpleAction>>,
+        // The rows of the queue and the saved playlists, by their names,
+        // empty for the queue
+        pub(crate) playlist_rows: RefCell<Vec<(String, adw::ActionRow)>>,
+        // A playlist renamed since the rows were made, by its name then and
+        // now, so that the focus follows its row, see `playlist_renamed()`
+        pub(crate) renamed: RefCell<Option<(String, String)>>,
         // The rows of the smart playlists made by the user, after the
         // built-in ones, by their names
         pub(crate) user_smart_rows: RefCell<Vec<(String, adw::ActionRow)>>,
@@ -123,9 +129,17 @@ impl PlaylistsPage {
     // of the selected one, empty for the queue, and `kept` those whose
     // copies are kept
     pub(crate) fn set_playlists(&self, names: &[String], selected: &str, kept: &[String]) {
-        let list = self.imp().playlists_list.get();
+        let imp = self.imp();
+        let list = imp.playlists_list.get();
+        let mut rows = imp.playlist_rows.borrow_mut();
+        let renamed = imp.renamed.take();
+        let focused = focused_row(&rows).map(|(name, index)| match renamed {
+            Some((old, new)) if old == name => (new, index),
+            _ => (name, index),
+        });
+        rows.clear();
         list.remove_all();
-        let mut actions = self.imp().keep_copy_actions.borrow_mut();
+        let mut actions = imp.keep_copy_actions.borrow_mut();
         actions.clear();
 
         // Radio buttons, since exactly one playlist is selected
@@ -137,6 +151,7 @@ impl PlaylistsPage {
             selected.is_empty(),
         ));
         list.append(&queue_row);
+        rows.push((String::new(), queue_row));
         for name in names {
             let row = playlist_row(name, name, name == selected, &group);
             row.add_suffix(&playlist_menu_button(name, name, name == selected));
@@ -145,7 +160,20 @@ impl PlaylistsPage {
                 keep_copy_action(&row, name, kept.contains(name)),
             );
             list.append(&row);
+            rows.push((name.clone(), row));
         }
+        if let Some(focused) = focused {
+            refocus(&rows, focused, None);
+        }
+    }
+
+    // A playlist was renamed: when its row has the focus, the row of its new
+    // name takes it once the rows are made again, rather than the one in its
+    // place
+    pub(crate) fn playlist_renamed(&self, name: &str, new_name: &str) {
+        self.imp()
+            .renamed
+            .replace(Some((name.to_string(), new_name.to_string())));
     }
 
     // Shows which playlists' copies are kept, in place, without the rows

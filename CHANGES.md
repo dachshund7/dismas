@@ -22,6 +22,10 @@ All notable changes to this project will be documented in this file.
 
 - Shuffle froze the window for seconds on a playlist of tens of
   thousands of tracks, longer the more tracks it had
+- On the Playlists page, deleting or renaming a playlist from its menu
+  moved the keyboard focus to the Queue at the top. It now goes to the
+  playlist after the one deleted, or the one before when that was the
+  last, and stays on the playlist renamed
 - Making a playlist, saving the queue as one or renaming a playlist
   replaced a playlist that took the name while it was typed, such as one
   made in another window or synced in, which was lost
