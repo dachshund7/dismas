@@ -8,7 +8,11 @@
 // same artist doesn't come twice in a row when other artists can come in
 // between.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    ops::Range,
+};
 
 use rand::{Rng, RngExt};
 
@@ -166,20 +170,92 @@ fn favorite(plays: u32) -> f64 {
 // artist doesn't come twice in a row, while keeping as much as possible of
 // the order they're in. An artist with more units than all the others
 // together can't be kept apart, but its runs are kept as short as they can
-// be, rather than piling up at the end
-fn spread_artists(mut units: Vec<Unit>, last: Option<usize>) -> Vec<Unit> {
+// be, rather than piling up at the end. Each unit placed is the first unit
+// left whose artist `Spread::allows()`, or else the first unit left
+fn spread_artists(units: Vec<Unit>, last: Option<usize>) -> Vec<Unit> {
     let mut spread = Spread::new(&units, last);
+    let mut left = Left::new(&units, spread.left.len());
+    let mut units: Vec<Option<Unit>> = units.into_iter().map(Some).collect();
     let mut order = Vec::with_capacity(units.len());
-    while !units.is_empty() {
-        let pos = units
-            .iter()
-            .position(|unit| spread.allows(unit.artist))
-            .unwrap_or(0);
-        let unit = units.remove(pos);
+    while let Some(pos) = left.next(&spread) {
+        let Some(unit) = units[pos].take() else {
+            break;
+        };
+        left.take(pos, unit.artist);
         spread.place(unit.artist);
         order.push(unit);
     }
     order
+}
+
+// The units left to place, by their positions in the order they're in,
+// so that a library's worth of them is spread out quickly. Whether a unit
+// can come next goes by its artist alone, so the one placed is always the
+// first unit left of its artist, or of the units without one, and only
+// those first units are looked at
+struct Left {
+    // The positions of the units of each artist, by its id, and last of
+    // the units without one, in order
+    queues: Vec<VecDeque<usize>>,
+    // The first position in each queue with units left, and the queue
+    firsts: BTreeMap<usize, usize>,
+}
+
+impl Left {
+    fn new(units: &[Unit], n_artists: usize) -> Self {
+        let mut queues = vec![VecDeque::new(); n_artists + 1];
+        for (pos, unit) in units.iter().enumerate() {
+            queues[unit.artist.unwrap_or(n_artists)].push_back(pos);
+        }
+        let firsts = queues
+            .iter()
+            .enumerate()
+            .filter_map(|(queue, positions)| Some((*positions.front()?, queue)))
+            .collect();
+        Self { queues, firsts }
+    }
+
+    // The queue of the units of an artist, or of those without one
+    fn queue(&self, artist: Option<usize>) -> usize {
+        artist.unwrap_or(self.queues.len() - 1)
+    }
+
+    // The position of the unit to place next. Whether an artist is allowed
+    // to come next is the same for all of them, and for the units without
+    // one, but the artist placed last and the one with the most units left,
+    // see `Spread::allows()`: so those two are asked on their own, and the
+    // others are passed over all together when they aren't allowed
+    fn next(&self, spread: &Spread) -> Option<usize> {
+        let (&first, _) = self.firsts.first_key_value()?;
+        let own = [spread.most.0, spread.last.map(|(artist, _)| artist)];
+        let is_own = |queue: usize| own.contains(&Some(queue));
+        let allowed = if spread.allows(None) {
+            // At most the first units of the two are passed over
+            self.firsts
+                .iter()
+                .find(|&(_, &queue)| !is_own(queue) || spread.allows(Some(queue)))
+                .map(|(&pos, _)| pos)
+        } else {
+            own.into_iter()
+                .flatten()
+                .filter_map(|artist| Some((artist, *self.queues[artist].front()?)))
+                .filter(|&(artist, _)| spread.allows(Some(artist)))
+                .map(|(_, pos)| pos)
+                .min()
+        };
+        Some(allowed.unwrap_or(first))
+    }
+
+    // Takes the unit at `pos`, the first of its artist's
+    fn take(&mut self, pos: usize, artist: Option<usize>) {
+        let queue = self.queue(artist);
+        debug_assert_eq!(self.queues[queue].front(), Some(&pos));
+        self.queues[queue].pop_front();
+        self.firsts.remove(&pos);
+        if let Some(&next) = self.queues[queue].front() {
+            self.firsts.insert(next, queue);
+        }
+    }
 }
 
 // The units left to place, by artist, to tell which artists can come next
@@ -194,9 +270,13 @@ struct Spread {
     // The most units of the same artist in a row: 1, unless an artist has
     // more units than all the others together
     max_run: usize,
-    // The artist with the most units left, and the number of units of the
-    // artists with the most and the second most
+    // The artist with the most units left, the first by id of those with
+    // as many, and the number of units of the artists with the most and the
+    // second most
     most: (Option<usize>, usize, usize),
+    // The artists with units left, those with the most first, then by id,
+    // which `most` is read from
+    by_count: BTreeSet<(Reverse<usize>, usize)>,
 }
 
 impl Spread {
@@ -211,12 +291,19 @@ impl Spread {
         for artist in units.iter().filter_map(|unit| unit.artist) {
             left[artist] += 1;
         }
+        let by_count = left
+            .iter()
+            .enumerate()
+            .filter(|&(_, &left)| left > 0)
+            .map(|(artist, &left)| (Reverse(left), artist))
+            .collect();
         let mut spread = Self {
             left,
             n_left: units.len(),
             last: last.map(|artist| (artist, 1)),
             max_run: 1,
             most: (None, 0, 0),
+            by_count,
         };
 
         // The units of an artist, with the run of the last one before them,
@@ -242,15 +329,15 @@ impl Spread {
     }
 
     fn count_most(&mut self) {
-        let mut most = (None, 0, 0);
-        for (artist, &left) in self.left.iter().enumerate() {
-            if left > most.1 {
-                most = (Some(artist), left, most.1);
-            } else if left > most.2 {
-                most.2 = left;
-            }
-        }
-        self.most = most;
+        let mut counts = self.by_count.iter();
+        self.most = match (counts.next(), counts.next()) {
+            (Some(&(Reverse(most), artist)), second) => (
+                Some(artist),
+                most,
+                second.map_or(0, |&(Reverse(count), _)| count),
+            ),
+            (None, _) => (None, 0, 0),
+        };
     }
 
     // Whether a unit of the artist can come next, leaving room for all
@@ -266,17 +353,31 @@ impl Spread {
             }
         }
         // Of the other artists, the one with the most units left is the
-        // only one that could be short of room
+        // only one that could be short of room. So every artist but the one
+        // placed last and the one with the most is allowed when a unit
+        // without an artist is: it has no run, as `max_run` is at least 1,
+        // and fewer units than the one with the most, which has room.
+        // `Left::next()` asks about a unit without an artist even when none
+        // is left, and the one with the most can then have every unit left,
+        // which leaves it no room: so 1 is added before `other` is taken
+        // away, which would go below zero the other way round
         let other = if artist.is_some() && artist == self.most.0 {
             self.most.2
         } else {
             self.most.1
         };
-        other <= self.max_run * (n_left - other + 1)
+        other <= self.max_run * (n_left + 1 - other)
     }
 
     fn place(&mut self, artist: Option<usize>) {
         self.n_left -= 1;
+        if let Some(artist) = artist {
+            let left = self.left[artist];
+            self.by_count.remove(&(Reverse(left), artist));
+            if left > 1 {
+                self.by_count.insert((Reverse(left - 1), artist));
+            }
+        }
         self.last = artist.map(|artist| {
             self.left[artist] -= 1;
             (artist, self.run(artist) + 1)
@@ -571,6 +672,87 @@ mod tests {
                     .iter()
                     .map(|&t| &entries[t].artist)
                     .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    // The spread in its simple form, as it was first written, whose order
+    // the quick one must give: each unit asked in turn whether it's
+    // allowed, and the artist with the most units left counted again over
+    // all the artists after each unit placed. It takes a time that grows
+    // with the square of the units
+    fn simple_spread(mut units: Vec<Unit>, last: Option<usize>) -> Vec<Unit> {
+        let mut spread = Spread::new(&units, last);
+        let mut order = Vec::with_capacity(units.len());
+        while !units.is_empty() {
+            let mut most = (None, 0, 0);
+            for (artist, &left) in spread.left.iter().enumerate() {
+                if left > most.1 {
+                    most = (Some(artist), left, most.1);
+                } else if left > most.2 {
+                    most.2 = left;
+                }
+            }
+            assert_eq!(spread.most, most);
+            let pos = units
+                .iter()
+                .position(|unit| spread.allows(unit.artist))
+                .unwrap_or(0);
+            let unit = units.remove(pos);
+            spread.place(unit.artist);
+            order.push(unit);
+        }
+        order
+    }
+
+    #[test]
+    fn the_spread_gives_the_order_of_its_simple_form() {
+        let mut rng = seeded(3);
+        for case in 0..3000 {
+            let n = if case % 100 == 0 {
+                rng.random_range(500..3000)
+            } else {
+                rng.random_range(0..60)
+            };
+            // A few artists, not all of them with units, one of them with
+            // most of the units at times, and some units without an artist
+            let n_artists = rng.random_range(1..8);
+            let dominant = rng.random_bool(0.3);
+            let artists: Vec<Option<usize>> = (0..n)
+                .map(|_| {
+                    if rng.random_bool(0.1) {
+                        None
+                    } else if dominant && rng.random_bool(0.6) {
+                        Some(0)
+                    } else {
+                        Some(rng.random_range(0..n_artists))
+                    }
+                })
+                .collect();
+            // The artist of a track kept before them, with units or not
+            let last = match rng.random_range(0..3) {
+                0 => None,
+                1 => Some(0),
+                _ => Some(rng.random_range(0..n_artists + 2)),
+            };
+            let units = || -> Vec<Unit> {
+                artists
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &artist)| Unit {
+                        tracks: i..i + 1,
+                        artist,
+                        weight: 1.0,
+                    })
+                    .collect()
+            };
+            let starts = |order: Vec<Unit>| -> Vec<usize> {
+                order.into_iter().map(|unit| unit.tracks.start).collect()
+            };
+            assert_eq!(
+                starts(spread_artists(units(), last)),
+                starts(simple_spread(units(), last)),
+                "{artists:?}, after {last:?}"
             );
         }
     }
