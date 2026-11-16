@@ -1259,6 +1259,7 @@ impl LibraryView {
                     .into_iter()
                     .filter_map(|folder| Some((folder.path, folder.host?)))
                     .collect(),
+                reading: None,
             })
         });
         TrackFilter {

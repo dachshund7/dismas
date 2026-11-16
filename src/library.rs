@@ -15,6 +15,7 @@ mod db;
 mod filter;
 mod folders;
 mod people;
+mod rules;
 mod scan;
 mod seen;
 mod sort_entries;
@@ -45,6 +46,11 @@ use lofty::{
 };
 use log::{debug, warn};
 pub(crate) use people::*;
+#[allow(
+    unused_imports,
+    reason = "the smart playlists made by the user will show and play the tracks of their rules"
+)]
+pub(crate) use rules::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub(crate) use scan::*;
 use sha2::{Digest, Sha256};

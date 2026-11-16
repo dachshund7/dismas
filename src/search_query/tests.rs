@@ -670,6 +670,27 @@ fn rules_take_directives() {
 }
 
 #[test]
+fn a_rule_reads_what_its_directives_go_by_too() {
+    let needs = |text: &str| rule(text).rule_needs();
+    assert_eq!(needs("composer:bach"), rule("composer:bach").needs());
+    assert!(!needs("composer:bach sort:album,-recorded").stats);
+    assert!(needs("pick:-plays").stats);
+    assert!(needs("sort:played").stats);
+    // The shuffle goes by what was heard
+    assert!(needs("pick:shuffle").stats);
+    assert!(!needs("pick:random").stats);
+    assert!(needs("sort:-favorited").favorites);
+    assert!(needs("pick:-added").added);
+    // The lengths and the file's properties are in the fields
+    assert!(needs("sort:samplerate").fields);
+    // And with the terms' own
+    let both = needs("is:favorite-album sort:plays");
+    assert!(both.favorite_albums && both.stats);
+    // Only a rule's
+    assert!(!rule("is:favorite").needs().stats);
+}
+
+#[test]
 fn year_sorts_as_recorded() {
     assert_eq!(
         rule("sort:year pick:-YEAR").directives(),

@@ -463,13 +463,12 @@ fn choose_work(
 // The median of the lengths of the recordings that are known, which those
 // whose length isn't known count as
 fn median_length(works: &[WorkCandidate]) -> Option<u64> {
-    let mut known: Vec<u64> = works
-        .iter()
-        .flat_map(|work| &work.recordings)
-        .filter_map(|recording| recording.length)
-        .collect();
-    known.sort_unstable();
-    known.get(known.len() / 2).copied()
+    library::median_length(
+        works
+            .iter()
+            .flat_map(|work| &work.recordings)
+            .filter_map(|recording| recording.length),
+    )
 }
 
 // The length a recording is weighed by, in seconds: its own, or else the

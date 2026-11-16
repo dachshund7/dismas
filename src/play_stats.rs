@@ -1278,6 +1278,59 @@ mod tests {
         assert_eq!(found, ["five plays", "three plays"]);
     }
 
+    // As the rules of the examples of the smart playlists' editor, on a
+    // library that has every track heard, each listened to at a time of its
+    // own, so that no order is left to chance
+    #[test]
+    fn recently_played_and_not_heard_lately_are_rules() {
+        use std::path::PathBuf;
+
+        use gtk::gio::{self, prelude::FileExt};
+
+        let mut conn = test_db();
+        let now = 1_800_000_000;
+        let paths: Vec<PathBuf> = (0..130)
+            .map(|i| PathBuf::from(format!("/music/{i:03}.flac")))
+            .collect();
+        let uri = |path: &PathBuf| gio::File::for_path(path).uri().to_string();
+        for (i, path) in paths.iter().enumerate() {
+            let i = i as i64;
+            // Up to 6 plays, months ago, and every fourth track heard
+            // lately for less than a play; past 100 tracks heard, so that
+            // Recently Played leaves some out
+            for play in 0..i % 7 {
+                let ended = now - (200 + i) * DAY + play;
+                insert_listen(&mut conn, &played(&uri(path), ended)).unwrap();
+            }
+            if i % 4 == 0 {
+                insert_listen(&mut conn, &listen(&uri(path), now - i * 3600, 60)).unwrap();
+            }
+        }
+        let paths_of = |uris: Vec<String>| -> Vec<PathBuf> {
+            uris.iter()
+                .map(|uri| gio::File::for_uri(uri).path().unwrap())
+                .collect()
+        };
+        let rule = |text: &str| {
+            let query = crate::search_query::Query::parse(text, crate::search_query::Mode::Rule);
+            let stats = query_search_stats(&conn, &query.rule_needs()).unwrap();
+            crate::library::test_rule_paths(&paths, stats, text, now)
+        };
+
+        let recently = paths_of(query_recently_played(&conn).unwrap());
+        assert_eq!(recently.len(), SMART_PLAYLIST_SIZE as usize);
+        assert_eq!(
+            rule("has:played pick:-played limit:100 sort:played by:track"),
+            recently
+        );
+        let not_heard = paths_of(query_not_heard_lately(&conn, now).unwrap());
+        assert!(not_heard.len() > 20, "{not_heard:?}");
+        assert_eq!(
+            rule("plays:3.. played:<-61d pick:-plays,played limit:100 by:track"),
+            not_heard
+        );
+    }
+
     #[test]
     fn a_work_not_heard_lately_keeps_its_order() {
         let mut conn = test_db();

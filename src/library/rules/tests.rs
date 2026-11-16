@@ -1,0 +1,712 @@
+// SPDX-FileCopyrightText: 2026  John Hamilton
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::HashSet;
+
+use gtk::gio::{self, prelude::FileExt};
+use rand::{SeedableRng, rngs::StdRng};
+
+use super::*;
+use crate::play_stats::{SearchStats, TrackStats};
+
+const NOW: i64 = 1_800_000_000;
+const DAY: i64 = 24 * 60 * 60;
+
+// A track of the library, as a rule reads it
+#[derive(Clone)]
+struct Row {
+    path: String,
+    // Its album's id and title; none for a track without an album tag,
+    // which goes by its folder
+    album: String,
+    tagged: bool,
+    track: u32,
+    artist: Option<String>,
+    // The key and the name of its work, and the place of the movement in
+    // it, with the performers who tell two recordings apart
+    work: Option<(&'static str, &'static str, &'static str)>,
+    performers: Option<String>,
+    added: i64,
+    length: Option<u64>,
+    // The text of its tags, which plain words are searched in
+    search: String,
+    recorded: &'static str,
+    // More lines of its fields, past its length
+    fields: String,
+}
+
+impl Row {
+    // Track `track` of an album, in the album's folder, found by "all" and
+    // by its name, e.g. "a2" for the second of album A
+    fn new(album: &str, track: u32) -> Self {
+        Self {
+            path: format!("/music/{album}/{track:02}.flac"),
+            album: album.to_string(),
+            tagged: true,
+            track,
+            artist: None,
+            work: None,
+            performers: None,
+            added: 0,
+            length: Some(100),
+            search: format!("all {}{track}", album.to_lowercase()),
+            recorded: "",
+            fields: String::new(),
+        }
+    }
+
+    fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+
+    // A movement of a work, played by `performer`
+    fn movement(self, work: &'static str, place: &'static str, performer: &str) -> Self {
+        let performers = format!(
+            "\ns\t{key}\t{performer}\t{performer}\tpiano\n",
+            key = performer.to_lowercase()
+        );
+        self.with(|row| {
+            row.work = Some((work, work, place));
+            row.performers = Some(performers);
+            row.fields.push_str("is\tmovement\n");
+            row.search.push(' ');
+            row.search.push_str(work);
+        })
+    }
+
+    fn found_by(self, word: &str) -> Self {
+        self.with(|row| {
+            row.search.push(' ');
+            row.search.push_str(word);
+        })
+    }
+
+    fn title(&self) -> String {
+        format!("{} {}", self.album, self.track)
+    }
+}
+
+fn insert(conn: &rusqlite::Connection, rows: &[Row]) {
+    for row in rows {
+        let fields = match row.length {
+            Some(length) => format!("{}ln\t{length}\n", row.fields),
+            None => row.fields.clone(),
+        };
+        let (work_key, work, order) = match row.work {
+            Some((key, name, place)) => (Some(key), Some(name), Some(place)),
+            None => (None, None, None),
+        };
+        let recorded = TagDate::parse(row.recorded).map(TagDate::sort_text);
+        let heading = work.map_or_else(|| row.title(), ToString::to_string);
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album,
+                                 artist, track, title, search, work_key, work,
+                                 movement_order, performers, fields, recorded_sort_date,
+                                 sort_album, sort_shown_album, sort_artist, sort_work_key,
+                                 sort_work_name, sort_heading)
+             VALUES (?1, ?1, 0, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?4, ?3, ?5, ?15, ?16, ?16)",
+            rusqlite::params![
+                row.path.as_bytes(),
+                row.added,
+                row.album,
+                row.tagged.then_some(&row.album),
+                row.artist,
+                row.track,
+                row.title(),
+                row.search,
+                work_key,
+                work,
+                order,
+                row.performers,
+                fields,
+                recorded,
+                work_key.map_or_else(|| row.title().to_lowercase(), ToString::to_string),
+                heading,
+            ],
+        )
+        .unwrap();
+    }
+}
+
+fn library(rows: &[Row]) -> rusqlite::Connection {
+    let conn = crate::library::tests::test_db();
+    insert(&conn, rows);
+    conn
+}
+
+fn uri(path: &str) -> String {
+    gio::File::for_path(path).uri().to_string()
+}
+
+// The play stats of the tests: how many times each track was played, and
+// when it was last heard, by its path
+fn heard(tracks: &[(&Row, u32, i64)]) {
+    let stats = SearchStats {
+        heard: tracks
+            .iter()
+            .map(|(row, plays, last_heard)| {
+                let stats = TrackStats {
+                    plays: *plays,
+                    last_heard: *last_heard,
+                };
+                (uri(&row.path), stats)
+            })
+            .collect(),
+        ..Default::default()
+    };
+    crate::library::TEST_SEARCH_STATS.set(stats);
+}
+
+fn run_seeded(conn: &mut rusqlite::Connection, text: &str, seed: u64) -> RuleTracks {
+    let query = Query::parse(text, Mode::Rule);
+    assert!(!query.has_errors(), "{text}: {:?}", query.problems());
+    query_rule_tracks(
+        conn,
+        &query,
+        None,
+        &[],
+        Context { now: NOW },
+        &mut StdRng::seed_from_u64(seed),
+    )
+    .unwrap()
+}
+
+fn run(conn: &mut rusqlite::Connection, text: &str) -> RuleTracks {
+    run_seeded(conn, text, 0)
+}
+
+// The tracks a rule gives, by their album and number, e.g. "A2"
+fn names(tracks: &RuleTracks) -> Vec<String> {
+    tracks
+        .paths
+        .iter()
+        .map(|path| {
+            let album = path
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            let number: u32 = path.file_stem().unwrap().to_string_lossy().parse().unwrap();
+            format!("{album}{number}")
+        })
+        .collect()
+}
+
+fn gives(conn: &mut rusqlite::Connection, text: &str) -> Vec<String> {
+    names(&run(conn, text))
+}
+
+// The paths a rule gives on a library of a track at each of the `paths`,
+// on an album of its own, with `stats` as the play stats, at `now`
+pub(super) fn rule_paths_of(
+    paths: &[PathBuf],
+    stats: SearchStats,
+    rule: &str,
+    now: i64,
+) -> Vec<PathBuf> {
+    let mut conn = crate::library::tests::test_db();
+    let rows: Vec<Row> = paths
+        .iter()
+        .map(|path| {
+            Row::new("x", 1).with(|row| {
+                row.path = path.to_string_lossy().into_owned();
+                row.album = row.path.clone();
+            })
+        })
+        .collect();
+    insert(&conn, &rows);
+    crate::library::TEST_SEARCH_STATS.set(stats);
+    let query = Query::parse(rule, Mode::Rule);
+    assert!(!query.has_errors(), "{rule}: {:?}", query.problems());
+    let mut rng = StdRng::seed_from_u64(0);
+    query_rule_tracks(&mut conn, &query, None, &[], Context { now }, &mut rng)
+        .unwrap()
+        .paths
+}
+
+// Album A has two recordings of a partita, the first by X and the second
+// by Y, and a track of no work; album B has two tracks of no work
+fn two_recordings() -> Vec<Row> {
+    vec![
+        Row::new("A", 1).movement("partita", "1", "X"),
+        Row::new("A", 2)
+            .movement("partita", "2", "X")
+            .found_by("match"),
+        Row::new("A", 3).movement("partita", "1", "Y"),
+        Row::new("A", 4).movement("partita", "2", "Y"),
+        Row::new("A", 5).found_by("match"),
+        Row::new("B", 1),
+        Row::new("B", 2).found_by("match"),
+    ]
+}
+
+#[test]
+fn each_unit_takes_its_tracks() {
+    let mut conn = library(&two_recordings());
+    for (by, tracks, units) in [
+        ("track", vec!["A2", "A5", "B2"], 3),
+        ("album", vec!["A2", "A5", "B2"], 2),
+        (
+            "whole-album",
+            vec!["A1", "A2", "A3", "A4", "A5", "B1", "B2"],
+            2,
+        ),
+        // A track that isn't part of a work is a unit of its own
+        ("work", vec!["A2", "A5", "B2"], 3),
+        // A whole recording, though only one of its tracks matches, and
+        // not the other recording of the work on the album
+        ("whole-work", vec!["A1", "A2", "A5", "B2"], 3),
+    ] {
+        let found = run(&mut conn, &format!("match by:{by}"));
+        assert_eq!(names(&found), tracks, "{by}");
+        assert_eq!(found.matched_units, units, "{by}");
+        assert_eq!(found.units, units, "{by}");
+        assert_eq!(found.matched_tracks, tracks.len(), "{by}");
+    }
+    // The second recording is a unit of its own
+    let second = run(&mut conn, "a3 by:whole-work");
+    assert_eq!(names(&second), ["A3", "A4"]);
+    assert_eq!(second.matched_units, 1);
+    let both = run(&mut conn, "partita by:whole-work limit:1");
+    assert_eq!(names(&both), ["A1", "A2"]);
+    assert_eq!(both.matched_units, 2);
+    // The default is by work
+    assert_eq!(gives(&mut conn, "match"), gives(&mut conn, "match by:work"));
+}
+
+#[test]
+fn a_library_without_works_gives_its_tracks_one_by_one() {
+    let mut conn = library(&[Row::new("A", 1), Row::new("A", 2), Row::new("B", 1)]);
+    let found = run(&mut conn, "all");
+    assert_eq!(names(&found), ["A1", "A2", "B1"]);
+    assert_eq!(found.matched_units, 3);
+    // And an empty rule is every track
+    assert_eq!(run(&mut conn, ""), found);
+}
+
+#[test]
+fn a_limit_takes_the_units_in_the_order_they_are_picked() {
+    let lengths = [("A", 300), ("B", 200), ("C", 100), ("D", 50)];
+    let rows: Vec<Row> = lengths
+        .iter()
+        .map(|&(album, length)| Row::new(album, 1).with(|row| row.length = Some(length)))
+        .collect();
+    let mut conn = library(&rows);
+    assert_eq!(gives(&mut conn, "limit:2 by:track"), ["A1", "B1"]);
+    let found = run(&mut conn, "limit:10min by:track");
+    assert_eq!(names(&found), ["A1", "B1", "C1"]);
+    assert_eq!(found.length, 600);
+    assert_eq!(found.matched_units, 4);
+    assert_eq!(found.matched_tracks, 4);
+    // A unit that doesn't fit in what's left is passed over, and a shorter
+    // one after it is still taken
+    assert_eq!(gives(&mut conn, "limit:4min by:track"), ["B1"]);
+    assert_eq!(gives(&mut conn, "limit:4min10s by:track"), ["B1", "D1"]);
+    // When none fits, the first alone
+    assert_eq!(gives(&mut conn, "limit:40s by:track"), ["A1"]);
+    assert_eq!(gives(&mut conn, "limit:40s pick:length by:track"), ["D1"]);
+}
+
+#[test]
+fn a_unit_whose_length_is_not_known_counts_as_the_others() {
+    // As Play a Random Work counts a recording: a track whose length isn't
+    // known as long as its unit's others on average, and a unit with none
+    // known as long as the median unit
+    let unknown = |row: Row| row.with(|row| row.length = None);
+    let rows = [
+        Row::new("A", 1).with(|row| row.length = Some(100)),
+        unknown(Row::new("A", 2)),
+        Row::new("A", 3).with(|row| row.length = Some(200)),
+        unknown(Row::new("B", 1)),
+        Row::new("C", 1).with(|row| row.length = Some(1000)),
+    ];
+    let mut conn = library(&rows);
+    assert_eq!(run(&mut conn, "by:whole-album").length, 450 + 1000 + 1000);
+    assert_eq!(
+        gives(&mut conn, "pick:length by:whole-album"),
+        ["A1", "A2", "A3", "B1", "C1"]
+    );
+    // With no length known, every unit counts as nothing
+    let mut conn = library(&[unknown(Row::new("A", 1)), unknown(Row::new("B", 1))]);
+    let found = run(&mut conn, "limit:1min by:track");
+    assert_eq!(names(&found), ["A1", "B1"]);
+    assert_eq!(found.length, 0);
+}
+
+#[test]
+fn sorting_goes_by_each_key_in_turn_with_missing_values_last() {
+    let rate = |album, rate: Option<u32>, added| {
+        Row::new(album, 1).with(|row| {
+            row.added = added;
+            if let Some(rate) = rate {
+                row.fields = format!("sr\t{rate}\n");
+            }
+        })
+    };
+    let rows = [
+        rate("A", Some(48000), 3),
+        rate("B", Some(44100), 1),
+        rate("C", Some(44100), 2),
+        rate("D", None, 4),
+        rate("E", None, 5),
+    ];
+    let mut conn = library(&rows);
+    assert_eq!(
+        gives(&mut conn, "sort:samplerate,-added by:track"),
+        ["C1", "B1", "A1", "E1", "D1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "sort:-samplerate,added by:track"),
+        ["A1", "B1", "C1", "D1", "E1"]
+    );
+
+    // The play stats: never heard has no last time heard either way, but
+    // has 0 plays
+    heard(&[(&rows[0], 3, NOW - DAY), (&rows[1], 5, NOW - 9 * DAY)]);
+    assert_eq!(
+        gives(&mut conn, "sort:played by:track"),
+        ["B1", "A1", "C1", "D1", "E1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "sort:-played by:track"),
+        ["A1", "B1", "C1", "D1", "E1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "sort:plays by:track"),
+        ["C1", "D1", "E1", "A1", "B1"]
+    );
+}
+
+#[test]
+fn the_other_way_round_an_albums_tracks_stay_in_order() {
+    let untagged = |album, track| Row::new(album, track).with(|row| row.tagged = false);
+    let rows = [
+        Row::new("A", 1),
+        Row::new("A", 2),
+        Row::new("B", 1),
+        Row::new("B", 2),
+        untagged("C", 1),
+    ];
+    let mut conn = library(&rows);
+    assert_eq!(
+        gives(&mut conn, "sort:album by:track"),
+        ["A1", "A2", "B1", "B2", "C1"]
+    );
+    // A track without an album goes last either way
+    assert_eq!(
+        gives(&mut conn, "sort:-album by:track"),
+        ["B1", "B2", "A1", "A2", "C1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "sort:-album by:album"),
+        gives(&mut conn, "sort:-album by:track")
+    );
+}
+
+#[test]
+fn an_artist_goes_on_to_the_recording_date_only_as_the_last_key() {
+    let by = |album, artist: &str, recorded| {
+        Row::new(album, 1).with(|row| {
+            row.artist = Some(artist.to_string());
+            row.recorded = recorded;
+        })
+    };
+    let rows = [
+        by("A", "X", "1990"),
+        by("B", "X", "1970"),
+        by("C", "Y", "1980"),
+    ];
+    let mut conn = library(&rows);
+    // An artist's albums in the order they were recorded
+    assert_eq!(gives(&mut conn, "sort:artist by:album"), ["B1", "A1", "C1"]);
+    // And so the other way round too
+    assert_eq!(
+        gives(&mut conn, "sort:-artist by:album"),
+        ["C1", "B1", "A1"]
+    );
+    // With a key after the artist, that key orders an artist's albums
+    assert_eq!(
+        gives(&mut conn, "sort:artist,title by:album"),
+        ["A1", "B1", "C1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "sort:artist,-recorded by:album"),
+        ["A1", "B1", "C1"]
+    );
+    // The dates of an album go by all its tracks, not only those matched
+    let mut conn = library(&[
+        Row::new("A", 1)
+            .with(|row| row.recorded = "1990")
+            .found_by("match"),
+        Row::new("B", 1).with(|row| row.recorded = "1980"),
+        Row::new("B", 2)
+            .with(|row| row.recorded = "2000")
+            .found_by("match"),
+    ]);
+    assert_eq!(
+        gives(&mut conn, "match sort:recorded by:track"),
+        ["B2", "A1"]
+    );
+}
+
+#[test]
+fn pick_and_sort_go_by_each_other() {
+    let rows: Vec<Row> = ["A", "B", "C", "D"]
+        .into_iter()
+        .map(|album| Row::new(album, 1))
+        .collect();
+    heard(&[
+        (&rows[0], 1, NOW),
+        (&rows[1], 9, NOW),
+        (&rows[2], 5, NOW),
+        (&rows[3], 7, NOW),
+    ]);
+    let mut conn = library(&rows);
+    // The most played first
+    assert_eq!(
+        gives(&mut conn, "pick:-plays limit:3 by:track"),
+        ["B1", "D1", "C1"]
+    );
+    // Picked by the plays, in the order of the albums
+    assert_eq!(
+        gives(&mut conn, "pick:-plays limit:3 sort:album by:track"),
+        ["B1", "C1", "D1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "pick:-plays limit:3 sort:plays by:track"),
+        ["C1", "D1", "B1"]
+    );
+    // Sorted, and picked in that order
+    assert_eq!(
+        gives(&mut conn, "sort:plays limit:2 by:track"),
+        ["A1", "C1"]
+    );
+    // With neither, in the order of the albums
+    assert_eq!(gives(&mut conn, "limit:3 by:track"), ["A1", "B1", "C1"]);
+}
+
+#[test]
+fn a_random_order_is_drawn_once_and_keeps_units_whole() {
+    let rows: Vec<Row> = ["A", "B", "C", "D", "E", "F"]
+        .into_iter()
+        .flat_map(|album| [Row::new(album, 1), Row::new(album, 2)])
+        .collect();
+    let mut conn = library(&rows);
+    let mut orders = HashSet::new();
+    for seed in 0..8 {
+        // The same seed, the same order
+        let found = names(&run_seeded(&mut conn, "pick:random limit:3 by:album", seed));
+        assert_eq!(
+            found,
+            names(&run_seeded(&mut conn, "pick:random limit:3 by:album", seed))
+        );
+        // Three albums whole, each in its order
+        assert_eq!(found.len(), 6, "{found:?}");
+        for pair in found.chunks(2) {
+            assert_eq!(pair[0][..1], pair[1][..1], "{found:?}");
+            assert_eq!((&pair[0][1..], &pair[1][1..]), ("1", "2"), "{found:?}");
+        }
+        orders.insert(found);
+        let shuffled = names(&run_seeded(&mut conn, "sort:shuffle by:whole-album", seed));
+        assert_eq!(shuffled.len(), 12);
+        for pair in shuffled.chunks(2) {
+            assert_eq!(pair[0][..1], pair[1][..1], "{shuffled:?}");
+        }
+        orders.insert(shuffled);
+    }
+    assert!(orders.len() > 8, "{orders:?}");
+
+    // Only the units that tie by the keys before go in a random order
+    let plays = |i: usize, plays| (&rows[2 * i], plays, NOW - 100 * DAY);
+    heard(&[plays(0, 2), plays(1, 1), plays(2, 2), plays(3, 1)]);
+    for seed in 0..8 {
+        let found = names(&run_seeded(
+            &mut conn,
+            "sort:-plays,random by:whole-album",
+            seed,
+        ));
+        let albums: String = found.iter().step_by(2).map(|name| &name[..1]).collect();
+        let (most, rest) = albums.split_at(2);
+        let (fewer, never) = rest.split_at(2);
+        assert!(["AC", "CA"].contains(&most), "{albums}");
+        assert!(["BD", "DB"].contains(&fewer), "{albums}");
+        assert!(["EF", "FE"].contains(&never), "{albums}");
+    }
+}
+
+#[test]
+fn the_shuffle_keeps_an_artist_from_coming_twice_in_a_row() {
+    let by = |album, artist: &str| {
+        Row::new(album, 1).with(|row| {
+            row.artist = Some(artist.to_string());
+        })
+    };
+    let rows = [by("A", "X"), by("B", "X"), by("C", "Y"), by("D", "Y")];
+    let mut conn = library(&rows);
+    for seed in 0..8 {
+        let found = names(&run_seeded(&mut conn, "sort:shuffle by:track", seed));
+        let artists: Vec<bool> = found
+            .iter()
+            .map(|name| ["A1", "B1"].contains(&name.as_str()))
+            .collect();
+        assert!(
+            artists.windows(2).all(|pair| pair[0] != pair[1]),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_gives_the_last_arrival_number_with_its_tracks() {
+    let mut conn = library(&[Row::new("A", 1)]);
+    conn.execute("UPDATE library_state SET last_arrival = 7", [])
+        .unwrap();
+    let library_id: String = conn
+        .query_row("SELECT library_id FROM library_state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(library_id.len(), 32);
+    let found = run(&mut conn, "all");
+    assert_eq!((&*found.library_id, found.last_arrival), (&*library_id, 7));
+    // A rule with an error finds nothing, but still says them
+    let query = Query::parse("year:abc", Mode::Rule);
+    assert!(query.has_errors());
+    let mut rng = StdRng::seed_from_u64(0);
+    let found =
+        query_rule_tracks(&mut conn, &query, None, &[], Context { now: NOW }, &mut rng).unwrap();
+    assert_eq!(
+        found,
+        RuleTracks {
+            library_id,
+            last_arrival: 7,
+            ..Default::default()
+        }
+    );
+}
+
+// The tracks and the last arrival number come from one moment of the
+// library, though the scan commits more on its own connection in between,
+// as SQLite's log (WAL) lets a read go on with what it saw first
+#[test]
+fn a_rule_reads_one_moment_of_the_library() {
+    let dir = crate::library::tests::test_dir("rule-moment");
+    let path = dir.join("library.db");
+    let mut reader = open_at(&path).unwrap();
+    let writer = open_at(&path).unwrap();
+    insert(&writer, &[Row::new("A", 1)]);
+    let rule = Query::parse("all by:track", Mode::Rule);
+    let read = |conn: &rusqlite::Connection| {
+        let units = read_rule(conn, &rule, None, &[], Context { now: NOW }).unwrap();
+        (units.found.len(), units.last_arrival)
+    };
+
+    let tx = reader.transaction().unwrap();
+    // The moment is the one of the transaction's first read
+    let _: i64 = tx
+        .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+        .unwrap();
+    insert(&writer, &[Row::new("B", 1)]);
+    writer
+        .execute(
+            "UPDATE library_state SET last_arrival = last_arrival + 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read(&tx), (1, 0));
+    tx.commit().unwrap();
+    assert_eq!(read(&reader), (2, 1));
+
+    drop((reader, writer));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_tracks_in_the_hidden_folders_are_left_out() {
+    let mut conn = library(&[Row::new("A", 1), Row::new("B", 1), Row::new("B", 2)]);
+    let query = Query::parse("by:whole-album", Mode::Rule);
+    let mut rng = StdRng::seed_from_u64(0);
+    let hidden = [PathBuf::from("/music/B")];
+    let found = query_rule_tracks(
+        &mut conn,
+        &query,
+        None,
+        &hidden,
+        Context { now: NOW },
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(names(&found), ["A1"]);
+}
+
+#[test]
+fn the_relative_dates_and_the_play_stats_go_by_the_rules_time() {
+    let rows = [Row::new("A", 1), Row::new("B", 1), Row::new("C", 1)];
+    // Heard 60 and 62 days before the rule's time, and never
+    heard(&[(&rows[0], 4, NOW - 60 * DAY), (&rows[1], 3, NOW - 62 * DAY)]);
+    let mut conn = library(&rows);
+    assert_eq!(gives(&mut conn, "plays:3.. played:<-61d by:track"), ["B1"]);
+    assert_eq!(
+        gives(&mut conn, "has:played sort:-played by:track"),
+        ["A1", "B1"]
+    );
+}
+
+// Times carrying out rules over a library of 50,000 tracks on 5,000
+// albums, each by an artist of its own, half of them movements of works
+// in five tracks, as a rule
+// without a limit reads every track, and the new arrivals carry out the
+// rule over the whole library after each scan:
+//   cargo test --release time_rules -- --ignored --nocapture
+#[test]
+#[ignore]
+fn time_rules() {
+    let composers = ["bach", "handel", "vivaldi"];
+    let rows: Vec<Row> = (0..50_000u32)
+        .map(|i| {
+            let album = format!("Album {}", i / 10);
+            let row = Row::new(&album, i % 10 + 1).with(|row| {
+                row.added = i64::from(i);
+                row.length = Some(u64::from(100 + i % 300));
+                row.recorded = ["1965", "1980-03", "2001-11-02"][(i % 3) as usize];
+                // An artist for each album, as the shuffle works its
+                // spread out by the artists
+                row.artist = Some(format!("artist {}", i / 10));
+            });
+            if i % 10 < 5 {
+                let work = ["partita", "suite", "sonata"][(i / 10 % 3) as usize];
+                let place = ["1", "2", "3", "4", "5"][(i % 10) as usize];
+                row.movement(work, place, "X")
+            } else {
+                row
+            }
+            .found_by(composers[(i / 10 % 3) as usize])
+        })
+        .collect();
+    let mut conn = crate::library::tests::test_db();
+    let tx = conn.unchecked_transaction().unwrap();
+    insert(&tx, &rows);
+    tx.commit().unwrap();
+    for text in [
+        "by:track",
+        "by:whole-album",
+        "by:work",
+        "bach sort:recorded by:whole-work",
+        "pick:shuffle limit:2h by:whole-work",
+        "pick:random limit:2h by:whole-work",
+        "pick:shuffle limit:2h by:track",
+        "pick:-added limit:50 sort:album by:whole-album",
+    ] {
+        let mut times: Vec<std::time::Duration> = (0..5)
+            .map(|seed| {
+                let start = std::time::Instant::now();
+                let found = run_seeded(&mut conn, text, seed);
+                assert!(!found.paths.is_empty());
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("{text}: {:.0} ms", times[2].as_secs_f64() * 1000.0);
+    }
+}

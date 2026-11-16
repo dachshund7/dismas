@@ -97,7 +97,7 @@ pub(super) struct WorkRow {
     // See `WorkEntry::order`, with "" as an empty list
     order: Option<Vec<u32>>,
     // Whether the filter matches it
-    matching: bool,
+    pub(super) matching: bool,
     name: Option<String>,
     title: Option<String>,
     collection: Option<String>,
@@ -239,18 +239,32 @@ fn recording_candidate(
     let rows: Vec<&WorkRow> = recording.iter().map(|&i| &rows[i]).collect();
     let first = rows[0];
     let known: Vec<u64> = rows.iter().filter_map(|row| row.length).collect();
-    let tracks = rows.len() as u64;
     let place = first.order.as_ref().filter(|place| !place.is_empty());
     RecordingCandidate {
         album_id: first.album_id.clone(),
         work_key: first.work.clone(),
         paths: rows.iter().map(|row| row.path.clone()).collect(),
-        length: (!known.is_empty())
-            .then(|| known.iter().sum::<u64>() * tracks / known.len() as u64),
+        length: units_length(&known, rows.len()),
         single_movement: place
             .is_some_and(|place| rows.iter().all(|row| row.order.as_ref() == Some(place))),
         arrangement: recording_arrangement(&rows, |work| arranged.iter().any(|key| key == work)),
     }
+}
+
+// How long some tracks are, in whole seconds, from the lengths of those
+// of them that are `known`, as if the others were as long as those on
+// average; none when no length is known. A recording of a work, for Play
+// a Random Work, and a unit of a smart playlist's rule are counted so
+pub(crate) fn units_length(known: &[u64], tracks: usize) -> Option<u64> {
+    (!known.is_empty()).then(|| known.iter().sum::<u64>() * tracks as u64 / known.len() as u64)
+}
+
+// The median of some lengths, which those not known count as; none for no
+// lengths
+pub(crate) fn median_length(lengths: impl Iterator<Item = u64>) -> Option<u64> {
+    let mut known: Vec<u64> = lengths.collect();
+    known.sort_unstable();
+    known.get(known.len() / 2).copied()
 }
 
 // What a recording is, from its rows, when they're all of arrangements
@@ -279,7 +293,7 @@ fn works_of_rows(rows: &[WorkRow], dates: &mut RecordingDates) -> Vec<WorkInfo> 
 // whether the filter matches any of them
 pub(super) struct RecordingRows {
     pub(super) rows: Vec<usize>,
-    matching: bool,
+    pub(super) matching: bool,
 }
 
 // A work as the Works page lists it, with the recordings of it and of the

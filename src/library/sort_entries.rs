@@ -14,10 +14,6 @@
 use super::*;
 
 // The columns an entry is read from, in the order `entry()` reads them
-#[allow(
-    dead_code,
-    reason = "a smart playlist's rule will sort the library's tracks by them"
-)]
 pub(super) const COLUMNS: &str = "path, disc, track, release_sort_date, date_tag_sort_date, \
      original_sort_date, recorded_sort_date, sort_album, sort_shown_album, sort_album_artist, \
      sort_release, sort_artist, sort_artist_sort, sort_composers, sort_work_key, \
@@ -25,10 +21,6 @@ pub(super) const COLUMNS: &str = "path, disc, track, release_sort_date, date_tag
 
 // The entry of a track, from the columns of `COLUMNS`, the first of which
 // is at `first` in the row
-#[allow(
-    dead_code,
-    reason = "a smart playlist's rule will sort the library's tracks by them"
-)]
 pub(super) fn entry(row: &rusqlite::Row, first: usize) -> rusqlite::Result<SortEntry> {
     let text = |i: usize| row.get::<_, Option<String>>(first + i);
     let date = |i: usize| -> rusqlite::Result<Option<TagDate>> {

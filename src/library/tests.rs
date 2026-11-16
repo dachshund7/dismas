@@ -54,14 +54,14 @@ fn watch_list(folders: &[MusicFolder]) -> super::WatchList {
     super::folders_to_watch(folders, &roots, &super::read_roots(&roots))
 }
 
-fn test_dir(name: &str) -> PathBuf {
+pub(super) fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("dismas-library-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn test_db() -> rusqlite::Connection {
+pub(super) fn test_db() -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(super::SCHEMA).unwrap();
     super::add_functions(&conn).unwrap();
@@ -2153,6 +2153,72 @@ fn the_queue_and_the_library_make_the_same_sort_entries() {
         movement.heading,
         "Brandenburg Concerto no. 2 in F major, BWV 1047"
     );
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// So that a smart playlist's rule sorts the library's tracks as the Sort
+// menu sorts the queue's, with the albums whole in both, as an album's
+// dates go by all its tracks
+#[test]
+fn a_rule_sorts_like_the_queue() {
+    use rand::SeedableRng;
+
+    use crate::{
+        audio::{Queue, SortKey, Track},
+        search_query::{Context, Mode, Query},
+    };
+
+    let (music, files) = sort_test_files("rule-sorts");
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+
+    // Each track once, as the audio file of the sheet gives its tracks too,
+    // in the order the rule doesn't give them, to show that the queue's
+    // order is sorted rather than kept
+    let receiver =
+        crate::audio::load_tracks(files.iter().map(gtk::gio::File::for_path).collect(), false);
+    let mut seen = std::collections::HashSet::new();
+    let mut tracks: Vec<Track> = std::iter::from_fn(|| receiver.recv_blocking().ok())
+        .flatten()
+        .map(Track::new)
+        .filter(|track| seen.insert(track.sort_entry().path))
+        .collect();
+    tracks.reverse();
+    assert_eq!(tracks.len(), 7);
+
+    for nick in [
+        "album",
+        "artist",
+        "composer",
+        "title",
+        "released",
+        "original",
+        "recorded",
+        "file-name",
+    ] {
+        let queue = Queue::default();
+        queue.add_tracks(&tracks);
+        queue.sort(SortKey::from_nick(nick).unwrap());
+        let sorted: Vec<PathBuf> = queue
+            .tracks()
+            .iter()
+            .map(|track| track.sort_entry().path)
+            .collect();
+
+        let rule = Query::parse(&format!("sort:{nick} by:track"), Mode::Rule);
+        let found = super::query_rule_tracks(
+            &mut conn,
+            &rule,
+            None,
+            &[],
+            Context::now(),
+            &mut rand::rngs::StdRng::seed_from_u64(0),
+        )
+        .unwrap();
+        assert_eq!(found.paths, sorted, "{nick}");
+    }
 
     std::fs::remove_dir_all(&music).unwrap();
 }

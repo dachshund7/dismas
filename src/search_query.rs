@@ -93,10 +93,6 @@ impl Query {
         &self.problems
     }
 
-    #[allow(
-        dead_code,
-        reason = "the smart playlists made by the user will read them"
-    )]
     pub(crate) fn directives(&self) -> &Directives {
         &self.directives
     }
@@ -104,6 +100,29 @@ impl Query {
     // What the query looks at, so that only that is read for each track
     pub(crate) fn needs(&self) -> Needs {
         self.needs
+    }
+
+    // What carrying out the query as a smart playlist's rule reads: what
+    // its terms look at, and what its directives pick and sort by, so that
+    // the play stats are read once for both
+    pub(crate) fn rule_needs(&self) -> Needs {
+        let mut needs = self.needs;
+        let directives = &self.directives;
+        for key in directives.sort.iter().chain(&directives.pick) {
+            match key.by {
+                // The shuffle goes by what was heard
+                SortBy::Shuffle => needs.stats = true,
+                SortBy::Field(field) => field.add_needs(&mut needs),
+                SortBy::Album
+                | SortBy::Artist
+                | SortBy::Composer
+                | SortBy::Title
+                | SortBy::Date(_)
+                | SortBy::FileName
+                | SortBy::Random => (),
+            }
+        }
+        needs
     }
 
     // The query with its relative dates worked out at the time of

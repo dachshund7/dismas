@@ -69,6 +69,20 @@ pub(crate) struct SearchSources {
     // The music folders that came through the document portal, with their
     // paths outside the sandbox, which `path:` looks into
     pub(crate) shown_folders: Vec<(PathBuf, PathBuf)>,
+    // When the time and the play stats were taken before the search, see
+    // `Reading`; otherwise each statement takes the time and reads the
+    // stats as it starts, see `search_stats()`
+    pub(crate) reading: Option<Reading>,
+}
+
+// The time that a search's relative dates go by, and the play stats and
+// the favorites it reads, taken before the search: a smart playlist's rule
+// takes them once, for all its statements and for sorting its tracks, so
+// that what it matches and how it sorts agree, see `rules`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(super) context: Context,
+    pub(super) stats: Arc<PathStats>,
 }
 
 // What `dismas_match()` matches a track with, bound to each statement, so
@@ -85,10 +99,11 @@ pub(super) struct Matcher {
 // The play stats and the favorites that a search reads from plays.db, by
 // path rather than by URI, as the library keeps the tracks, whose paths
 // are those of their URIs, even for the tracks of CUE sheets
-#[derive(Debug, Default)]
-struct PathStats {
-    heard: HashMap<PathBuf, play_stats::TrackStats>,
-    favorites: HashMap<PathBuf, i64>,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct PathStats {
+    pub(super) heard: HashMap<PathBuf, play_stats::TrackStats>,
+    // When each favorite track was marked
+    pub(super) favorites: HashMap<PathBuf, i64>,
     favorite_albums: BTreeSet<String>,
     favorite_works: HashSet<String>,
 }
@@ -122,7 +137,7 @@ impl From<play_stats::SearchStats> for PathStats {
 // for the one that reads them. Tests give their own, and never read the
 // user's
 #[cfg(not(test))]
-fn search_stats(needs: &Needs) -> Arc<PathStats> {
+pub(super) fn search_stats(needs: &Needs) -> Arc<PathStats> {
     type Read = ([bool; 4], u64, Arc<PathStats>);
     static LAST: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
     let wanted = [
@@ -152,17 +167,21 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn search_stats(_needs: &Needs) -> Arc<PathStats> {
+pub(super) fn search_stats(_needs: &Needs) -> Arc<PathStats> {
     Arc::new(TEST_SEARCH_STATS.with_borrow(Clone::clone).into())
 }
 
 impl Matcher {
     fn new(query: &Arc<Query>, sources: Option<&SearchSources>) -> Self {
-        let context = Context::now();
+        let reading = sources.and_then(|sources| sources.reading.as_ref());
+        let context = reading.map_or_else(Context::now, |reading| reading.context);
         Self {
             query: query.at(&context),
             context,
-            stats: search_stats(&query.needs()),
+            stats: reading.map_or_else(
+                || search_stats(&query.needs()),
+                |reading| Arc::clone(&reading.stats),
+            ),
             shown_folders: sources
                 .map(|sources| sources.shown_folders.clone())
                 .unwrap_or_default(),
