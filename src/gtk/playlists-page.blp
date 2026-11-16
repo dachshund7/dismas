@@ -79,6 +79,17 @@ template $DismasPlaylistsPage: Widget {
           // album search, and Play a Random … is in the album pages' menu
           Adw.PreferencesGroup smart_group {
             title: _("Smart Playlists");
+
+            header-suffix: Button {
+              icon-name: "list-add-symbolic";
+              action-name: "win.new-smart-playlist";
+              tooltip-text: _("New Smart Playlist");
+              valign: center;
+
+              styles [
+                "flat",
+              ]
+            };
           }
         };
       };

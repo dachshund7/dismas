@@ -153,6 +153,11 @@ impl Window {
                 }
                 win.imp().shown_reading.take();
                 let Some((rule, files)) = win.ok_or_toast(picked) else {
+                    // The tracks shown were picked by its rule as it was, or
+                    // when the library had others, so they go
+                    if win.imp().shown_smart_playlist.borrow().as_deref() == Some(name.as_str()) {
+                        win.shown_playlist_deleted(&name, playlists::Kind::SmartPlaylist);
+                    }
                     return;
                 };
                 win.set_shown_smart_playlist(&name);
@@ -235,6 +240,34 @@ impl Window {
         }
         self.set_shown_playlist(Some(new_name.to_string()));
         self.imp().album_tracks.set_title(new_name);
+    }
+
+    // A smart playlist made by the user was renamed in the editor: as for a
+    // playlist, its tracks stay, under the new name
+    pub(super) fn shown_user_smart_playlist_renamed(&self, name: &str, new_name: &str) {
+        if self.reading_preview_of(name, playlists::Kind::SmartPlaylist) {
+            self.show_user_smart_playlist_preview(new_name);
+        }
+        if self.imp().shown_smart_playlist.borrow().as_deref() != Some(name) {
+            return;
+        }
+        self.set_shown_smart_playlist(new_name);
+        self.imp().album_tracks.set_title(new_name);
+    }
+
+    // The rule of a smart playlist made by the user was changed in the
+    // editor: the tracks shown are its old rule's, so they're picked again
+    // by the new one when they show, or else go, as when it's deleted
+    pub(super) fn shown_user_smart_playlist_changed(&self, name: &str) {
+        let shown = self.imp().shown_smart_playlist.borrow().as_deref() == Some(name);
+        let showing = shown
+            && self.playlist_visible()
+            && self.shown_pane_page() == Some(pane::PanePage::Tracks);
+        if showing || self.reading_preview_of(name, playlists::Kind::SmartPlaylist) {
+            self.show_user_smart_playlist_preview(name);
+        } else if shown {
+            self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
+        }
     }
 
     // A playlist or a smart playlist was deleted: if it's the one shown,

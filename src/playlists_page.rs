@@ -203,6 +203,20 @@ impl PlaylistsPage {
             refocus(&rows, focused, imp.last_builtin_row.get());
         }
     }
+
+    // Puts the focus on the row of a smart playlist made by the user, as
+    // once the editor saved it
+    pub(crate) fn focus_user_smart_playlist(&self, name: &str) {
+        if let Some((_, row)) = self
+            .imp()
+            .user_smart_rows
+            .borrow()
+            .iter()
+            .find(|(row_name, _)| row_name == name)
+        {
+            row.grab_focus();
+        }
+    }
 }
 
 // The name and the place of the row that has the focus, or that a widget
@@ -238,17 +252,18 @@ fn refocus(
 }
 
 // The row of a smart playlist made by the user: its rule, on one line, and
-// a menu to play it, export it or delete it. One whose rule can't be
-// carried out says why, and can only be deleted
+// a menu to play it, edit it, export it or delete it. One whose rule can't
+// be carried out says why, and can only be edited, as when its file was
+// changed by hand, or deleted, as when it can't be read
 fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     let name = listed.name.as_str();
-    let (subtitle, usable) = match &listed.rule {
+    let (subtitle, usable, editable) = match &listed.rule {
         Ok(rule) => match rule.problem() {
-            None => (rule.text().to_string(), true),
-            Some(problem) => (problem, false),
+            None => (rule.text().to_string(), true, true),
+            Some(problem) => (problem, false, true),
         },
-        Err(LoadError::Newer) => (i18n("Made by a newer version of Dismas"), false),
-        Err(LoadError::Unreadable) => (i18n("Unable to read the file"), false),
+        Err(LoadError::Newer) => (i18n("Made by a newer version of Dismas"), false, false),
+        Err(LoadError::Unreadable) => (i18n("Unable to read the file"), false, false),
     };
     let row = adw::ActionRow::builder()
         // Names and rules can have characters that mean something in
@@ -273,6 +288,11 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
         row.set_action_name(Some("win.show-user-smart-playlist"));
         row.set_action_target_value(Some(&target));
         item(&i18n("_Play"), "win.play-user-smart-playlist");
+    }
+    if editable {
+        item(&i18n("Ed_it…"), "win.edit-user-smart-playlist");
+    }
+    if usable {
         item(&i18n("_Export…"), "win.export-user-smart-playlist");
     }
     item(&i18n("_Delete…"), "win.delete-user-smart-playlist");

@@ -41,6 +41,7 @@ mod search;
 mod search_query;
 mod search_syntax;
 mod slide_bin;
+mod smart_playlist_dialog;
 mod square_bin;
 mod tag_date;
 mod track_cover;

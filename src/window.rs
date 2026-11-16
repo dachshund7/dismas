@@ -60,7 +60,7 @@ use crate::{
     playback_control::PlaybackControl,
     player_box::PlayerBox,
     playlist_view::PlaylistView,
-    playlists::{self, NameError},
+    playlists,
     playlists_page::PlaylistsPage,
     preferences_dialog::PreferencesDialog,
     push_bin::PushBin,
@@ -424,8 +424,9 @@ mod imp {
                 debug!("Window::win.track-info()");
                 win.show_track_info();
             });
-            // The help on the search syntax, from the main menu and from the
-            // line under a search with a problem
+            // The help on the search syntax, from the main menu, from the
+            // line under a search with a problem, and from the editor of
+            // smart playlists
             klass.install_action("win.search-syntax", None, move |win, _, _| {
                 crate::search_syntax::show(win);
             });
@@ -552,6 +553,22 @@ mod imp {
                     debug!("Window::win.export-user-smart-playlist()");
                     if let Some(name) = param.and_then(|p| p.get::<String>()) {
                         win.export_user_smart_playlist(&name).await;
+                    }
+                },
+            );
+            // On the class, so that other programs can't write files. The
+            // editor reads the file again, as it is now
+            klass.install_action("win.new-smart-playlist", None, move |win, _, _| {
+                debug!("Window::win.new-smart-playlist()");
+                win.show_new_smart_playlist_dialog();
+            });
+            klass.install_action(
+                "win.edit-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.edit-user-smart-playlist()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.show_edit_user_smart_playlist_dialog(&name);
                     }
                 },
             );

@@ -82,7 +82,6 @@ pub(crate) enum LoadError {
 }
 
 impl SmartRule {
-    #[allow(dead_code, reason = "the editor will make and change smart playlists")]
     pub(crate) fn new(query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
@@ -91,7 +90,6 @@ impl SmartRule {
     }
 
     // The rule changed to another query, keeping the other keys of its file
-    #[allow(dead_code, reason = "the editor will make and change smart playlists")]
     pub(crate) fn with_query(&self, query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
@@ -114,17 +112,23 @@ impl SmartRule {
     // What's wrong with the rule, to show where it would be, or none when
     // it can be carried out
     pub(crate) fn problem(&self) -> Option<String> {
-        match self.query() {
-            Ok(_) => None,
-            Err(RuleError::TooLong) => Some(i18n("The rule is too long")),
-            Err(RuleError::Problem) => Some(
-                Query::parse(&self.text, Mode::Rule)
-                    .problems()
-                    .iter()
-                    .find(|problem| problem.is_error(Mode::Rule))
-                    .map_or_else(|| i18n("The rule has a problem"), Problem::message),
-            ),
-        }
+        problem_of(&Query::parse(&self.text, Mode::Rule))
+    }
+}
+
+// What's wrong with a query parsed as a rule, which keeps it from being
+// saved or carried out, as the user is told of it
+pub(crate) fn problem_of(query: &Query) -> Option<String> {
+    match rule_text(query) {
+        Ok(_) => None,
+        Err(RuleError::TooLong) => Some(i18n("The rule is too long")),
+        Err(RuleError::Problem) => Some(
+            query
+                .problems()
+                .iter()
+                .find(|problem| problem.is_error(Mode::Rule))
+                .map_or_else(|| i18n("The rule has a problem"), Problem::message),
+        ),
     }
 }
 
@@ -236,7 +240,6 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
 // Writes the file of a new smart playlist, whose name has been checked
 // with `playlists::check_name()`. A smart playlist that took the name
 // since is kept, and the new one isn't made, which fails as `AlreadyExists`
-#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn create(name: &str, rule: &SmartRule) -> std::io::Result<()> {
     create_in(&playlists::data_dir(), name, rule)
 }
@@ -247,7 +250,6 @@ fn create_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<()> {
 }
 
 // Writes a smart playlist's file again, over the one it had
-#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn save(name: &str, rule: &SmartRule) -> std::io::Result<()> {
     save_in(&playlists::data_dir(), name, rule)
 }
@@ -298,7 +300,6 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
 
 // Renames a smart playlist's file; the new name has been checked with
 // `playlists::check_name()`
-#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
     rename_in(&playlists::data_dir(), name, new_name.trim())
 }

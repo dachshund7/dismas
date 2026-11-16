@@ -1,17 +1,18 @@
 // SPDX-FileCopyrightText: 2026  John Hamilton
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The help on the search syntax, from the main menu and from the line
-// under a search that has a problem. It's made from the fields and flags of
-// `search_query`, so that it lists all of them, and none that isn't there.
-// The syntax itself, as in "composer:", stays in English, as it's typed
+// The help on the search syntax, from the main menu, from the line under a
+// search that has a problem, and from the editor of smart playlists. It's
+// made from the fields, flags and units of `search_query`, so that it lists
+// all of them, and none that isn't there. The syntax itself, as in
+// "composer:", stays in English, as it's typed
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::{
     i18n::i18n,
-    search_query::{Field, IsFlag},
+    search_query::{Field, IsFlag, Unit},
 };
 
 pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
@@ -69,6 +70,43 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
                 i18n("Tracks with a value in a field; -has:composer, without"),
             )])
             .collect::<Vec<_>>(),
+    ));
+    page.add(&group(
+        &i18n("Smart Playlists"),
+        Some(&i18n(
+            "In the rule of a smart playlist, these choose the tracks and their order; a search ignores them",
+        )),
+        &[
+            (
+                "sort:album".to_string(),
+                i18n(
+                    "The order the tracks play in: by album, artist, composer, title, file-name, recorded, original, released, or a field with numbers, lengths or dates, e.g. sort:plays",
+                ),
+            ),
+            (
+                "sort:-added,album".to_string(),
+                i18n("“-” reverses a key, and a key after a comma orders the tracks that the keys before it leave tied"),
+            ),
+            (
+                "sort:shuffle".to_string(),
+                i18n("The shuffle's order, which goes by what you've heard; sort:random is any order. Either must be the last key"),
+            ),
+            (
+                "pick:-plays".to_string(),
+                i18n("The order tracks are picked in for limit:, when it isn't the order they play in"),
+            ),
+            (
+                "limit:20".to_string(),
+                i18n("At most 20 of what by: takes as one, e.g. 20 albums with by:album; limit:2h is two hours of them"),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            Unit::ALL
+                .iter()
+                .map(|unit| (format!("by:{}", unit.name()), unit.description())),
+        )
+        .collect::<Vec<_>>(),
     ));
 
     let header = adw::HeaderBar::new();

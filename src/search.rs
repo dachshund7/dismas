@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use gtk::{glib, glib::clone, prelude::*, subclass::prelude::*};
+use gtk::{glib, prelude::*, subclass::prelude::*};
 
 use crate::{
     i18n::i18n,
@@ -196,25 +196,17 @@ impl SearchFilter {
     }
 }
 
-// How long a problem waits after the search changes before it shows, so
+// How long a problem waits after the field changes before it shows, so
 // that its line doesn't come and go with each key typed
 const PROBLEM_DELAY: Duration = Duration::from_millis(500);
 
 // Shows what's wrong with the search of an entry, or what to know about
-// it. While it has an error, the entry is red, and invalid for screen
-// readers; the error, or else a hint, shows a moment after typing stops,
-// through `show` (`None` hides it, at once), and is announced once. The
-// entry's description, `description`, is what screen readers say it's for,
-// and its tooltip says what can be typed
+// it, see `ProblemLine`; its tooltip says what can be typed
 pub(crate) fn setup_query_entry(
     entry: &gtk::SearchEntry,
     description: String,
     show: impl Fn(Option<&str>) + 'static,
 ) {
-    let show = Rc::new(show);
-    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
-    let announced: Rc<RefCell<Option<String>>> = Rc::default();
-
     entry.set_has_tooltip(true);
     entry.connect_query_tooltip(|_, _, _, _, tooltip| {
         tooltip.set_text(Some(&i18n(
@@ -222,68 +214,125 @@ pub(crate) fn setup_query_entry(
         )));
         true
     });
-    entry.update_property(&[gtk::accessible::Property::Description(&description)]);
+    let line = ProblemLine::new(entry, entry, description, show);
+    entry.connect_search_changed(move |entry| {
+        let query = Query::parse(&entry.text(), Mode::Search);
+        let problems = query.problems();
+        let problem = problems
+            .iter()
+            .find(|problem| problem.is_error(Mode::Search))
+            .or_else(|| problems.first())
+            .map(Problem::message);
+        line.update(problem, query.has_errors());
+    });
+}
 
-    entry.connect_search_changed(clone!(
-        #[strong]
-        show,
-        move |entry| {
-            let query = Query::parse(&entry.text(), Mode::Search);
-            let problems = query.problems();
-            let problem = problems
-                .iter()
-                .find(|problem| problem.is_error(Mode::Search))
-                .or_else(|| problems.first())
-                .map(Problem::message);
+// Shows a problem on its line, or hides the line
+type ShowProblem = Box<dyn Fn(Option<&str>)>;
 
-            if query.has_errors() {
-                entry.add_css_class("error");
-                entry.update_state(&[gtk::accessible::State::Invalid(
-                    gtk::AccessibleInvalidState::True,
-                )]);
-            } else {
-                entry.remove_css_class("error");
-                entry.reset_state(gtk::AccessibleState::Invalid);
-            }
-            let full = match &problem {
-                Some(problem) => format!("{description} {problem}"),
-                None => description.clone(),
-            };
-            entry.update_property(&[gtk::accessible::Property::Description(&full)]);
+// What's wrong with what's typed in a field, or what to know about it, on
+// a line by it. While it has an error, the field is red, and invalid for
+// screen readers; the problem shows a moment after typing stops, through
+// `show` (`None` hides it, at once), and is announced once. The field's
+// description, `description`, is what screen readers say it's for, and
+// the problem is added to it. The field can have its text in a widget of
+// its own, as an `adw::EntryRow` has, which is what screen readers are
+// told of, `accessible`
+pub(crate) struct ProblemLine {
+    field: glib::WeakRef<gtk::Widget>,
+    accessible: glib::WeakRef<gtk::Widget>,
+    description: String,
+    show: ShowProblem,
+    pending: RefCell<Option<glib::SourceId>>,
+    announced: RefCell<Option<String>>,
+}
 
-            if let Some(id) = pending.take() {
-                id.remove();
-            }
-            let Some(problem) = problem else {
-                show(None);
-                announced.replace(None);
+impl ProblemLine {
+    pub(crate) fn new(
+        field: &impl IsA<gtk::Widget>,
+        accessible: &impl IsA<gtk::Widget>,
+        description: String,
+        show: impl Fn(Option<&str>) + 'static,
+    ) -> Rc<Self> {
+        let line = Rc::new(Self {
+            field: field.upcast_ref::<gtk::Widget>().downgrade(),
+            accessible: accessible.upcast_ref::<gtk::Widget>().downgrade(),
+            description,
+            show: Box::new(show),
+            pending: RefCell::default(),
+            announced: RefCell::default(),
+        });
+        line.describe(None);
+        line
+    }
+
+    // The field's text changed: `problem` is what's wrong with it, or what
+    // to know about it, and `error` whether it can't be used
+    pub(crate) fn update(self: &Rc<Self>, problem: Option<String>, error: bool) {
+        let (Some(field), Some(accessible)) = (self.field.upgrade(), self.accessible.upgrade())
+        else {
+            return;
+        };
+        if error {
+            field.add_css_class("error");
+            accessible.update_state(&[gtk::accessible::State::Invalid(
+                gtk::AccessibleInvalidState::True,
+            )]);
+        } else {
+            field.remove_css_class("error");
+            accessible.reset_state(gtk::AccessibleState::Invalid);
+        }
+        self.describe(problem.as_deref());
+
+        if let Some(id) = self.pending.take() {
+            id.remove();
+        }
+        let Some(problem) = problem else {
+            (self.show)(None);
+            self.announced.replace(None);
+            return;
+        };
+        let line = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(PROBLEM_DELAY, move || {
+            let Some(line) = line.upgrade() else {
                 return;
             };
-            let id = glib::timeout_add_local_once(
-                PROBLEM_DELAY,
-                clone!(
-                    #[weak]
-                    entry,
-                    #[strong]
-                    show,
-                    #[strong]
-                    pending,
-                    #[strong]
-                    announced,
-                    move || {
-                        pending.replace(None);
-                        show(Some(&problem));
-                        // Changes to a description aren't said
-                        if announced.borrow().as_deref() != Some(problem.as_str()) {
-                            entry.announce(&problem, gtk::AccessibleAnnouncementPriority::Medium);
-                            announced.replace(Some(problem));
-                        }
-                    }
-                ),
-            );
-            pending.replace(Some(id));
+            line.pending.replace(None);
+            (line.show)(Some(&problem));
+            // Changes to a description aren't said
+            if line.announced.borrow().as_deref() != Some(problem.as_str())
+                && let Some(accessible) = line.accessible.upgrade()
+            {
+                accessible.announce(&problem, gtk::AccessibleAnnouncementPriority::Medium);
+                line.announced.replace(Some(problem));
+            }
+        });
+        self.pending.replace(Some(id));
+    }
+
+    fn describe(&self, problem: Option<&str>) {
+        let Some(accessible) = self.accessible.upgrade() else {
+            return;
+        };
+        let description = match problem {
+            Some(problem) if self.description.is_empty() => problem.to_string(),
+            Some(problem) => format!("{} {problem}", self.description),
+            None => self.description.clone(),
+        };
+        if description.is_empty() {
+            accessible.reset_property(gtk::AccessibleProperty::Description);
+        } else {
+            accessible.update_property(&[gtk::accessible::Property::Description(&description)]);
         }
-    ));
+    }
+}
+
+impl Drop for ProblemLine {
+    fn drop(&mut self) {
+        if let Some(id) = self.pending.take() {
+            id.remove();
+        }
+    }
 }
 
 #[cfg(test)]

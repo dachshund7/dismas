@@ -570,18 +570,8 @@ impl Window {
                 dialog.set_response_enabled("ok", !unchanged && result.is_ok());
 
                 let message = match result {
-                    _ if unchanged => String::new(),
-                    Ok(()) | Err(NameError::Empty) => String::new(),
-                    Err(NameError::Invalid) => {
-                        i18n("The name can't start with a dot, or have slashes or line breaks")
-                    }
-                    Err(NameError::TooLong) => i18n("The name is too long"),
-                    Err(NameError::Exists(playlists::Kind::Playlist)) => {
-                        i18n("A playlist with this name already exists")
-                    }
-                    Err(NameError::Exists(playlists::Kind::SmartPlaylist)) => {
-                        i18n("A smart playlist with this name already exists")
-                    }
+                    Err(error) if !unchanged => error.message().unwrap_or_default(),
+                    _ => String::new(),
                 };
                 error_label.set_label(&message);
                 error_label.set_visible(!message.is_empty());

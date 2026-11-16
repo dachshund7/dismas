@@ -23,6 +23,7 @@ use log::{debug, warn};
 use crate::{
     audio::title_from_file_name,
     cue_sheet,
+    i18n::i18n,
     library::{self, ExportInfo, MusicFolder},
     utils,
 };
@@ -61,6 +62,24 @@ pub(crate) enum NameError {
     TooLong,
     // A playlist or a smart playlist has it
     Exists(Kind),
+}
+
+impl NameError {
+    // What to tell the user, under the field the name is typed in; nothing
+    // for an empty name, which only can't be saved yet
+    pub(crate) fn message(&self) -> Option<String> {
+        Some(match self {
+            Self::Empty => return None,
+            Self::Invalid => {
+                i18n("The name can't start with a dot, or have slashes or line breaks")
+            }
+            Self::TooLong => i18n("The name is too long"),
+            Self::Exists(Kind::Playlist) => i18n("A playlist with this name already exists"),
+            Self::Exists(Kind::SmartPlaylist) => {
+                i18n("A smart playlist with this name already exists")
+            }
+        })
+    }
 }
 
 pub(crate) fn data_dir() -> PathBuf {

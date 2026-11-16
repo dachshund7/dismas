@@ -39,6 +39,7 @@
     <file preprocess="xml-stripblanks">primary-menu.ui</file>
     <file preprocess="xml-stripblanks">queue-row.ui</file>
     <file preprocess="xml-stripblanks">shortcuts-dialog.ui</file>
+    <file preprocess="xml-stripblanks">smart-playlist-dialog.ui</file>
     <file preprocess="xml-stripblanks">track-cover.ui</file>
     <file preprocess="xml-stripblanks">track-details.ui</file>
     <file preprocess="xml-stripblanks">track-info-dialog.ui</file>

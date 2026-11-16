@@ -805,7 +805,7 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
-    const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Work,
         Self::Album,
         Self::Track,
@@ -813,7 +813,7 @@ impl Unit {
         Self::WholeWork,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Work => "work",
             Self::Album => "album",
@@ -827,6 +827,21 @@ impl Unit {
         Self::ALL
             .into_iter()
             .find(|unit| unit.name().eq_ignore_ascii_case(name))
+    }
+
+    // What it takes as one, for the help on the syntax
+    pub(crate) fn description(self) -> String {
+        match self {
+            Self::Work => i18n(
+                "The matching tracks of a recording of a work, together, and each other track on its own; without by:, this is what a rule takes",
+            ),
+            Self::Album => i18n("The matching tracks of an album, together"),
+            Self::Track => i18n("Each matching track on its own"),
+            Self::WholeAlbum => i18n("The albums with a matching track, with all their tracks"),
+            Self::WholeWork => i18n(
+                "The recordings of works with a matching track, with all their tracks, as the Works page plays them",
+            ),
+        }
     }
 }
 

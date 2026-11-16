@@ -15,6 +15,7 @@ use crate::{
     library_view::{LibraryItems, RandomPool},
     play_stats::{FavoriteRecording, TrackStats},
     rule_files,
+    smart_playlist_dialog::{Saved, SmartPlaylistDialog},
 };
 
 impl Window {
@@ -154,20 +155,116 @@ impl Window {
         self.update_user_smart_playlists();
     }
 
+    // New Smart Playlist, on the Playlists page
+    pub(super) fn show_new_smart_playlist_dialog(&self) {
+        self.show_smart_playlist_dialog(SmartPlaylistDialog::new_smart_playlist());
+    }
+
+    // Edit…, in the menu of a smart playlist made by the user: its file is
+    // read again, as it is now
+    pub(super) fn show_edit_user_smart_playlist_dialog(&self, name: &str) {
+        match rule_files::load(name) {
+            Ok(rule) => self.show_smart_playlist_dialog(SmartPlaylistDialog::edit(name, rule)),
+            Err(_) => self.add_toast(i18n("Unable to open the smart playlist")),
+        }
+    }
+
+    fn show_smart_playlist_dialog(&self, dialog: SmartPlaylistDialog) {
+        dialog.connect_save(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |dialog, saved| win.save_user_smart_playlist(dialog, saved)
+        ));
+        // The rows are made again if a file changed while the editor was
+        // open, as when it renamed a smart playlist but couldn't save its
+        // rule; only once it closes, as it then gives the focus back to the
+        // widget that had it as it opened, which would be gone with its row
+        // (`AdwDialogHost` keeps a weak pointer), and the focus would be
+        // nowhere. The row of the smart playlist edited takes it
+        dialog.connect_closed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |dialog| {
+                if win.update_user_smart_playlists()
+                    && win.playlists_visible()
+                    && let Some(name) = dialog.edited_name()
+                {
+                    win.imp().playlists_page.focus_user_smart_playlist(&name);
+                }
+            }
+        ));
+        dialog.present_over(self);
+    }
+
+    // Writes what the editor saved: the file is renamed when the name
+    // changed, then the rule written when it changed, and the tracks shown
+    // follow. What couldn't be done is said over the editor, which stays
+    // open with what was typed. Once it's done, the editor closes, which
+    // gives the focus back to where it was on the page, and the row of the
+    // smart playlist saved takes it, as the rows are made again
+    fn save_user_smart_playlist(&self, dialog: &SmartPlaylistDialog, saved: Saved) {
+        let Saved {
+            old_name,
+            name,
+            rule,
+        } = saved;
+        if let Some(old_name) = old_name.as_deref().filter(|old_name| *old_name != name) {
+            if let Err(e) = rule_files::rename(old_name, &name) {
+                // Another smart playlist took the name after it was checked,
+                // which the name's field now says
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    dialog.name_taken();
+                    return;
+                }
+                log::warn!("Unable to rename the smart playlist '{old_name}': {e}");
+                dialog.toast(&i18n("Unable to rename the smart playlist"));
+                return;
+            }
+            dialog.renamed(&name);
+            self.shown_user_smart_playlist_renamed(old_name, &name);
+        }
+        if let Some(rule) = &rule {
+            let written = match old_name {
+                Some(_) => rule_files::save(&name, rule),
+                None => rule_files::create(&name, rule),
+            };
+            if let Err(e) = written {
+                // Another smart playlist took the name of a new one after
+                // it was checked, which the name's field now says too
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    dialog.name_taken();
+                    return;
+                }
+                log::warn!("Unable to save the smart playlist '{name}': {e}");
+                dialog.toast(&i18n("Unable to save the smart playlist"));
+                return;
+            }
+            if old_name.is_some() {
+                self.shown_user_smart_playlist_changed(&name);
+            }
+        }
+        dialog.force_close();
+        self.update_user_smart_playlists();
+        if self.playlists_visible() {
+            self.imp().playlists_page.focus_user_smart_playlist(&name);
+        }
+    }
+
     // Lists the smart playlists made by the user on the Playlists page,
     // reading their files, as it's shown. They're only read again, and the
     // rows made again, when a file changed, came or went since, so that
     // going back to the page keeps the rows as they were, and a file that
-    // can't be read isn't warned of each time
-    pub(super) fn update_user_smart_playlists(&self) {
+    // can't be read isn't warned of each time. Whether they were made again
+    pub(super) fn update_user_smart_playlists(&self) -> bool {
         let imp = self.imp();
         let stamps = rule_files::stamps();
         if stamps.is_some() && *imp.user_smart_stamps.borrow() == stamps {
-            return;
+            return false;
         }
         imp.playlists_page
             .set_user_smart_playlists(&rule_files::list());
         imp.user_smart_stamps.replace(stamps);
+        true
     }
 
     // Play a Random …, in the album pages' menu: plays an album, a track or
@@ -213,7 +310,8 @@ impl Window {
             .heading(i18n("Clear the Play History?"))
             .body(i18n(
                 "Recently Played, Most Played and Not Heard Lately will be empty, \
-                 and the shuffle won’t go by what you’ve heard until you play more. \
+                 and your own smart playlists will pick as if nothing had been played. \
+                 The shuffle won’t go by what you’ve heard until you play more. \
                  Your favorites are kept.",
             ))
             .close_response("cancel")

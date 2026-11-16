@@ -6,6 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Smart playlists of your own. New Smart Playlist, the + button by the
+  smart playlists on the Playlists page, takes a name and a rule, written
+  as a search of the library, such as composer:bach is:favorite-album,
+  with sort:, pick:, limit: and by: to choose the tracks and their order,
+  such as sort:-added limit:20 by:album. The rule is checked as it's
+  typed, and Search Syntax lists what it can have. A smart playlist shows
+  the tracks its rule picks at that moment, and Play puts them in place
+  of the queue, as with Recently Played. Its menu has Edit…, Export…,
+  which saves the tracks it picks as a playlist file, and Delete…. Each
+  is kept as a file of its own, next to the saved playlists
+
 ### Changed
 
 - Update dependencies

@@ -323,6 +323,34 @@ fn a_query_with_an_error_is_not_a_rule() {
 }
 
 #[test]
+fn the_editor_is_told_what_keeps_a_rule_from_being_saved() {
+    let problem = |text: &str| problem_of(&Query::parse(text, Mode::Rule));
+    // An empty rule picks every track, and can be saved
+    assert_eq!(problem(""), None);
+    assert_eq!(
+        SmartRule::new(&Query::parse("", Mode::Rule))
+            .unwrap()
+            .text(),
+        "by:work"
+    );
+    assert_eq!(problem("composer:bach sort:-added limit:20"), None);
+    // The first error, as the row of a rule edited by hand shows it
+    let message = problem("composr:bach year:abc").unwrap();
+    assert!(message.contains("composr"), "{message}");
+    let edited = SmartRule {
+        text: "composr:bach year:abc".to_string(),
+        others: Map::new(),
+    };
+    assert_eq!(Some(message), edited.problem());
+    let too_long = SmartRule {
+        text: rule_of_length(MAX_RULE_LEN + 1).to_text(),
+        others: Map::new(),
+    };
+    assert!(problem(&too_long.text).is_some());
+    assert_eq!(problem(&too_long.text), too_long.problem());
+}
+
+#[test]
 fn a_rule_is_at_most_4_kib() {
     let longest = rule_of_length(MAX_RULE_LEN);
     let too_long = rule_of_length(MAX_RULE_LEN + 1);
