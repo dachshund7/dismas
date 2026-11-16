@@ -505,6 +505,7 @@ impl Window {
         files: Vec<gio::File>,
         announce: Option<String>,
     ) {
+        self.request_play();
         self.after_loads(move |win| {
             let replaced = win.replaced_queue();
             win.replace_queue_with(files, 0, Some(replaced), announce);

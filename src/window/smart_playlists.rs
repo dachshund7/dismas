@@ -14,6 +14,7 @@ use crate::{
     library::{RecordingCandidate, WorkCandidate},
     library_view::{LibraryItems, RandomPool},
     play_stats::{FavoriteRecording, TrackStats},
+    rule_files,
 };
 
 impl Window {
@@ -34,6 +35,104 @@ impl Window {
             return None;
         }
         Some(uris.iter().map(|uri| gio::File::for_uri(uri)).collect())
+    }
+
+    // The tracks that a smart playlist made by the user picks from the
+    // library now, in a separate thread, with the text of its rule; with
+    // none, why, for the toast that the caller shows if they're still
+    // wanted, see `ok_or_toast()`. The tracks in the music folders that
+    // aren't there or are left out aren't picked, as they don't show on
+    // the album pages. As for the built-in ones, what was heard of the
+    // track playing is saved first, when the rule goes by the play stats
+    pub(super) async fn user_smart_playlist_files(
+        &self,
+        name: &str,
+    ) -> Result<(String, Vec<gio::File>), String> {
+        let rule = rule_files::load(name)
+            .ok()
+            .and_then(|rule| Some((rule.query().ok()?, rule.text().to_string())));
+        let Some((query, text)) = rule else {
+            return Err(i18n("Unable to open the smart playlist"));
+        };
+        if query.rule_needs().stats {
+            self.player().save_listen();
+        }
+        let imp = self.imp();
+        let sources = library::SearchSources::of_folders(&imp.settings);
+        let hidden = imp.library_view.hidden_folders();
+        let tracks =
+            gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
+                .await
+                .ok()
+                .flatten();
+        let Some(tracks) = tracks else {
+            return Err(i18n("Unable to open the smart playlist"));
+        };
+        if tracks.paths.is_empty() {
+            return Err(i18n("No tracks found"));
+        }
+        Ok((
+            text,
+            tracks.paths.into_iter().map(gio::File::for_path).collect(),
+        ))
+    }
+
+    // The tracks picked for a smart playlist, or none once a toast says why
+    // there are none. Only for tracks still wanted: those picked for a page
+    // that went on to others, or for a Play that other tracks took the
+    // place of, go without a word
+    pub(super) fn ok_or_toast<T>(&self, picked: Result<T, String>) -> Option<T> {
+        picked.map_err(|why| self.add_toast(why)).ok()
+    }
+
+    // Plays the tracks a smart playlist made by the user picks now in place
+    // of the queue, as its Play button on the tracks page does, from its
+    // row's menu on the Playlists page, which goes once they're found;
+    // unless other tracks were asked to play meanwhile, see `request_play()`
+    pub(super) fn play_user_smart_playlist(&self, name: &str) {
+        let request = self.request_play();
+        let name = name.to_string();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let picked = win.user_smart_playlist_files(&name).await;
+                if win.imp().play_request.get() != request {
+                    return;
+                }
+                if let Some((_, files)) = win.ok_or_toast(picked) {
+                    win.set_playlists_visible(false);
+                    win.play_shown_tracks(files, 0);
+                }
+            }
+        ));
+    }
+
+    // Asks for tracks to play in place of the queue's, or for a playlist to
+    // be selected, so that a smart playlist whose tracks are still being
+    // picked for Play doesn't take their place once they are, which can
+    // take a few tenths of a second on a large library
+    pub(super) fn request_play(&self) -> u32 {
+        let imp = self.imp();
+        let request = imp.play_request.get().wrapping_add(1);
+        imp.play_request.set(request);
+        request
+    }
+
+    // Lists the smart playlists made by the user on the Playlists page,
+    // reading their files, as it's shown. They're only read again, and the
+    // rows made again, when a file changed, came or went since, so that
+    // going back to the page keeps the rows as they were, and a file that
+    // can't be read isn't warned of each time
+    pub(super) fn update_user_smart_playlists(&self) {
+        let imp = self.imp();
+        let stamps = rule_files::stamps();
+        if stamps.is_some() && *imp.user_smart_stamps.borrow() == stamps {
+            return;
+        }
+        imp.playlists_page
+            .set_user_smart_playlists(&rule_files::list());
+        imp.user_smart_stamps.replace(stamps);
     }
 
     // Play a Random …, in the album pages' menu: plays an album, a track or

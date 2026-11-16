@@ -1253,15 +1253,9 @@ impl LibraryView {
             .unwrap_or_default();
         // A folder that came through the document portal is read at a path
         // inside the sandbox, which `path:` doesn't look into
-        let sources = needs.path.then(|| {
-            Arc::new(library::SearchSources {
-                shown_folders: library::music_folders(self.app_settings())
-                    .into_iter()
-                    .filter_map(|folder| Some((folder.path, folder.host?)))
-                    .collect(),
-                reading: None,
-            })
-        });
+        let sources = needs
+            .path
+            .then(|| Arc::new(library::SearchSources::of_folders(self.app_settings())));
         TrackFilter {
             query,
             sources,

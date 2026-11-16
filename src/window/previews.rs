@@ -117,6 +117,31 @@ impl Window {
         ));
     }
 
+    // Shows the tracks a smart playlist made by the user picks now, under
+    // its name and its rule, without playing them
+    pub(super) fn show_user_smart_playlist_preview(&self, name: &str) {
+        let request = self.request_shown();
+        let name = name.to_string();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let picked = win.user_smart_playlist_files(&name).await;
+                if !win.shown_is_current(request) {
+                    return;
+                }
+                let Some((rule, files)) = win.ok_or_toast(picked) else {
+                    return;
+                };
+                win.set_shown_playlist(None);
+                win.imp()
+                    .album_tracks
+                    .show_files(&name, &rule, files, false);
+                win.open_pane_page(pane::PanePage::Tracks);
+            }
+        ));
+    }
+
     // The Play button of the tracks page, or a click on its track at `pos`:
     // an album and a smart playlist play the tracks shown in place of the
     // queue; a saved playlist is switched to and plays, from where it was,

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The list of playlists, with the queue at the top, and the smart
-// playlists. Activating one shows its tracks in the pane, through the
-// `win.show-playlist` and `win.show-smart-playlist` actions, without
-// switching to it; its menu's Switch To switches, through
+// playlists, the built-in ones first, then those made by the user.
+// Activating one shows its tracks in the pane, through the
+// `win.show-playlist`, `win.show-smart-playlist` and
+// `win.show-user-smart-playlist` actions, without switching to it or
+// playing it; a playlist's menu's Switch To switches, through
 // `win.select-playlist`, as the menu of the pane's title does. The radio
 // only shows which one is selected. Whether a saved playlist's copy is
 // kept in the export folder is a check item of its menu, through an action
@@ -17,6 +19,7 @@ use gtk::{CompositeTemplate, gdk, gio, glib};
 
 use crate::{
     i18n::{i18n, i18n_k},
+    rule_files::{self, LoadError},
     window::SmartPlaylist,
 };
 
@@ -35,6 +38,9 @@ mod imp {
         // The action of each saved playlist's row, whose state is whether
         // its copy is kept
         pub(crate) keep_copy_actions: RefCell<HashMap<String, gio::SimpleAction>>,
+        // The rows of the smart playlists made by the user, after the
+        // built-in ones
+        pub(crate) user_smart_rows: RefCell<Vec<adw::ActionRow>>,
     }
 
     #[glib::object_subclass]
@@ -64,13 +70,8 @@ mod imp {
 
             crate::utils::setup_primary_menu_button(&self.menu_button, None, None);
             // The Menu key opens the ⋯ menu of the row with the focus
-            crate::utils::setup_menu_key(&*self.playlists_list, |row: &adw::ActionRow| {
-                if let Some(button) = menu_button_in(row.upcast_ref())
-                    && let Some(model) = button.menu_model()
-                {
-                    open_row_menu(row, &button, &model);
-                }
-            });
+            crate::utils::setup_menu_key(&*self.playlists_list, open_menu_of);
+            crate::utils::setup_menu_key(&*self.smart_group, open_menu_of);
             for kind in SmartPlaylist::ALL {
                 let row = adw::ActionRow::builder()
                     .title(kind.title())
@@ -142,6 +143,69 @@ impl PlaylistsPage {
             action.set_state(&kept.contains(name).to_variant());
         }
     }
+
+    // Shows the smart playlists made by the user after the built-in ones.
+    // The rows are made again only when the rule files are read, as one
+    // changed, which is less often than the playlists' rows are
+    pub(crate) fn set_user_smart_playlists(&self, listed: &[rule_files::Listed]) {
+        let imp = self.imp();
+        let mut rows = imp.user_smart_rows.borrow_mut();
+        for row in rows.drain(..) {
+            imp.smart_group.remove(&row);
+        }
+        for listed in listed {
+            let row = user_smart_row(listed);
+            imp.smart_group.add(&row);
+            rows.push(row);
+        }
+    }
+}
+
+// The row of a smart playlist made by the user: its rule, on one line, and
+// a menu to play it. One whose rule can't be carried out says why, and
+// does nothing
+fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
+    let name = listed.name.as_str();
+    let (subtitle, usable) = match &listed.rule {
+        Ok(rule) => match rule.problem() {
+            None => (rule.text().to_string(), true),
+            Some(problem) => (problem, false),
+        },
+        Err(LoadError::Newer) => (i18n("Made by a newer version of Dismas"), false),
+        Err(LoadError::Unreadable) => (i18n("Unable to read the file"), false),
+    };
+    let row = adw::ActionRow::builder()
+        // Names and rules can have characters that mean something in
+        // markup, such as `<` in a rule
+        .use_markup(false)
+        .title(name)
+        .subtitle_lines(1)
+        .activatable(usable)
+        .build();
+    // Set once the row is made: while it's made, the notifications wait,
+    // and the subtitle's label, which takes `use-markup` from the row by
+    // them, would still read it as markup
+    row.set_subtitle(&subtitle);
+    if usable {
+        let target = name.to_variant();
+        row.set_action_name(Some("win.show-user-smart-playlist"));
+        row.set_action_target_value(Some(&target));
+        let menu = gio::Menu::new();
+        let play = gio::MenuItem::new(Some(&i18n("_Play")), None);
+        play.set_action_and_target_value(Some("win.play-user-smart-playlist"), Some(&target));
+        menu.append_item(&play);
+        row.add_suffix(&menu_button(name, &menu));
+    }
+    row
+}
+
+// The Menu key on a row with a ⋯ button opens the button's menu
+fn open_menu_of(row: &adw::ActionRow) {
+    if let Some(button) = menu_button_in(row.upcast_ref())
+        && let Some(model) = button.menu_model()
+    {
+        open_row_menu(row, &button, &model);
+    }
 }
 
 // The menu of a row opened with the Menu key: the ⋯ button's menu, over the
@@ -212,9 +276,15 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
         menu.append_item(&delete);
     }
 
+    menu_button(title, &menu)
+}
+
+// The ⋯ button of the row of a playlist or a smart playlist, named after
+// it for screen readers
+fn menu_button(title: &str, menu: &gio::Menu) -> gtk::MenuButton {
     let button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
-        .menu_model(&menu)
+        .menu_model(menu)
         .valign(gtk::Align::Center)
         .tooltip_text(i18n("More Options"))
         .css_classes(["flat"])

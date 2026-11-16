@@ -232,6 +232,73 @@ fn a_rule_edited_by_hand_keeps_its_text() {
 }
 
 #[test]
+fn every_file_is_listed_with_what_is_wrong_with_it() {
+    let dir = test_dir();
+    assert_eq!(list_in(&dir), []);
+
+    save_in(&dir, "Bach", &rule("composer:bach by:album")).unwrap();
+    write_file(&dir, "Typo", r#"{"syntax": 1, "rule": "composr:bach"}"#);
+    let long = format!(r#"{{"syntax": 1, "rule": "{}"}}"#, "a".repeat(MAX_RULE_LEN));
+    write_file(&dir, "Long", long);
+    write_file(&dir, "Later", r#"{"syntax": 2, "rule": "a"}"#);
+    write_file(&dir, "Broken", "composer:bach");
+    // A saved playlist isn't one
+    std::fs::write(dir.join("playlists").join("Mix.m3u8"), "").unwrap();
+
+    let listed = list_in(&dir);
+    let names: Vec<&str> = listed.iter().map(|listed| listed.name.as_str()).collect();
+    assert_eq!(names, ["Bach", "Broken", "Later", "Long", "Typo"]);
+    let rule_of = |name: &str| &listed.iter().find(|l| l.name == name).unwrap().rule;
+
+    let bach = rule_of("Bach").as_ref().unwrap();
+    assert_eq!(bach.text(), "composer:bach by:album");
+    assert_eq!(bach.problem(), None);
+    assert_eq!(rule_of("Broken"), &Err(LoadError::Unreadable));
+    assert_eq!(rule_of("Later"), &Err(LoadError::Newer));
+    let long = rule_of("Long").as_ref().unwrap();
+    assert_eq!(long.problem().as_deref(), Some("The rule is too long"));
+    // The rule's first error, as the searches show it
+    let typo = rule_of("Typo").as_ref().unwrap();
+    let error = Query::parse("composr:bach", Mode::Rule).problems()[0].message();
+    assert!(error.contains("composr"), "{error}");
+    assert_eq!(typo.problem(), Some(error));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_stamps_change_with_the_files() {
+    let dir = test_dir();
+    let none = stamps_in(&dir);
+    assert_eq!(none, Some(Stamps(Vec::new())));
+
+    save_in(&dir, "Bach", &rule("composer:bach")).unwrap();
+    let saved = stamps_in(&dir);
+    assert_ne!(saved, none);
+    assert_eq!(stamps_in(&dir), saved);
+    // Saved again as it was, it's another file, which counts
+    save_in(&dir, "Bach", &rule("composer:bach")).unwrap();
+    let again = stamps_in(&dir);
+    assert!(again.is_some());
+    assert_ne!(again, saved);
+    // Edited by hand in place, it keeps its inode, and its size or its
+    // time tells
+    write_file(&dir, "Bach", r#"{"syntax": 1, "rule": "composer:brahms"}"#);
+    let edited = stamps_in(&dir);
+    assert_ne!(edited, again);
+    // A saved playlist isn't one
+    std::fs::write(dir.join("playlists").join("Mix.m3u8"), "").unwrap();
+    assert_eq!(stamps_in(&dir), edited);
+
+    rename_in(&dir, "Bach", "Brahms").unwrap();
+    assert_ne!(stamps_in(&dir), edited);
+    std::fs::remove_file(path_in(&dir, "Brahms").unwrap()).unwrap();
+    assert_eq!(stamps_in(&dir), none);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_query_with_an_error_is_not_a_rule() {
     let new = |text: &str, mode: Mode| SmartRule::new(&Query::parse(text, mode));
     assert_eq!(new("year:abc", Mode::Rule), Err(RuleError::Problem));

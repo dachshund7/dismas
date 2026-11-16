@@ -248,6 +248,7 @@ impl Window {
     // the album that's playing loses nothing, and the album's tracks are
     // mostly clicked for that. Once no tracks are read, see `after_loads()`
     pub(super) fn play_shown_tracks(&self, files: Vec<gio::File>, start: u32) {
+        self.request_play();
         self.after_loads(move |win| {
             // With the queue selected, its tracks are the ones in the
             // player, and the queue as it was is only read for an Undo that

@@ -66,6 +66,7 @@ use crate::{
     push_bin::PushBin,
     queue_row::QueueRow,
     resume_point::{ResumePoint, ResumePoints},
+    rule_files,
     search::SearchFilter,
     slide_bin::SlideBin,
     track_cover::TrackCover,
@@ -267,8 +268,14 @@ mod imp {
         // Bumped each time the tracks page is asked for other tracks, so
         // that a playlist read meanwhile doesn't take their place
         pub(crate) shown_request: Cell<u32>,
+        // Bumped each time other tracks are asked to play, see
+        // `request_play()`
+        pub(crate) play_request: Cell<u32>,
         // The playlist being read for the tracks page, if any
         pub(crate) shown_reading: RefCell<Option<String>>,
+        // The files the Playlists page's rows of the smart playlists made
+        // by the user were made from, see `update_user_smart_playlists()`
+        pub(crate) user_smart_stamps: RefCell<Option<rule_files::Stamps>>,
         // Scrolling the queue to the playing track, once it's laid out
         pub(crate) queue_scroll_tick: RefCell<Option<gtk::TickCallbackId>>,
         // The length of the tracks after the current one, in seconds, so
@@ -509,6 +516,29 @@ mod imp {
                     }
                 },
             );
+            // The smart playlists made by the user, by their names, which
+            // can be those of the built-in ones; `rule_files::load()` takes
+            // only a name that is that of a file in the playlists' folder
+            klass.install_action(
+                "win.show-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.show-user-smart-playlist()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.show_user_smart_playlist_preview(&name);
+                    }
+                },
+            );
+            klass.install_action(
+                "win.play-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.play-user-smart-playlist()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.play_user_smart_playlist(&name);
+                    }
+                },
+            );
             klass.install_action(
                 "win.rename-playlist",
                 Some(glib::VariantTy::STRING),
@@ -711,7 +741,9 @@ mod imp {
                 pending_playlist: RefCell::default(),
                 shown_playlist: RefCell::default(),
                 shown_request: Cell::default(),
+                play_request: Cell::default(),
                 shown_reading: RefCell::default(),
+                user_smart_stamps: RefCell::default(),
                 queue_scroll_tick: RefCell::default(),
                 queue_time_after_current: Cell::new(0),
                 queue_time_idle: Cell::new(false),
@@ -1026,6 +1058,7 @@ mod imp {
             let obj = self.obj();
             if visible {
                 obj.update_playlists_page();
+                obj.update_user_smart_playlists();
             }
             self.update_content_page();
             obj.notify_playlists_visible();
@@ -1075,6 +1108,7 @@ mod imp {
 
             if playlists && playlists_changed {
                 obj.update_playlists_page();
+                obj.update_user_smart_playlists();
             }
             // The music folders that can't be watched are read again
             if library && library_changed {

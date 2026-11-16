@@ -426,6 +426,7 @@ impl Window {
     }
 
     fn switch_to_playlist(&self, name: &str, play: bool, start: Option<ResumePoint>) {
+        self.request_play();
         let name = name.to_string();
         self.after_loads(move |win| {
             if name != win.selected_playlist() {

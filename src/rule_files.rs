@@ -21,7 +21,9 @@
 
 use std::{
     io::Read,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use gtk::{gio, glib, prelude::*};
@@ -30,8 +32,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
+    i18n::i18n,
     playlists::{self, Kind},
-    search_query::{Mode, Query, SYNTAX_VERSION},
+    search_query::{Mode, Problem, Query, SYNTAX_VERSION},
     utils,
 };
 
@@ -79,6 +82,7 @@ pub(crate) enum LoadError {
 }
 
 impl SmartRule {
+    #[allow(dead_code, reason = "the editor will make and change smart playlists")]
     pub(crate) fn new(query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
@@ -87,6 +91,7 @@ impl SmartRule {
     }
 
     // The rule changed to another query, keeping the other keys of its file
+    #[allow(dead_code, reason = "the editor will make and change smart playlists")]
     pub(crate) fn with_query(&self, query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
@@ -104,6 +109,22 @@ impl SmartRule {
     pub(crate) fn query(&self) -> Result<Query, RuleError> {
         let query = Query::parse(&self.text, Mode::Rule);
         rule_text(&query).map(|_| query)
+    }
+
+    // What's wrong with the rule, to show where it would be, or none when
+    // it can be carried out
+    pub(crate) fn problem(&self) -> Option<String> {
+        match self.query() {
+            Ok(_) => None,
+            Err(RuleError::TooLong) => Some(i18n("The rule is too long")),
+            Err(RuleError::Problem) => Some(
+                Query::parse(&self.text, Mode::Rule)
+                    .problems()
+                    .iter()
+                    .find(|problem| problem.is_error(Mode::Rule))
+                    .map_or_else(|| i18n("The rule has a problem"), Problem::message),
+            ),
+        }
     }
 }
 
@@ -124,10 +145,51 @@ pub(crate) fn rule_text(query: &Query) -> Result<String, RuleError> {
     }
 }
 
-// The names of the smart playlists made by the user, in alphabetical order,
-// with those whose file can't be used, so that they can be deleted
-pub(crate) fn names() -> Vec<String> {
-    playlists::sorted_names_in(&playlists::data_dir(), Kind::SmartPlaylist)
+// A smart playlist made by the user, as the Playlists page lists it
+#[derive(Debug, PartialEq)]
+pub(crate) struct Listed {
+    pub(crate) name: String,
+    pub(crate) rule: Result<SmartRule, LoadError>,
+}
+
+// The smart playlists made by the user, in alphabetical order, with those
+// whose file can't be used, so that they can be deleted
+pub(crate) fn list() -> Vec<Listed> {
+    list_in(&playlists::data_dir())
+}
+
+fn list_in(dir: &Path) -> Vec<Listed> {
+    playlists::sorted_names_in(dir, Kind::SmartPlaylist)
+        .into_iter()
+        .map(|name| Listed {
+            rule: load_in(dir, &name),
+            name,
+        })
+        .collect()
+}
+
+// What tells whether the files of the smart playlists made by the user
+// changed since they were listed: their names, with each one's inode, size
+// and modification time. Dismas writes a file through a new one, which has
+// another inode, so each of its saves counts. None when a file's can't be
+// read, as then nothing tells
+#[derive(Debug, PartialEq)]
+pub(crate) struct Stamps(Vec<(String, (u64, u64, SystemTime))>);
+
+pub(crate) fn stamps() -> Option<Stamps> {
+    stamps_in(&playlists::data_dir())
+}
+
+fn stamps_in(dir: &Path) -> Option<Stamps> {
+    playlists::sorted_names_in(dir, Kind::SmartPlaylist)
+        .into_iter()
+        .map(|name| {
+            let metadata = std::fs::metadata(path_in(dir, &name)?).ok()?;
+            let stamp = (metadata.ino(), metadata.len(), metadata.modified().ok()?);
+            Some((name, stamp))
+        })
+        .collect::<Option<_>>()
+        .map(Stamps)
 }
 
 pub(crate) fn load(name: &str) -> Result<SmartRule, LoadError> {
@@ -174,6 +236,7 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
 // Writes the file of a new smart playlist, whose name has been checked
 // with `playlists::check_name()`. A smart playlist that took the name
 // since is kept, and the new one isn't made, which fails as `AlreadyExists`
+#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn create(name: &str, rule: &SmartRule) -> std::io::Result<()> {
     create_in(&playlists::data_dir(), name, rule)
 }
@@ -184,6 +247,7 @@ fn create_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<()> {
 }
 
 // Writes a smart playlist's file again, over the one it had
+#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn save(name: &str, rule: &SmartRule) -> std::io::Result<()> {
     save_in(&playlists::data_dir(), name, rule)
 }
@@ -234,6 +298,7 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
 
 // Renames a smart playlist's file; the new name has been checked with
 // `playlists::check_name()`
+#[allow(dead_code, reason = "the editor will make and change smart playlists")]
 pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
     rename_in(&playlists::data_dir(), name, new_name.trim())
 }
@@ -244,6 +309,7 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
 }
 
 // Moves a smart playlist's file to the trash, from where it can be restored
+#[allow(dead_code, reason = "the Playlists page will delete smart playlists")]
 pub(crate) fn trash(name: &str) -> Result<(), glib::Error> {
     let path =
         path_in(&playlists::data_dir(), name).ok_or_else(|| playlists::invalid_name_error(name))?;

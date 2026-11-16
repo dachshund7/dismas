@@ -75,6 +75,20 @@ pub(crate) struct SearchSources {
     pub(crate) reading: Option<Reading>,
 }
 
+impl SearchSources {
+    // The sources of the music folders in the settings, for a search with
+    // `path:`
+    pub(crate) fn of_folders(settings: &gio::Settings) -> Self {
+        Self {
+            shown_folders: music_folders(settings)
+                .into_iter()
+                .filter_map(|folder| Some((folder.path, folder.host?)))
+                .collect(),
+            reading: None,
+        }
+    }
+}
+
 // The time that a search's relative dates go by, and the play stats and
 // the favorites it reads, taken before the search: a smart playlist's rule
 // takes them once, for all its statements and for sorting its tracks, so

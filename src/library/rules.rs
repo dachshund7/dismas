@@ -23,7 +23,7 @@ use crate::{
 // What a rule gives, see `rule_tracks()`
 #[allow(
     dead_code,
-    reason = "the smart playlists made by the user will show and play them"
+    reason = "the editor will say what a rule finds, and the queue will take in new arrivals"
 )]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuleTracks {
@@ -49,10 +49,6 @@ pub(crate) struct RuleTracks {
 // The tracks a rule gives now, with `sources` for what its search needs
 // from the window; the tracks in the `hidden` folders are left out. None
 // when the library can't be read. This blocks
-#[allow(
-    dead_code,
-    reason = "the smart playlists made by the user will show and play them"
-)]
 pub(crate) fn rule_tracks(
     query: &Query,
     sources: Option<&SearchSources>,

@@ -41,6 +41,7 @@ src/playlist_view.rs
 src/playlists_page.rs
 src/preferences_dialog.rs
 src/queue_row.rs
+src/rule_files.rs
 src/search.rs
 src/search_query.rs
 src/search_syntax.rs
