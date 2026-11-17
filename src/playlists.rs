@@ -13,7 +13,6 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -529,18 +528,17 @@ fn import_m3u_within(
     max_size: u64,
     max_entries: usize,
 ) -> Option<Vec<gio::File>> {
-    let mut contents = Vec::new();
-    // Not a named pipe, which would wait for something to write to it
-    let read = utils::open_regular_file(path)
-        .and_then(|file| file.take(max_size + 1).read_to_end(&mut contents));
-    if let Err(e) = read {
-        warn!("Unable to read the playlist {path:?}: {e}");
-        return None;
-    }
-    if contents.len() as u64 > max_size {
-        warn!("Not reading the playlist {path:?}, which is larger than {max_size} bytes");
-        return None;
-    }
+    let contents = match utils::read_up_to(path, max_size) {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            warn!("Not reading the playlist {path:?}, which is larger than {max_size} bytes");
+            return None;
+        }
+        Err(e) => {
+            warn!("Unable to read the playlist {path:?}: {e}");
+            return None;
+        }
+    };
     let text = cue_sheet::decode(&contents);
     if m3u_entries(&text).nth(max_entries).is_some() {
         warn!("Not reading the playlist {path:?}, which names more than {max_entries} tracks");
@@ -1012,16 +1010,20 @@ fn write(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
 }
 
 fn write_path(path: &Path, files: &[gio::File]) -> Result<(), glib::Error> {
+    write_bytes(path, format_m3u(files).as_bytes())
+}
+
+// Writes one of Dismas's own files, in its private folder. It's written to
+// a temporary file first, so that a crash can't leave half a file
+pub(crate) fn write_bytes(path: &Path, contents: &[u8]) -> Result<(), glib::Error> {
     if let Some(dir) = path.parent() {
         glib::mkdir_with_parents(dir, 0o700);
     }
-    // Written to a temporary file first, so that a crash can't leave
-    // half a playlist
-    glib::file_set_contents(path, format_m3u(files).as_bytes())
+    glib::file_set_contents(path, contents)
 }
 
-// Writes a new file as `write_path()` writes a playlist's, but not over a
-// file that came to have its name, which fails as `AlreadyExists`
+// Writes a new one of them, as `write_bytes()` does, but not over a file
+// that came to have its name, which fails as `AlreadyExists`
 pub(crate) fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         glib::mkdir_with_parents(dir, 0o700);

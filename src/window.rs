@@ -261,13 +261,11 @@ mod imp {
         // those of the selected one once they're loaded
         pub(crate) pending_playlist: RefCell<Option<String>>,
         // The playlist that the tracks page of the pane shows, by its name,
-        // empty for the queue, which its Play button switches to; none for
-        // an album's tracks or a smart playlist's, which play in place of
-        // the queue
-        pub(crate) shown_playlist: RefCell<Option<String>>,
-        // The smart playlist made by the user whose tracks the tracks page
-        // shows, by its name, so that the page can go once it's deleted
-        pub(crate) shown_smart_playlist: RefCell<Option<String>>,
+        // empty for the queue, which its Play button switches to, or the
+        // smart playlist made by the user whose tracks it shows, so that the
+        // page can go once it's deleted; none for an album's tracks or a
+        // built-in smart playlist's
+        pub(crate) shown: RefCell<Option<(playlists::Kind, String)>>,
         // Bumped each time the tracks page is asked for other tracks, so
         // that a playlist read meanwhile doesn't take their place
         pub(crate) shown_request: Cell<u32>,
@@ -782,8 +780,7 @@ mod imp {
                 starting: Cell::new(true),
                 after_startup: RefCell::default(),
                 pending_playlist: RefCell::default(),
-                shown_playlist: RefCell::default(),
-                shown_smart_playlist: RefCell::default(),
+                shown: RefCell::default(),
                 shown_request: Cell::default(),
                 play_request: Cell::default(),
                 shown_reading: RefCell::default(),

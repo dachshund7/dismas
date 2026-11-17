@@ -20,7 +20,6 @@
 // writer, and the file is the only place the rule is kept
 
 use std::{
-    io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -41,7 +40,7 @@ use crate::{
 // The longest rule, in bytes of the text it's saved with. Every term of a
 // rule is matched against every track of the library, and a rule is short
 // enough to keep in a setting
-pub(crate) const MAX_RULE_LEN: usize = 4 * 1024;
+const MAX_RULE_LEN: usize = 4 * 1024;
 
 // The largest file that's read, or written: a rule is short, and so are the
 // keys a later version may add. A file edited by hand can be anything
@@ -135,7 +134,7 @@ pub(crate) fn problem_of(query: &Query) -> Option<String> {
 // The text a query is saved with, or why it can't be. The text is read
 // back as a rule too, as a query parsed as a search can print as a rule
 // with an error, such as one with `is:missing`
-pub(crate) fn rule_text(query: &Query) -> Result<String, RuleError> {
+fn rule_text(query: &Query) -> Result<String, RuleError> {
     if query.has_errors() {
         return Err(RuleError::Problem);
     }
@@ -202,19 +201,17 @@ pub(crate) fn load(name: &str) -> Result<SmartRule, LoadError> {
 
 fn load_in(dir: &Path, name: &str) -> Result<SmartRule, LoadError> {
     let path = path_in(dir, name).ok_or(LoadError::Unreadable)?;
-    let mut contents = Vec::new();
-    let read = utils::open_regular_file(&path).and_then(|file| {
-        file.take(MAX_FILE_SIZE as u64 + 1)
-            .read_to_end(&mut contents)
-    });
-    if let Err(e) = read {
-        warn!("Unable to read the smart playlist {path:?}: {e}");
-        return Err(LoadError::Unreadable);
-    }
-    if contents.len() > MAX_FILE_SIZE {
-        warn!("The smart playlist {path:?} is larger than {MAX_FILE_SIZE} bytes");
-        return Err(LoadError::Unreadable);
-    }
+    let contents = match utils::read_up_to(&path, MAX_FILE_SIZE as u64) {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            warn!("The smart playlist {path:?} is larger than {MAX_FILE_SIZE} bytes");
+            return Err(LoadError::Unreadable);
+        }
+        Err(e) => {
+            warn!("Unable to read the smart playlist {path:?}: {e}");
+            return Err(LoadError::Unreadable);
+        }
+    };
     from_file_text(&contents).inspect_err(|e| match e {
         LoadError::Unreadable => warn!("The smart playlist {path:?} has no rule that can be read"),
         LoadError::Newer => warn!("The smart playlist {path:?} is in a newer syntax"),
@@ -256,12 +253,7 @@ pub(crate) fn save(name: &str, rule: &SmartRule) -> std::io::Result<()> {
 
 fn save_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<()> {
     let (path, text) = file_in(dir, name, rule)?;
-    if let Some(dir) = path.parent() {
-        glib::mkdir_with_parents(dir, 0o700);
-    }
-    // Written to a temporary file first, so that a crash can't leave half
-    // a file
-    glib::file_set_contents(&path, text.as_bytes()).map_err(std::io::Error::other)
+    playlists::write_bytes(&path, text.as_bytes()).map_err(std::io::Error::other)
 }
 
 // A smart playlist's file, and the text to write to it
@@ -301,7 +293,7 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
 // Renames a smart playlist's file; the new name has been checked with
 // `playlists::check_name()`
 pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
-    rename_in(&playlists::data_dir(), name, new_name.trim())
+    rename_in(&playlists::data_dir(), name, new_name)
 }
 
 fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {

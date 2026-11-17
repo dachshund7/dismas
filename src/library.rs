@@ -124,6 +124,48 @@ fn earliest_sql(kind: DateKind) -> String {
     format!("COALESCE({earliest})")
 }
 
+// The columns of an album's dates, from its tracks, the `t` rows, in the
+// order `album_dates()` reads them
+fn album_dates_sql() -> String {
+    [
+        DateKind::Released,
+        DateKind::OriginalRelease,
+        DateKind::Recorded,
+    ]
+    .map(earliest_sql)
+    .join(", ")
+}
+
+// The dates of an album from the columns of `album_dates_sql()`, the first
+// of which is at `first` in the row
+fn album_dates(row: &rusqlite::Row, first: usize) -> rusqlite::Result<SortDates> {
+    Ok(SortDates {
+        date: sort_date(row, first)?,
+        original: sort_date(row, first + 1)?,
+        recorded: sort_date(row, first + 2)?,
+    })
+}
+
+// The dates of a track from its date columns, in the order of
+// `DateSource`, see `date_column()`, the first of which is at `first` in
+// the row
+fn tag_dates(row: &rusqlite::Row, first: usize) -> rusqlite::Result<TagDates> {
+    Ok(TagDates {
+        release: sort_date(row, first)?,
+        date: sort_date(row, first + 1)?,
+        original: sort_date(row, first + 2)?,
+        recorded: sort_date(row, first + 3)?,
+    })
+}
+
+// A date that a column keeps as `TagDate::sort_text()` writes it
+fn sort_date(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<TagDate>> {
+    Ok(row
+        .get::<_, Option<String>>(i)?
+        .as_deref()
+        .and_then(TagDate::from_sort_text))
+}
+
 fn query_albums(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<Vec<AlbumInfo>> {
     let (hidden_sql, hidden_params) = hidden_condition("t.file", hidden);
     let mut stmt = conn.prepare(&format!(
@@ -131,15 +173,13 @@ fn query_albums(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<Vec<A
                 COALESCE(MAX(t.album_artist),
                          CASE WHEN COUNT(DISTINCT t.artist) > 1 THEN NULL
                               ELSE MAX(t.artist) END),
-                {recorded}, c.path, MAX(t.artist_sort), MIN(t.added),
+                c.path, MAX(t.artist_sort), MIN(t.added),
                 COUNT(DISTINCT t.artist), MAX(t.label), MAX(t.catalog_number),
-                {released}, {original}
+                {dates}
          FROM tracks t LEFT JOIN covers c ON c.album_id = t.album_id
          WHERE t.album_id IS NOT NULL{hidden_sql}
          GROUP BY t.album_id",
-        recorded = earliest_sql(DateKind::Recorded),
-        released = earliest_sql(DateKind::Released),
-        original = earliest_sql(DateKind::OriginalRelease),
+        dates = album_dates_sql(),
     ))?;
     // Without an album artist, the albums whose tracks are by different
     // artists are by the one of most of them, as a track "feat." another
@@ -151,35 +191,27 @@ fn query_albums(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<Vec<A
     let rows = stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
         let artist = match row.get::<_, Option<String>>(2)? {
             Some(artist) => artist,
-            None if row.get::<_, i64>(7)? == 0 => unknown.clone(),
+            None if row.get::<_, i64>(6)? == 0 => unknown.clone(),
             None => main_artists
                 .remove(&row.get::<_, String>(0)?)
                 .unwrap_or_else(|| various.clone()),
         };
         let sort_key = row
-            .get::<_, Option<String>>(5)?
+            .get::<_, Option<String>>(4)?
             .unwrap_or_else(|| artist.clone());
         let key = glib::CollationKey::from(sort_key.as_str());
-        let date = |i| {
-            row.get::<_, Option<String>>(i)
-                .map(|date| date.as_deref().and_then(TagDate::from_sort_text))
-        };
-        let recorded = date(3)?;
+        let dates = album_dates(row, 9)?;
         let info = AlbumInfo {
             id: row.get(0)?,
             title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
             artist,
             artist_sort: sort_key,
-            year: recorded.map(|date| format!("{:04}", date.year)),
-            dates: SortDates {
-                date: date(10)?,
-                original: date(11)?,
-                recorded,
-            },
-            added: row.get(6)?,
-            cover: row.get(4)?,
-            label: row.get(8)?,
-            catalog_number: row.get(9)?,
+            year: dates.recorded.map(|date| format!("{:04}", date.year)),
+            dates,
+            added: row.get(5)?,
+            cover: row.get(3)?,
+            label: row.get(7)?,
+            catalog_number: row.get(8)?,
         };
         let key = (key, glib::CollationKey::from(info.title.as_str()));
         Ok((key, info))

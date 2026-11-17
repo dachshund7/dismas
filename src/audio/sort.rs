@@ -12,7 +12,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -183,22 +183,15 @@ pub(crate) fn sorted_order(entries: &[Entry], key: SortKey) -> Vec<usize> {
     let order = if key == SortKey::Reverse {
         (0..units.len()).rev().collect()
     } else {
-        let firsts: Vec<&Entry> = units.iter().map(|unit| &entries[unit.start]).collect();
-        let dates = match key {
-            SortKey::Artist | SortKey::Date(_) => album_dates(entries, &units),
-            _ => Vec::new(),
-        };
-        let mut keys = vec![key_ranks(key, false, &firsts, &dates)];
-        // An artist's albums in the order they were recorded
-        if key == SortKey::Artist {
-            keys.push(key_ranks(
-                SortKey::Date(DateKind::Recorded),
-                false,
-                &firsts,
-                &dates,
-            ));
+        let mut sorting = SortUnits::new(units.iter().map(|unit| &entries[unit.start]).collect());
+        if matches!(key, SortKey::Artist | SortKey::Date(_)) {
+            sorting.dates = album_dates(entries, &units, &sorting.albums);
         }
-        ranked_order(&firsts, &keys)
+        let mut keys = vec![key_ranks(key, false, &sorting)];
+        if key == SortKey::Artist {
+            keys.push(recorded_after_artist(&sorting));
+        }
+        ranked_order(&sorting, &keys)
     };
     order
         .into_iter()
@@ -216,54 +209,81 @@ pub(crate) type Rank = Option<usize>;
 // The ranks of the values, in the order `cmp` puts them in, the missing
 // ones none
 pub(crate) fn ranks<T>(values: &[Option<T>], cmp: impl Fn(&T, &T) -> Ordering) -> Vec<Rank> {
-    let mut present: Vec<(usize, &T)> = values
+    let present: Vec<(usize, &T)> = values
         .iter()
         .enumerate()
         .filter_map(|(i, value)| Some((i, value.as_ref()?)))
         .collect();
-    present.sort_by(|a, b| cmp(a.1, b.1));
     let mut ranks = vec![None; values.len()];
-    let mut rank = 0;
-    for (n, &(i, value)) in present.iter().enumerate() {
-        if n > 0 && cmp(present[n - 1].1, value).is_ne() {
-            rank += 1;
-        }
+    for (&(i, _), rank) in present
+        .iter()
+        .zip(dense_ranks(&present, |a, b| cmp(a.1, b.1)))
+    {
         ranks[i] = Some(rank);
     }
     ranks
 }
 
-// An order, or the other way round
-pub(crate) fn directed(order: Ordering, descending: bool) -> Ordering {
-    if descending { order.reverse() } else { order }
+// The ranks of the values in their order, either way
+pub(crate) fn ranks_by<T: Ord>(values: &[Option<T>], descending: bool) -> Vec<Rank> {
+    ranks(values, |a, b| if descending { b.cmp(a) } else { a.cmp(b) })
 }
 
-// The ranks of units by one of the queue's sorts, from the entry of the
-// first track of each unit, and, for the dates, the `dates` of each unit's
-// album, see `album_dates()`. Under Artist, by the artist alone, which the
+// The rank of each value, in the order `cmp` puts them in, the same for
+// those that tie
+fn dense_ranks<T>(values: &[T], cmp: impl Fn(&T, &T) -> Ordering) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| cmp(&values[a], &values[b]));
+    let mut ranks = vec![0; values.len()];
+    let mut rank = 0;
+    for (n, &i) in order.iter().enumerate() {
+        if n > 0 && cmp(&values[order[n - 1]], &values[i]).is_ne() {
+            rank += 1;
+        }
+        ranks[i] = rank;
+    }
+    ranks
+}
+
+// The units a sort puts in order: the entry of the first track of each,
+// the rank of its album in the order of the albums, see `album_ranks()`,
+// and, for the keys that read them, the dates of its album, see
+// `album_dates()`
+pub(crate) struct SortUnits<'a> {
+    firsts: Vec<&'a Entry>,
+    albums: Vec<usize>,
+    pub(crate) dates: Vec<SortDates>,
+}
+
+impl<'a> SortUnits<'a> {
+    pub(crate) fn new(firsts: Vec<&'a Entry>) -> Self {
+        let albums = album_ranks(&firsts);
+        Self {
+            firsts,
+            albums,
+            dates: Vec::new(),
+        }
+    }
+}
+
+// The ranks of the units by one of the queue's sorts. Under Artist, by the artist alone, which the
 // queue's sort follows with the Recorded date. Under Album, by the album
 // alone, so that the other way round, each album's tracks are still in
 // their order, which `ranked_order()` goes by after the keys. A date
 // without a month or a day goes after the others of its year either way,
 // as in the album grid
-pub(crate) fn key_ranks(
-    key: SortKey,
-    descending: bool,
-    firsts: &[&Entry],
-    dates: &[SortDates],
-) -> Vec<Rank> {
-    fn by<T: Ord>(values: &[Option<T>], descending: bool) -> Vec<Rank> {
-        ranks(values, |a, b| directed(a.cmp(b), descending))
-    }
+pub(crate) fn key_ranks(key: SortKey, descending: bool, units: &SortUnits) -> Vec<Rank> {
+    let firsts = &units.firsts;
     match key {
         SortKey::Album => {
             // Tracks without an album are missing one, and go last by the
             // folder they're in, which their album's title is
-            let albums: Vec<Option<AlbumIdentity>> = firsts
+            let albums: Vec<Rank> = firsts
                 .iter()
-                .map(|entry| Some(album_identity(entry)).filter(|album| !album.untagged))
+                .zip(&units.albums)
+                .map(|(entry, &album)| present(entry.album.as_deref()).map(|_| album))
                 .collect();
-            by(&albums, descending)
+            ranks_by(&albums, descending)
         }
         SortKey::Artist => {
             let artists: Vec<Option<glib::CollationKey>> = firsts
@@ -274,7 +294,7 @@ pub(crate) fn key_ranks(
                         .map(glib::CollationKey::from)
                 })
                 .collect();
-            by(&artists, descending)
+            ranks_by(&artists, descending)
         }
         SortKey::Composer => {
             // Tracks without composers are missing them, as tracks are
@@ -294,20 +314,21 @@ pub(crate) fn key_ranks(
                 .collect();
             let orders: Vec<Option<WorkOrder>> = library::work_orders(&works)
                 .into_iter()
-                .zip(firsts)
+                .zip(firsts.iter())
                 .map(|(order, entry)| (!entry.composers.is_empty()).then_some(order))
                 .collect();
-            by(&orders, descending)
+            ranks_by(&orders, descending)
         }
         SortKey::Title => {
             let titles: Vec<Option<glib::FilenameCollationKey>> = firsts
                 .iter()
                 .map(|entry| Some(glib::FilenameCollationKey::from(entry.heading.as_str())))
                 .collect();
-            by(&titles, descending)
+            ranks_by(&titles, descending)
         }
         SortKey::Date(kind) => {
-            let dates: Vec<Option<TagDate>> = dates.iter().map(|dates| dates.get(kind)).collect();
+            let dates: Vec<Option<TagDate>> =
+                units.dates.iter().map(|dates| dates.get(kind)).collect();
             ranks(&dates, |a, b| {
                 tag_date::compare(Some(*a), Some(*b), descending)
             })
@@ -317,21 +338,38 @@ pub(crate) fn key_ranks(
                 .iter()
                 .map(|entry| Some(path_order(&entry.path)))
                 .collect();
-            by(&paths, descending)
+            ranks_by(&paths, descending)
         }
         // The units the other way round
         SortKey::Reverse => (0..firsts.len()).rev().map(Some).collect(),
     }
 }
 
+// The ranks that follow those of the Artist sort when no key comes after
+// it, so that an artist's albums go in the order they were recorded
+pub(crate) fn recorded_after_artist(units: &SortUnits) -> Vec<Rank> {
+    key_ranks(SortKey::Date(DateKind::Recorded), false, units)
+}
+
 // The positions of the units in the order of their ranks, by the first key,
 // then by the next, and so on, and then in the order of their albums,
-// forward, see `album_order()`; a stable sort, so the units that still tie
-// keep their order
-pub(crate) fn ranked_order(firsts: &[&Entry], keys: &[Vec<Rank>]) -> Vec<usize> {
-    let albums: Vec<AlbumOrder> = firsts.iter().map(|entry| album_order(entry)).collect();
-    let mut order: Vec<usize> = (0..firsts.len()).collect();
-    order.sort_by(|&a, &b| compare_ranks(keys, a, b).then_with(|| albums[a].cmp(&albums[b])));
+// forward: by the album, see `album_ranks()`, and then in the order of the
+// album, see `TrackOrder`. A stable sort, so the units that still tie keep
+// their order
+pub(crate) fn ranked_order(units: &SortUnits, keys: &[Vec<Rank>]) -> Vec<usize> {
+    let by_album = |a: usize, b: usize| {
+        compare_ranks(keys, a, b).then_with(|| units.albums[a].cmp(&units.albums[b]))
+    };
+    let mut order: Vec<usize> = (0..units.firsts.len()).collect();
+    order.sort_by(|&a, &b| by_album(a, b));
+    // The order in the album takes collation keys, so it's only worked
+    // out for the units that tie by all the rest, which few do under keys
+    // such as the play stats
+    for tied in order.chunk_by_mut(|&a, &b| by_album(a, b).is_eq()) {
+        if tied.len() > 1 {
+            tied.sort_by_cached_key(|&unit| track_order(units.firsts[unit]));
+        }
+    }
     order
 }
 
@@ -339,7 +377,7 @@ pub(crate) fn ranked_order(firsts: &[&Entry], keys: &[Vec<Rank>]) -> Vec<usize> 
 // last
 pub(crate) fn compare_ranks(keys: &[Vec<Rank>], a: usize, b: usize) -> Ordering {
     keys.iter()
-        .map(|ranks| last(ranks[a]).cmp(&last(ranks[b])))
+        .map(|ranks| utils::cmp_present_first(ranks[a], ranks[b], false))
         .find(|order| order.is_ne())
         .unwrap_or(Ordering::Equal)
 }
@@ -349,18 +387,15 @@ pub(crate) fn compare_ranks(keys: &[Vec<Rank>], a: usize, b: usize) -> Ordering 
 // that an album's tracks stay together, where a track that lacks a tag the
 // others have would go off by another of its dates, as a reissue's track
 // without the Date tag would by the original date. The albums are told
-// apart as `album_order()` tells them, so the tracks without one go by
-// their folder's dates
-fn album_dates(entries: &[Entry], units: &[Range<usize>]) -> Vec<SortDates> {
-    let mut albums: BTreeMap<AlbumIdentity, Vec<usize>> = BTreeMap::new();
-    for (i, unit) in units.iter().enumerate() {
-        albums
-            .entry(album_identity(&entries[unit.start]))
-            .or_default()
-            .push(i);
+// apart by the ranks of `albums`, see `album_ranks()`, so the tracks
+// without one go by their folder's dates
+fn album_dates(entries: &[Entry], units: &[Range<usize>], albums: &[usize]) -> Vec<SortDates> {
+    let mut by_album: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, &album) in albums.iter().enumerate() {
+        by_album.entry(album).or_default().push(i);
     }
     let mut dates = vec![SortDates::default(); units.len()];
-    for album in albums.into_values() {
+    for album in by_album.into_values() {
         let tag_dates: Vec<TagDates> = album
             .iter()
             .flat_map(|&i| units[i].clone())
@@ -374,12 +409,31 @@ fn album_dates(entries: &[Entry], units: &[Range<usize>]) -> Vec<SortDates> {
     dates
 }
 
-// Where a track goes by its album: by the album, and then in the order of
-// the album
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct AlbumOrder {
-    album: AlbumIdentity,
-    track: TrackOrder,
+// The rank of the album of each unit in the order of the albums, see
+// `AlbumIdentity`, the same for those of an album. An album's identity
+// takes a few collation keys, so it's worked out once for each set of the
+// tags it's made from
+fn album_ranks(firsts: &[&Entry]) -> Vec<usize> {
+    let mut distinct = HashMap::new();
+    let mut identities = Vec::new();
+    let albums: Vec<usize> = firsts
+        .iter()
+        .map(|entry| {
+            let tags = (
+                entry.album.as_deref(),
+                entry.shown_album.as_str(),
+                entry.album_artist.as_deref(),
+                entry.release.as_deref(),
+                entry.folder.as_deref(),
+            );
+            *distinct.entry(tags).or_insert_with(|| {
+                identities.push(album_identity(entry));
+                identities.len() - 1
+            })
+        })
+        .collect();
+    let ranks = dense_ranks(&identities, Ord::cmp);
+    albums.into_iter().map(|album| ranks[album]).collect()
 }
 
 // What tells an album apart, in the order of the albums: by the album's
@@ -393,15 +447,13 @@ struct AlbumIdentity {
     identity: (Option<String>, Option<glib::FilenameCollationKey>),
 }
 
-fn album_order(entry: &Entry) -> AlbumOrder {
-    AlbumOrder {
-        album: album_identity(entry),
-        track: TrackOrder::new(
-            &entry.path,
-            entry.disc.map(i64::from),
-            entry.track.map(i64::from),
-        ),
-    }
+// Where a track goes in the order of its album
+fn track_order(entry: &Entry) -> TrackOrder {
+    TrackOrder::new(
+        &entry.path,
+        entry.disc.map(i64::from),
+        entry.track.map(i64::from),
+    )
 }
 
 fn album_identity(entry: &Entry) -> AlbumIdentity {

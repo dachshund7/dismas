@@ -661,7 +661,7 @@ impl Window {
             points.rename(name, new_name);
         });
         self.kept_playlist_renamed(name, new_name);
-        self.shown_playlist_renamed(name, new_name);
+        self.shown_renamed(name, new_name, playlists::Kind::Playlist);
         self.imp().playlists_page.playlist_renamed(name, new_name);
 
         if self.selected_playlist() == name {

@@ -93,9 +93,6 @@ mod imp {
         // The smart playlist edited, by its name and its rule as its file
         // has them; none for a new one
         pub(crate) edited: RefCell<Option<(String, SmartRule)>>,
-        // The text of the rule when the dialog opened, to know whether it
-        // was changed
-        pub(crate) first_rule: RefCell<String>,
         // Whether the name and the rule typed can be saved
         pub(crate) name_usable: Cell<bool>,
         pub(crate) rule_usable: Cell<bool>,
@@ -181,9 +178,9 @@ impl SmartPlaylistDialog {
         dialog.set_title(&i18n("Edit Smart Playlist"));
         let imp = dialog.imp();
         imp.save_button.set_label(&i18n("_Save"));
+        // Before the fields are filled in, which checks them against it
         let text = rule.text().to_string();
         imp.edited.replace(Some((name.to_string(), rule)));
-        imp.first_rule.replace(text.clone());
         imp.name_row.set_text(name);
         imp.rule_row.set_text(&text);
         dialog
@@ -251,10 +248,7 @@ impl SmartPlaylistDialog {
         }
         imp.examples_button.set_menu_model(Some(&menu));
 
-        let name_text = imp
-            .name_row
-            .delegate()
-            .unwrap_or_else(|| imp.name_row.get().upcast());
+        let name_text = text_of(&imp.name_row);
         // A smart playlist can't be saved without one
         name_text.update_property(&[gtk::accessible::Property::Required(true)]);
         let line = ProblemLine::new(
@@ -273,10 +267,7 @@ impl SmartPlaylistDialog {
         );
         let _ = imp.name_line.set(line);
 
-        let rule_text = imp
-            .rule_row
-            .delegate()
-            .unwrap_or_else(|| imp.rule_row.get().upcast());
+        let rule_text = text_of(&imp.rule_row);
         let line = ProblemLine::new(
             &*imp.rule_row,
             &rule_text,
@@ -395,7 +386,7 @@ impl SmartPlaylistDialog {
         }
         self.find_later();
         // Esc and Cancel ask before they lose a changed rule
-        self.set_can_close(*imp.rule_row.text() == *imp.first_rule.borrow());
+        self.set_can_close(!self.rule_typed());
         self.update_save();
     }
 
@@ -490,13 +481,8 @@ impl SmartPlaylistDialog {
                 .join("\n");
             line.set_description(description);
         }
-        let typed = *imp.rule_row.text() != *imp.first_rule.borrow();
-        if typed && imp.announced_found.borrow().as_deref() != Some(text.as_str()) {
-            let accessible = imp
-                .rule_row
-                .delegate()
-                .unwrap_or_else(|| imp.rule_row.get().upcast());
-            accessible.announce(&text, gtk::AccessibleAnnouncementPriority::Low);
+        if self.rule_typed() && imp.announced_found.borrow().as_deref() != Some(text.as_str()) {
+            text_of(&imp.rule_row).announce(&text, gtk::AccessibleAnnouncementPriority::Low);
             imp.announced_found.replace(Some(text));
         }
     }
@@ -514,13 +500,18 @@ impl SmartPlaylistDialog {
             self,
             move || {
                 let row = &*dialog.imp().rule_row;
-                match row.delegate().and_downcast::<gtk::Text>() {
-                    Some(text) => text.grab_focus_without_selecting(),
-                    None => row.grab_focus(),
-                };
+                focus_without_selecting(text_of(row).upcast_ref());
                 row.set_position(-1);
             }
         ));
+    }
+
+    // Whether the rule was changed since the dialog opened: a new smart
+    // playlist's starts empty
+    fn rule_typed(&self) -> bool {
+        let imp = self.imp();
+        let edited = imp.edited.borrow();
+        *imp.rule_row.text() != *edited.as_ref().map_or("", |(_, rule)| rule.text())
     }
 
     fn update_save(&self) {
@@ -538,9 +529,8 @@ impl SmartPlaylistDialog {
             return;
         };
         let edited = imp.edited.borrow().clone();
-        let changed = *imp.rule_row.text() != *imp.first_rule.borrow();
         let rule = match &edited {
-            Some(_) if !changed => Ok(None),
+            Some(_) if !self.rule_typed() => Ok(None),
             Some((_, rule)) => rule.with_query(&query).map(Some),
             None => SmartRule::new(&query).map(Some),
         };
@@ -590,10 +580,7 @@ impl SmartPlaylistDialog {
                     if response == "discard" {
                         dialog.force_close();
                     } else if let Some(focus) = &focus {
-                        match focus.downcast_ref::<gtk::Text>() {
-                            Some(text) => text.grab_focus_without_selecting(),
-                            None => focus.grab_focus(),
-                        };
+                        focus_without_selecting(focus);
                         if let (Some(editable), Some((start, end))) =
                             (focus.downcast_ref::<gtk::Editable>(), selection)
                         {
@@ -605,6 +592,21 @@ impl SmartPlaylistDialog {
         );
         alert.present(Some(self));
     }
+}
+
+// The text field inside an entry row, which screen readers and the focus
+// go to
+fn text_of(row: &adw::EntryRow) -> gtk::Editable {
+    row.delegate().unwrap_or_else(|| row.clone().upcast())
+}
+
+// Gives a text field the focus without selecting all of its text, as
+// `grab_focus()` does
+fn focus_without_selecting(widget: &gtk::Widget) {
+    match widget.downcast_ref::<gtk::Text>() {
+        Some(text) => text.grab_focus_without_selecting(),
+        None => widget.grab_focus(),
+    };
 }
 
 // The rules Examples has to start from, each with what it picks; the rules
@@ -639,99 +641,92 @@ fn examples() -> Vec<(String, &'static str)> {
     ]
 }
 
-// How many there are of each kind of unit a rule gives: albums, recordings
-// of works, and tracks on their own
+// How many there are of each kind of unit a rule gives: albums, or
+// recordings of works and tracks on their own
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Counted {
-    albums: usize,
-    works: usize,
-    tracks: usize,
+enum Counted {
+    Albums(usize),
+    Tracks { works: usize, tracks: usize },
 }
 
 impl Counted {
     // Of `units`, of which `works` are recordings of works, see
     // `RuleTracks`
     fn of(by: Unit, units: usize, works: usize) -> Self {
-        let none = Self {
-            albums: 0,
-            works: 0,
-            tracks: 0,
-        };
         match by {
-            Unit::Album | Unit::WholeAlbum => Self {
-                albums: units,
-                ..none
-            },
-            Unit::Track => Self {
+            Unit::Album | Unit::WholeAlbum => Self::Albums(units),
+            Unit::Track => Self::Tracks {
+                works: 0,
                 tracks: units,
-                ..none
             },
-            Unit::Work | Unit::WholeWork => Self {
+            Unit::Work | Unit::WholeWork => Self::Tracks {
                 works,
                 tracks: units.saturating_sub(works),
-                ..none
             },
         }
     }
 
     // Whether it has units of one kind only
     fn of_one_kind(self) -> bool {
-        [self.albums, self.works, self.tracks]
-            .into_iter()
-            .filter(|&n| n > 0)
-            .count()
-            <= 1
+        !matches!(self, Self::Tracks { works, tracks } if works > 0 && tracks > 0)
     }
 
-    // E.g. "20 albums", or "3 works and 2 tracks"
+    // E.g. "20 albums", or "3 works and 2 tracks". Each count calls
+    // `ni18n_k()` itself, as xgettext only finds the strings given to it
     fn text(self) -> String {
         let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        let count = |single: &str, plural: &str, n: usize| {
-            ni18n_k(single, plural, number(n), &[("n", &n.to_string())])
-        };
-        let albums = || {
-            count(
-                // Translators: `{n}` must be left unmodified; it is
-                // expanded to the number of albums a smart playlist's rule
-                // finds
-                "{n} album",
-                "{n} albums",
-                self.albums,
-            )
-        };
-        let works = || {
-            count(
+        let works = |n: usize| {
+            ni18n_k(
                 // Translators: `{n}` must be left unmodified; it is
                 // expanded to the number of recordings of works a smart
                 // playlist's rule finds
                 "{n} work",
                 "{n} works",
-                self.works,
+                number(n),
+                &[("n", &n.to_string())],
             )
         };
-        let tracks = || {
-            count(
+        let tracks = |n: usize| {
+            ni18n_k(
                 // Translators: `{n}` must be left unmodified; it is
                 // expanded to the number of tracks a smart playlist's rule
                 // finds
                 "{n} track",
                 "{n} tracks",
-                self.tracks,
+                number(n),
+                &[("n", &n.to_string())],
             )
         };
-        match (self.albums, self.works, self.tracks) {
-            (0, 0, _) => tracks(),
-            (0, _, 0) => works(),
-            (0, _, _) => i18n_k(
+        match self {
+            Self::Albums(n) => ni18n_k(
+                // Translators: `{n}` must be left unmodified; it is
+                // expanded to the number of albums a smart playlist's rule
+                // finds
+                "{n} album",
+                "{n} albums",
+                number(n),
+                &[("n", &n.to_string())],
+            ),
+            Self::Tracks {
+                works: 0,
+                tracks: n,
+            } => tracks(n),
+            Self::Tracks {
+                works: n,
+                tracks: 0,
+            } => works(n),
+            Self::Tracks {
+                works: w,
+                tracks: t,
+            } => i18n_k(
                 // Translators: `{works}` and `{tracks}` must be left
                 // unmodified; they are expanded to "3 works" and "2 tracks"
                 // in "3 works and 2 tracks", what a smart playlist's rule
                 // finds: recordings of works, and tracks that aren't part
                 // of one
                 "{works} and {tracks}",
-                &[("works", &works()), ("tracks", &tracks())],
+                &[("works", &works(w)), ("tracks", &tracks(t))],
             ),
-            _ => albums(),
         }
     }
 }
@@ -765,19 +760,7 @@ fn found_text(by: Unit, found: &RuleTracks) -> String {
             &[("given", &given), ("found", &matched.text())],
         )
     };
-    if found.length == 0 {
-        return count;
-    }
-    i18n_k(
-        // Translators: `{count}` and `{length}` must be left unmodified;
-        // they are expanded to how many tracks a playlist has and how long
-        // they last, e.g. "12 tracks" and "1 hour 5 minutes"
-        "{count} · {length}",
-        &[
-            ("count", &count),
-            ("length", &utils::length_text(found.length)),
-        ],
-    )
+    utils::count_and_length(count, found.length)
 }
 
 // The names of the first units a rule gives, e.g. "Mass in B minor · Cello

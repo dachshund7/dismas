@@ -61,9 +61,6 @@ pub(super) struct TrackTags {
     album_artist: Option<String>,
     artist: Option<String>,
     artist_sort: Option<String>,
-    pub(super) tag_dates: TagDates,
-    disc: Option<u32>,
-    track: Option<u32>,
     pub(super) title: Option<String>,
     // The text that searching looks into, as in the queue
     pub(super) search: Option<String>,
@@ -301,9 +298,6 @@ struct Stamp {
 struct Source {
     path: PathBuf,
     stamp: Stamp,
-    // When the first of its files was created, in seconds; a new track can
-    // count as added then, see `seen::added_time()`
-    created: i64,
     // The audio files a sheet splits
     audio: Vec<PathBuf>,
     // What tells apart the file and the audio files, in the order of
@@ -318,20 +312,17 @@ impl Source {
             ctime: 0,
             size: 0,
         };
-        let mut created = i64::MAX;
         let mut identities = Vec::with_capacity(1 + audio.len());
         for file in std::iter::once(&path).chain(&audio) {
             let status = seen::file_status(file)?;
-            stamp.mtime = stamp.mtime.max(status.mtime_seconds());
+            stamp.mtime = stamp.mtime.max(status.identity.mtime_seconds());
             stamp.ctime = stamp.ctime.max(status.changed);
             stamp.size += status.identity.size;
-            created = created.min(status.created_seconds());
             identities.push(status.identity);
         }
         Ok(Self {
             path,
             stamp,
-            created,
             audio,
             identities,
         })
@@ -527,13 +518,15 @@ pub(super) fn scan_with(
                 // kept as a track without tags, and waits for its arrival
                 // number until it's read again, see `seen::WAITING`
                 let readable = tracks.iter().any(|(_, tags)| tags.album_id.is_some());
-                let added = seen.record(&state, &files, had, source.created, readable)?;
+                let added = seen.record(&state, &files, had, readable)?;
 
                 let text = |date: Option<TagDate>| date.map(TagDate::sort_text);
                 for (path, tags) in tracks {
                     let work = tags.work.as_ref();
-                    // Read back by `sort_entries::entry()`
+                    // Read back by `sort_entries::entry()`, as are the
+                    // disc and track numbers and the dates, the entry's
                     let sort = tags.sort.as_ref();
+                    let dates = sort.map_or_else(TagDates::default, |e| e.tag_dates);
                     insert.execute(params![
                         path_bytes(&path),
                         key,
@@ -545,8 +538,8 @@ pub(super) fn scan_with(
                         tags.album_artist,
                         tags.artist,
                         tags.artist_sort,
-                        tags.disc,
-                        tags.track,
+                        sort.and_then(|e| e.disc),
+                        sort.and_then(|e| e.track),
                         tags.title,
                         tags.search,
                         added,
@@ -565,10 +558,10 @@ pub(super) fn scan_with(
                         work.and_then(|w| w.arrangement_of_id.as_ref()),
                         work.and_then(|w| w.part_ids.as_ref()),
                         tags.fields,
-                        text(tags.tag_dates.release),
-                        text(tags.tag_dates.date),
-                        text(tags.tag_dates.original),
-                        text(tags.tag_dates.recorded),
+                        text(dates.release),
+                        text(dates.date),
+                        text(dates.original),
+                        text(dates.recorded),
                         sort.and_then(|e| e.album.as_ref()),
                         sort.map(|e| &e.shown_album),
                         sort.and_then(|e| e.album_artist.as_ref()),
@@ -857,10 +850,11 @@ impl TrackTags {
 
         // As the loader reads them for the queue's tracks, see `TrackData`
         let tag_album = album_of_tag(tag);
+        // A track of a file always has one, from the file's name if not
+        // from the tags
         let shown_title = match (searched_title.as_deref(), place) {
-            (Some(title), _) => Cow::Borrowed(title),
             (None, TrackPlace::Sheet { number, .. }) => Cow::Owned(cue_track_title(number)),
-            (None, TrackPlace::File(file)) => Cow::Owned(title_from_file_name(file)),
+            (title, _) => Cow::Borrowed(title.unwrap_or_default()),
         };
         // Two of the texts the entry keeps are made up in the language
         // Dismas runs in: the title from its number of a sheet's track
@@ -874,7 +868,9 @@ impl TrackTags {
             credits: &credits,
             artist: all_artists.as_deref(),
             album: tag_album.as_deref(),
-            shown_album: &tag_album.clone().unwrap_or_else(|| fallback_album(path)),
+            shown_album: &tag_album
+                .as_deref()
+                .map_or_else(|| Cow::Owned(fallback_album(path)), Cow::Borrowed),
             shown_title: &shown_title,
             path: place.location().to_path_buf(),
         });
@@ -885,11 +881,6 @@ impl TrackTags {
             album_artist: album_artist.map(plain_commas),
             artist: artist.map(plain_commas),
             artist_sort: credits.album_artist_sort.clone(),
-            // The entry's, which `sort_entries::entry()` reads back from
-            // their columns
-            tag_dates: sort.tag_dates,
-            disc: sort.disc,
-            track: sort.track,
             title,
             search: Some(search),
             composers: composer_entries(&credits.composers, &credits.composer_sorts),

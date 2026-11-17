@@ -80,6 +80,20 @@ pub(super) fn open_if_regular(path: &std::path::Path) -> std::io::Result<std::fs
     Ok(file)
 }
 
+// Reads a file that anyone could have put there, opened as
+// `open_regular_file()` does, or none when it holds more than `max` bytes.
+// The size that procfs and sysfs files report isn't what they hold, so the
+// read itself stops past `max`
+pub(crate) fn read_up_to(path: &std::path::Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+
+    let mut contents = Vec::new();
+    open_regular_file(path)?
+        .take(max.saturating_add(1))
+        .read_to_end(&mut contents)?;
+    Ok((contents.len() as u64 <= max).then_some(contents))
+}
+
 fn not_a_regular_file() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
 }

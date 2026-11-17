@@ -114,7 +114,9 @@ pub(super) struct WorkRow {
     part_ids: Vec<String>,
     // In whole seconds, if it's known and was asked for, see
     // `query_work_rows()`
-    length: Option<u64>,
+    pub(super) length: Option<u64>,
+    // When it was added to the library
+    pub(super) added: i64,
 }
 
 impl WorkRow {
@@ -707,9 +709,10 @@ pub(super) fn query_work_recordings(
         .collect())
 }
 
-// Whether `query_work_rows()` reads the lengths of the tracks, which only
-// Play a Random Work weighs the works by: reading them takes the `fields`
-// of every track, which the Works page doesn't need
+// Whether `query_work_rows()` reads the lengths of the tracks, which Play
+// a Random Work weighs the works by, and a smart playlist's rule limits
+// and sorts them by: reading them takes the `fields` of every track, which
+// the Works page doesn't need
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lengths {
     Read,
@@ -736,7 +739,7 @@ pub(super) fn query_work_rows(
                 work, work_title, work_collection, work_composers, album, release_sort_date,
                 date_tag_sort_date, original_sort_date, recorded_sort_date, performers,
                 disc, track, work_arrangement_of, work_arrangement, work_arrangement_of_id,
-                work_part_ids, {}
+                work_part_ids, {}, added
          FROM tracks
          WHERE album_id IS NOT NULL AND work_key IS NOT NULL{}{key_sql}",
         filter.matches_sql(),
@@ -761,10 +764,6 @@ pub(super) fn query_work_rows(
         });
         let path = path_from_bytes(row.get(1)?);
         let track_order = TrackOrder::new(&path, row.get(15)?, row.get(16)?);
-        let date = |i| {
-            row.get::<_, Option<String>>(i)
-                .map(|date| date.as_deref().and_then(TagDate::from_sort_text))
-        };
         let row = WorkRow {
             album_id: row.get(0)?,
             path,
@@ -776,12 +775,7 @@ pub(super) fn query_work_rows(
             collection: row.get(7)?,
             composers: row.get(8)?,
             album: row.get(9)?,
-            dates: TagDates {
-                release: date(10)?,
-                date: date(11)?,
-                original: date(12)?,
-                recorded: date(13)?,
-            },
+            dates: tag_dates(row, 10)?,
             performers: row.get(14)?,
             arrangement_of: row.get(17)?,
             arrangement: row.get(18)?,
@@ -793,6 +787,7 @@ pub(super) fn query_work_rows(
             length: row
                 .get::<_, Option<i64>>(21)?
                 .and_then(|length| u64::try_from(length).ok()),
+            added: row.get(22)?,
         };
         Ok((track_order, row))
     })?;

@@ -24,15 +24,17 @@ impl Window {
         request
     }
 
-    // The playlist the tracks page shows from now on, as the tracks show,
-    // or none for an album's or a smart playlist's tracks. Neither is a
-    // smart playlist made by the user, see `set_shown_smart_playlist()`
-    pub(super) fn set_shown_playlist(&self, playlist: Option<String>) {
-        let imp = self.imp();
-        imp.shown_smart_playlist.take();
-        if imp.shown_playlist.replace(playlist.clone()) != playlist {
+    // The playlist or the smart playlist made by the user whose tracks the
+    // tracks page shows from now on, as they show, or none for an album's
+    // or a built-in smart playlist's tracks. Those of a smart playlist play
+    // in place of the queue, as an album's do
+    pub(super) fn set_shown(&self, shown: Option<(playlists::Kind, String)>) {
+        let old_playlist = self.shown_playlist();
+        self.imp().shown.replace(shown);
+        let playlist = self.shown_playlist();
+        if playlist != old_playlist {
             // The Add button's menu leaves out the playlist shown
-            imp.album_tracks.set_add_menu(
+            self.imp().album_tracks.set_add_menu(
                 self.add_button_menu("album-tracks", playlist.as_deref())
                     .upcast_ref(),
             );
@@ -41,16 +43,19 @@ impl Window {
 
     // The name of the playlist the tracks page shows, if it shows one
     pub(super) fn shown_playlist(&self) -> Option<String> {
-        self.imp().shown_playlist.borrow().clone()
+        match &*self.imp().shown.borrow() {
+            Some((playlists::Kind::Playlist, name)) => Some(name.clone()),
+            _ => None,
+        }
     }
 
-    // The smart playlist made by the user whose tracks the tracks page
-    // shows from now on; they play in place of the queue, as an album's do
-    fn set_shown_smart_playlist(&self, name: &str) {
-        self.set_shown_playlist(None);
+    // Whether the tracks page shows this playlist or smart playlist
+    fn is_shown(&self, name: &str, kind: playlists::Kind) -> bool {
         self.imp()
-            .shown_smart_playlist
-            .replace(Some(name.to_string()));
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|(shown, shown_name)| *shown == kind && shown_name == name)
     }
 
     fn shown_is_current(&self, request: u32) -> bool {
@@ -105,7 +110,7 @@ impl Window {
                     return;
                 };
                 let title = selected_playlist::playlist_title(&name).into_owned();
-                win.set_shown_playlist(Some(name));
+                win.set_shown(Some((playlists::Kind::Playlist, name)));
                 win.imp().album_tracks.show_files(&title, "", files, true);
                 win.open_pane_page(pane::PanePage::Tracks);
             }
@@ -126,7 +131,7 @@ impl Window {
                 let Some(files) = win.ok_or_toast(files) else {
                     return;
                 };
-                win.set_shown_playlist(None);
+                win.set_shown(None);
                 win.imp()
                     .album_tracks
                     .show_files(&kind.title(), &kind.description(), files, false);
@@ -155,12 +160,12 @@ impl Window {
                 let Some((rule, files)) = win.ok_or_toast(picked) else {
                     // The tracks shown were picked by its rule as it was, or
                     // when the library had others, so they go
-                    if win.imp().shown_smart_playlist.borrow().as_deref() == Some(name.as_str()) {
+                    if win.is_shown(&name, playlists::Kind::SmartPlaylist) {
                         win.shown_playlist_deleted(&name, playlists::Kind::SmartPlaylist);
                     }
                     return;
                 };
-                win.set_shown_smart_playlist(&name);
+                win.set_shown(Some((playlists::Kind::SmartPlaylist, name.clone())));
                 win.imp()
                     .album_tracks
                     .show_files(&name, &rule, files, false);
@@ -229,29 +234,20 @@ impl Window {
         }
     }
 
-    // A playlist was renamed: if it's the one shown, its tracks stay, under
-    // the new name. A read of it going on starts over under that name
-    pub(super) fn shown_playlist_renamed(&self, name: &str, new_name: &str) {
-        if self.reading_preview_of(name, playlists::Kind::Playlist) {
-            self.show_playlist_preview(new_name);
+    // A playlist, or a smart playlist made by the user in the editor, was
+    // renamed: if it's the one shown, its tracks stay, under the new name.
+    // A read of it going on starts over under that name
+    pub(super) fn shown_renamed(&self, name: &str, new_name: &str, kind: playlists::Kind) {
+        if self.reading_preview_of(name, kind) {
+            match kind {
+                playlists::Kind::Playlist => self.show_playlist_preview(new_name),
+                playlists::Kind::SmartPlaylist => self.show_user_smart_playlist_preview(new_name),
+            }
         }
-        if self.shown_playlist().as_deref() != Some(name) {
+        if !self.is_shown(name, kind) {
             return;
         }
-        self.set_shown_playlist(Some(new_name.to_string()));
-        self.imp().album_tracks.set_title(new_name);
-    }
-
-    // A smart playlist made by the user was renamed in the editor: as for a
-    // playlist, its tracks stay, under the new name
-    pub(super) fn shown_user_smart_playlist_renamed(&self, name: &str, new_name: &str) {
-        if self.reading_preview_of(name, playlists::Kind::SmartPlaylist) {
-            self.show_user_smart_playlist_preview(new_name);
-        }
-        if self.imp().shown_smart_playlist.borrow().as_deref() != Some(name) {
-            return;
-        }
-        self.set_shown_smart_playlist(new_name);
+        self.set_shown(Some((kind, new_name.to_string())));
         self.imp().album_tracks.set_title(new_name);
     }
 
@@ -259,7 +255,7 @@ impl Window {
     // editor: the tracks shown are its old rule's, so they're picked again
     // by the new one when they show, or else go, as when it's deleted
     pub(super) fn shown_user_smart_playlist_changed(&self, name: &str) {
-        let shown = self.imp().shown_smart_playlist.borrow().as_deref() == Some(name);
+        let shown = self.is_shown(name, playlists::Kind::SmartPlaylist);
         let showing = shown
             && self.playlist_visible()
             && self.shown_pane_page() == Some(pane::PanePage::Tracks);
@@ -277,14 +273,10 @@ impl Window {
         if self.reading_preview_of(name, kind) {
             self.request_shown();
         }
-        let shown = match kind {
-            playlists::Kind::Playlist => &self.imp().shown_playlist,
-            playlists::Kind::SmartPlaylist => &self.imp().shown_smart_playlist,
-        };
-        if shown.borrow().as_deref() != Some(name) {
+        if !self.is_shown(name, kind) {
             return;
         }
-        self.set_shown_playlist(None);
+        self.set_shown(None);
         if self.shown_pane_page() == Some(pane::PanePage::Tracks) {
             self.show_pane_back();
         } else {

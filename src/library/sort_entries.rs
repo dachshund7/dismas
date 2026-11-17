@@ -23,20 +23,12 @@ pub(super) const COLUMNS: &str = "path, disc, track, release_sort_date, date_tag
 // is at `first` in the row
 pub(super) fn entry(row: &rusqlite::Row, first: usize) -> rusqlite::Result<SortEntry> {
     let text = |i: usize| row.get::<_, Option<String>>(first + i);
-    let date = |i: usize| -> rusqlite::Result<Option<TagDate>> {
-        Ok(text(i)?.as_deref().and_then(TagDate::from_sort_text))
-    };
     let path = path_from_bytes(row.get(first)?);
     Ok(SortEntry {
         continues_work: false,
         disc: row.get(first + 1)?,
         track: row.get(first + 2)?,
-        tag_dates: TagDates {
-            release: date(3)?,
-            date: date(4)?,
-            original: date(5)?,
-            recorded: date(6)?,
-        },
+        tag_dates: tag_dates(row, first + 3)?,
         album: text(7)?,
         shown_album: text(8)?.unwrap_or_default(),
         album_artist: text(9)?,

@@ -104,7 +104,7 @@ impl Query {
     pub(crate) fn rule_needs(&self) -> Needs {
         let mut needs = self.needs;
         let directives = &self.directives;
-        for key in directives.sort.iter().chain(&directives.pick) {
+        for key in directives.keys() {
             match key.by {
                 // The shuffle goes by what was heard
                 SortBy::Shuffle => needs.stats = true,
@@ -698,6 +698,13 @@ pub(crate) struct Directives {
     pub(crate) by: Unit,
 }
 
+impl Directives {
+    // The keys of `sort:` and `pick:`
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &SortKey> {
+        self.sort.iter().chain(&self.pick)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SortKey {
     pub(crate) by: SortBy,
@@ -725,7 +732,7 @@ pub(crate) enum SortBy {
 }
 
 impl SortBy {
-    const NAMED: [Self; 10] = [
+    pub(crate) const NAMED: [Self; 10] = [
         Self::Album,
         Self::Artist,
         Self::Composer,
@@ -738,7 +745,7 @@ impl SortBy {
         Self::Shuffle,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Album => "album",
             Self::Artist => "artist",

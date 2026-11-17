@@ -11,9 +11,20 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::{
-    i18n::i18n,
-    search_query::{Field, IsFlag, Unit},
+    i18n::{i18n, i18n_k},
+    search_query::{Field, IsFlag, SortBy, Unit},
 };
+
+// The keys `sort:` takes by name, apart from the random orders, which have
+// a line of their own
+fn sort_keys() -> String {
+    SortBy::NAMED
+        .into_iter()
+        .filter(|by| !matches!(by, SortBy::Random | SortBy::Shuffle))
+        .map(SortBy::name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
     let page = adw::PreferencesPage::new();
@@ -79,8 +90,12 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
         &[
             (
                 "sort:album".to_string(),
-                i18n(
-                    "The order the tracks play in: by album, artist, composer, title, file-name, recorded, original, released, or a field with numbers, lengths or dates, e.g. sort:plays",
+                i18n_k(
+                    // Translators: `{keys}` must be left unmodified; it is
+                    // expanded to the names of the keys, which stay in
+                    // English, as they're typed: "album, artist, composer, …"
+                    "The order the tracks play in: by {keys}, or a field with numbers, lengths or dates, e.g. sort:plays",
+                    &[("keys", &sort_keys())],
                 ),
             ),
             (

@@ -32,10 +32,7 @@ impl Window {
     ) -> Result<Vec<gio::File>, String> {
         self.player().save_listen();
         let files: Vec<gio::File> = if let Some(rule) = kind.rule() {
-            let Some(tracks) = self.rule_tracks(Query::parse(rule, Mode::Rule)).await else {
-                return Err(i18n("Unable to open the smart playlist"));
-            };
-            tracks.paths.into_iter().map(gio::File::for_path).collect()
+            self.rule_files(Query::parse(rule, Mode::Rule)).await?
         } else {
             let uris = gio::spawn_blocking(play_stats::most_played)
                 .await
@@ -49,13 +46,18 @@ impl Window {
     }
 
     // The tracks a rule picks from the library now, in a separate thread;
-    // none when the library can't be read
-    async fn rule_tracks(&self, query: Query) -> Option<library::RuleTracks> {
+    // none when the library can't be read, with why
+    async fn rule_files(&self, query: Query) -> Result<Vec<gio::File>, String> {
         let (sources, hidden) = self.rule_library();
-        gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
-            .await
-            .ok()
-            .flatten()
+        let tracks =
+            gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
+                .await
+                .ok()
+                .flatten();
+        let Some(tracks) = tracks else {
+            return Err(i18n("Unable to open the smart playlist"));
+        };
+        Ok(tracks.paths.into_iter().map(gio::File::for_path).collect())
     }
 
     // Where a rule finds its tracks, see `library::rule_tracks()`: the
@@ -88,16 +90,11 @@ impl Window {
         if query.rule_needs().stats {
             self.player().save_listen();
         }
-        let Some(tracks) = self.rule_tracks(query).await else {
-            return Err(i18n("Unable to open the smart playlist"));
-        };
-        if tracks.paths.is_empty() {
+        let files = self.rule_files(query).await?;
+        if files.is_empty() {
             return Err(i18n("No tracks found"));
         }
-        Ok((
-            text,
-            tracks.paths.into_iter().map(gio::File::for_path).collect(),
-        ))
+        Ok((text, files))
     }
 
     // The tracks picked for a smart playlist, or none once a toast says why
@@ -245,7 +242,7 @@ impl Window {
                 return;
             }
             dialog.renamed(&name);
-            self.shown_user_smart_playlist_renamed(old_name, &name);
+            self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
         }
         if let Some(rule) = &rule {
             let written = match old_name {

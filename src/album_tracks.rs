@@ -1464,16 +1464,7 @@ fn tracks_caption(n_tracks: u32, seconds: u64) -> String {
             &[("n", &n_tracks.to_string())],
         )
     };
-    if seconds == 0 {
-        return count;
-    }
-    i18n_k(
-        // Translators: `{count}` and `{length}` must be left unmodified;
-        // they are expanded to how many tracks a playlist has and how long
-        // they last, e.g. "12 tracks" and "1 hour 5 minutes"
-        "{count} · {length}",
-        &[("count", &count), ("length", &utils::length_text(seconds))],
-    )
+    utils::count_and_length(count, seconds)
 }
 
 #[cfg(test)]

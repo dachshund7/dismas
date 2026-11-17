@@ -18,7 +18,7 @@ impl Window {
         reveal: Option<&gio::File>,
     ) {
         let imp = self.imp();
-        self.set_shown_playlist(None);
+        self.set_shown(None);
         let hidden = imp.library_view.hidden_folders();
         imp.album_tracks
             .show_album(album, filter, picks, hidden, reveal);

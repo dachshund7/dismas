@@ -15,7 +15,7 @@ use super::*;
 use crate::{
     audio::{
         Flag, SortKey as QueueSort, shuffle,
-        sort::{self, Rank},
+        sort::{self, Rank, SortUnits},
     },
     search_query::{self, Directives, Field, Kind, Limit, SortBy, SortKey, Unit},
 };
@@ -136,15 +136,13 @@ fn read_rule(
         ..Default::default()
     };
     let directives = query.directives();
-    let (paths, works) = unit_paths(conn, &filter, directives.by, hidden)?;
-    units.found = read_units(conn, paths, works, &units.stats, reads_fields(directives))?;
+    let paths = unit_paths(conn, &filter, directives.by, hidden)?;
+    units.found = read_units(conn, paths, &units.stats, reads_fields(directives))?;
     let reads_dates = directives
-        .sort
-        .iter()
-        .chain(&directives.pick)
+        .keys()
         .any(|key| matches!(key.by, SortBy::Date(_) | SortBy::Artist));
     units.dates = if reads_dates {
-        let albums = album_dates(conn, hidden)?;
+        let albums = dates_by_album(conn, hidden)?;
         units
             .found
             .iter()
@@ -170,44 +168,65 @@ pub(crate) fn test_rule_paths(
     tests::rule_paths_of(paths, stats, rule, now)
 }
 
-// Units of tracks, see `Unit`, each with its album and its tracks in their
+// A unit of tracks, see `Unit`, with its album and its tracks in their
 // order
-type UnitPaths = Vec<(String, Vec<PathBuf>)>;
+struct UnitPaths {
+    album_id: String,
+    paths: Vec<PathBuf>,
+    // Whether it's a recording of a work, see `Found::work`
+    work: bool,
+    // See `Found`
+    added: i64,
+    known_lengths: Vec<u64>,
+}
+
+impl UnitPaths {
+    fn new(album_id: String, work: bool) -> Self {
+        Self {
+            album_id,
+            paths: Vec::new(),
+            work,
+            added: i64::MAX,
+            known_lengths: Vec::new(),
+        }
+    }
+
+    // Adds a track, with when it was added, and its length if it's known
+    fn push(&mut self, path: PathBuf, added: i64, length: Option<u64>) {
+        self.paths.push(path);
+        self.added = self.added.min(added);
+        self.known_lengths.extend(length);
+    }
+}
 
 // The units of the tracks the filter matches, without the tracks in the
-// `hidden` folders; and how many of them, from the first, are recordings of
-// works
+// `hidden` folders
 fn unit_paths(
     conn: &Connection,
     filter: &TrackFilter,
     by: Unit,
     hidden: &[PathBuf],
-) -> rusqlite::Result<(UnitPaths, usize)> {
-    let alone = |tracks: Vec<(String, PathBuf)>| {
+) -> rusqlite::Result<Vec<UnitPaths>> {
+    let alone = |tracks: Vec<TrackRow>| {
         tracks
             .into_iter()
-            .map(|(album, path)| (album, vec![path]))
+            .map(|track| {
+                let mut unit = UnitPaths::new(track.album_id, false);
+                unit.push(track.path, track.added, track.length);
+                unit
+            })
             .collect::<Vec<_>>()
     };
     Ok(match by {
-        Unit::Track => (
-            alone(track_rows(conn, filter, hidden, Tracks::Matching)?),
-            0,
-        ),
-        Unit::Album => (
-            by_album(track_rows(conn, filter, hidden, Tracks::Matching)?),
-            0,
-        ),
-        Unit::WholeAlbum => (
-            by_album(track_rows(conn, filter, hidden, Tracks::OfMatchingAlbums)?),
-            0,
-        ),
+        Unit::Track => alone(track_rows(conn, filter, hidden, Tracks::Matching)?),
+        Unit::Album => by_album(track_rows(conn, filter, hidden, Tracks::Matching)?),
+        Unit::WholeAlbum => by_album(track_rows(conn, filter, hidden, Tracks::OfMatchingAlbums)?),
         Unit::Work | Unit::WholeWork => {
             // The recordings as the Works page counts them, which are
             // worked out over all the tracks of a work on an album
-            let rows = query_work_rows(conn, filter, &[], hidden, Lengths::Skip)?;
+            let rows = query_work_rows(conn, filter, &[], hidden, Lengths::Read)?;
             let whole = by == Unit::WholeWork;
-            let mut units: UnitPaths = listed_works(&rows, &mut RecordingDates::new(conn))
+            let mut units: Vec<UnitPaths> = listed_works(&rows, &mut RecordingDates::new(conn))
                 .into_iter()
                 .flat_map(|work| work.recordings)
                 .filter(|recording| recording.matching)
@@ -218,11 +237,13 @@ fn unit_paths(
                         .map(|&i| &rows[i])
                         .filter(|row| whole || row.matching)
                         .collect();
-                    let paths = rows.iter().map(|row| row.path.clone()).collect();
-                    (rows[0].album_id.clone(), paths)
+                    let mut unit = UnitPaths::new(rows[0].album_id.clone(), true);
+                    for row in rows {
+                        unit.push(row.path.clone(), row.added, row.length);
+                    }
+                    unit
                 })
                 .collect();
-            let works = units.len();
             // A track that isn't part of a work is a unit of its own
             units.extend(alone(track_rows(
                 conn,
@@ -230,7 +251,7 @@ fn unit_paths(
                 hidden,
                 Tracks::MatchingWithoutWork,
             )?));
-            (units, works)
+            units
         }
     })
 }
@@ -246,14 +267,24 @@ enum Tracks {
     OfMatchingAlbums,
 }
 
-// Tracks of albums, each with its album, in the order of their albums,
-// without the tracks in the `hidden` folders
+// A track that `track_rows()` reads, see `UnitPaths`
+struct TrackRow {
+    album_id: String,
+    path: PathBuf,
+    added: i64,
+    length: Option<u64>,
+    disc: Option<i64>,
+    track: Option<i64>,
+}
+
+// Tracks of albums, each with its album, without the tracks in the
+// `hidden` folders
 fn track_rows(
     conn: &Connection,
     filter: &TrackFilter,
     hidden: &[PathBuf],
     tracks: Tracks,
-) -> rusqlite::Result<Vec<(String, PathBuf)>> {
+) -> rusqlite::Result<Vec<TrackRow>> {
     use rusqlite::types::Value;
 
     let (hidden_sql, hidden_params) = hidden_condition("file", hidden);
@@ -267,7 +298,7 @@ fn track_rows(
         ),
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT album_id, path, disc, track FROM tracks
+        "SELECT album_id, path, disc, track, added, dismas_length(fields) FROM tracks
          WHERE album_id IS NOT NULL{condition}{hidden_sql}"
     ))?;
     let mut values = filter_values(filter, hidden);
@@ -278,28 +309,42 @@ fn track_rows(
                 .map(|path| Value::Blob(path).into()),
         );
     }
-    let mut rows = stmt
-        .query_map(rusqlite::params_from_iter(values), |row| {
-            let path = path_from_bytes(row.get(1)?);
-            let order = TrackOrder::new(&path, row.get(2)?, row.get(3)?);
-            Ok((row.get::<_, String>(0)?, order, path))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    Ok(rows
-        .into_iter()
-        .map(|(album, _, path)| (album, path))
-        .collect())
+    stmt.query_map(rusqlite::params_from_iter(values), |row| {
+        Ok(TrackRow {
+            album_id: row.get(0)?,
+            path: path_from_bytes(row.get(1)?),
+            disc: row.get(2)?,
+            track: row.get(3)?,
+            added: row.get(4)?,
+            length: row
+                .get::<_, Option<i64>>(5)?
+                .and_then(|length| u64::try_from(length).ok()),
+        })
+    })?
+    .collect()
 }
 
-// The tracks of each album together, which `track_rows()` gives one
-// album after the other
-fn by_album(tracks: Vec<(String, PathBuf)>) -> UnitPaths {
-    let mut albums: UnitPaths = Vec::new();
-    for (album, path) in tracks {
+// The tracks of each album together, in the order of their albums. Only
+// the albums are put in order: the tracks taken one by one are put in the
+// order of their albums when they tie by the keys of the rule, see
+// `sort::ranked_order()`
+fn by_album(tracks: Vec<TrackRow>) -> Vec<UnitPaths> {
+    let mut tracks: Vec<(TrackOrder, TrackRow)> = tracks
+        .into_iter()
+        .map(|row| (TrackOrder::new(&row.path, row.disc, row.track), row))
+        .collect();
+    tracks.sort_by(|a, b| (&a.1.album_id, &a.0).cmp(&(&b.1.album_id, &b.0)));
+    let mut albums: Vec<UnitPaths> = Vec::new();
+    for (_, track) in tracks {
         match albums.last_mut() {
-            Some((last, paths)) if *last == album => paths.push(path),
-            _ => albums.push((album, vec![path])),
+            Some(last) if last.album_id == track.album_id => {
+                last.push(track.path, track.added, track.length);
+            }
+            _ => {
+                let mut album = UnitPaths::new(track.album_id, false);
+                album.push(track.path, track.added, track.length);
+                albums.push(album);
+            }
         }
     }
     albums
@@ -322,9 +367,8 @@ struct Found {
     // The title its first track's tags give, if any
     title: Option<String>,
     // The earliest time one of its tracks was added, as the album grid
-    // dates an album
+    // dates an album, and the lengths of its tracks that are known
     added: i64,
-    // The lengths of its tracks that are known
     known_lengths: Vec<u64>,
     // From the play stats: the plays of its most played track, and when one
     // of its tracks was last heard, and last marked a favorite
@@ -370,124 +414,92 @@ impl Found {
 // tracks: the disc and track numbers and the file's properties are in
 // them, and the shuffle tells movements apart by them
 fn reads_fields(directives: &Directives) -> bool {
-    directives
-        .sort
-        .iter()
-        .chain(&directives.pick)
-        .any(|key| match key.by {
-            SortBy::Shuffle => true,
-            SortBy::Field(field) => field_number(field).is_some(),
-            _ => false,
-        })
+    directives.keys().any(|key| match key.by {
+        SortBy::Shuffle => true,
+        SortBy::Field(field) => field_number(field).is_some(),
+        _ => false,
+    })
 }
 
 // The codes of the fields of a field with numbers whose value for a unit
 // is its first track's, see `Units::value()`
 fn field_number(field: Field) -> Option<&'static [FieldCode]> {
-    match (field, field.source()) {
-        (Field::Length, _) => None,
-        (_, search_query::Source::Tags(codes)) if field.kind() == Kind::Number => Some(codes),
+    match field.source() {
+        search_query::Source::Tags(codes) if field.kind() == Kind::Number => Some(codes),
         _ => None,
     }
 }
 
-// What the units are picked and sorted by, see `Found`, of which the first
-// `works` are recordings of works, with the play stats in `stats`, and the
-// fields of their first tracks if `with_fields`
+// What the units are picked and sorted by, see `Found`, with the play stats
+// in `stats`, and the fields of their first tracks if `with_fields`
 fn read_units(
     conn: &Connection,
-    units: UnitPaths,
-    works: usize,
+    units: Vec<UnitPaths>,
     stats: &PathStats,
     with_fields: bool,
 ) -> rusqlite::Result<Vec<Found>> {
-    // What every track gives, and the first one more
-    let track = |row: &rusqlite::Row| -> rusqlite::Result<(i64, Option<i64>)> {
-        Ok((row.get(0)?, row.get(1)?))
-    };
     let mut firsts = conn.prepare(&format!(
-        "SELECT added, dismas_length(fields), {}, title, {} FROM tracks WHERE path = ?1",
+        "SELECT {}, title, {} FROM tracks WHERE path = ?1",
         if with_fields { "fields" } else { "NULL" },
         sort_entries::COLUMNS
     ))?;
-    let mut others =
-        conn.prepare("SELECT added, dismas_length(fields) FROM tracks WHERE path = ?1")?;
     units
         .into_iter()
-        .enumerate()
-        .map(|(i, (album_id, paths))| {
-            let (first_track, fields, title, first) =
-                firsts.query_row([path_bytes(&paths[0])], |row| {
-                    Ok((
-                        track(row)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        sort_entries::entry(row, 4)?,
-                    ))
+        .map(
+            |UnitPaths {
+                 album_id,
+                 paths,
+                 work,
+                 added,
+                 known_lengths,
+             }| {
+                let (fields, title, first) = firsts.query_row([path_bytes(&paths[0])], |row| {
+                    Ok((row.get(0)?, row.get(1)?, sort_entries::entry(row, 2)?))
                 })?;
-            let mut found = Found {
-                album_id,
-                work: i < works,
-                first,
-                fields,
-                title,
-                added: i64::MAX,
-                known_lengths: Vec::new(),
-                plays: 0,
-                played: None,
-                favorited: None,
-                paths: Vec::new(),
-            };
-            for (i, path) in paths.iter().enumerate() {
-                let (added, length) = if i == 0 {
-                    first_track
-                } else {
-                    others.query_row([path_bytes(path)], track)?
+                let mut found = Found {
+                    album_id,
+                    work,
+                    first,
+                    fields,
+                    title,
+                    added,
+                    known_lengths,
+                    plays: 0,
+                    played: None,
+                    favorited: None,
+                    paths: Vec::new(),
                 };
-                found.added = found.added.min(added);
-                found
-                    .known_lengths
-                    .extend(length.and_then(|length| u64::try_from(length).ok()));
-                if let Some(heard) = stats.heard.get(path) {
-                    found.plays = found.plays.max(heard.plays);
-                    found.played = found.played.max(Some(heard.last_heard));
+                for path in &paths {
+                    if let Some(heard) = stats.heard.get(path) {
+                        found.plays = found.plays.max(heard.plays);
+                        found.played = found.played.max(Some(heard.last_heard));
+                    }
+                    if let Some(&marked) = stats.favorites.get(path) {
+                        found.favorited = found.favorited.max(Some(marked));
+                    }
                 }
-                if let Some(&marked) = stats.favorites.get(path) {
-                    found.favorited = found.favorited.max(Some(marked));
-                }
-            }
-            found.paths = paths;
-            Ok(found)
-        })
+                found.paths = paths;
+                Ok(found)
+            },
+        )
         .collect()
 }
 
 // The dates of each album, by its id, as the album grid sorts it by them,
 // see `query_albums()`, without the tracks in the `hidden` folders
-fn album_dates(
+fn dates_by_album(
     conn: &Connection,
     hidden: &[PathBuf],
 ) -> rusqlite::Result<HashMap<String, SortDates>> {
     let (hidden_sql, hidden_params) = hidden_condition("t.file", hidden);
     let mut stmt = conn.prepare(&format!(
-        "SELECT t.album_id, {released}, {original}, {recorded} FROM tracks t
+        "SELECT t.album_id, {} FROM tracks t
          WHERE t.album_id IS NOT NULL{hidden_sql}
          GROUP BY t.album_id",
-        released = earliest_sql(DateKind::Released),
-        original = earliest_sql(DateKind::OriginalRelease),
-        recorded = earliest_sql(DateKind::Recorded),
+        album_dates_sql(),
     ))?;
     stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
-        let date = |i| {
-            row.get::<_, Option<String>>(i)
-                .map(|date| date.as_deref().and_then(TagDate::from_sort_text))
-        };
-        let dates = SortDates {
-            date: date(1)?,
-            original: date(2)?,
-            recorded: date(3)?,
-        };
-        Ok((row.get(0)?, dates))
+        Ok((row.get(0)?, album_dates(row, 1)?))
     })?
     .collect()
 }
@@ -587,24 +599,18 @@ impl Units {
             Some((last, before)) if last.by.is_random() => (before, Some(last.by)),
             _ => (keys, None),
         };
-        let firsts: Vec<&SortEntry> = among.iter().map(|&unit| &self.found[unit].first).collect();
-        let dates: Vec<SortDates> = among.iter().map(|&unit| self.dates[unit]).collect();
+        let mut units = SortUnits::new(among.iter().map(|&unit| &self.found[unit].first).collect());
+        units.dates = among.iter().map(|&unit| self.dates[unit]).collect();
         let mut ranks: Vec<Vec<Rank>> = ranked
             .iter()
-            .map(|key| self.ranks(among, &firsts, &dates, *key))
+            .map(|key| self.ranks(among, &units, *key))
             .collect();
-        // An artist's albums in the order they were recorded, as in the
-        // queue's sort, when no key comes after the artist, either way
+        // As in the queue's sort, either way
         if keys.last().is_some_and(|key| key.by == SortBy::Artist) {
-            ranks.push(sort::key_ranks(
-                QueueSort::Date(DateKind::Recorded),
-                false,
-                &firsts,
-                &dates,
-            ));
+            ranks.push(sort::recorded_after_artist(&units));
         }
         let Some(random) = random else {
-            return sort::ranked_order(&firsts, &ranks)
+            return sort::ranked_order(&units, &ranks)
                 .into_iter()
                 .map(|i| among[i])
                 .collect();
@@ -620,16 +626,10 @@ impl Units {
             .collect()
     }
 
-    // The ranks of the units `among` by a key, see `sort::Rank`, with the
-    // entries of their first tracks and the dates of their albums
-    fn ranks(
-        &self,
-        among: &[usize],
-        firsts: &[&SortEntry],
-        dates: &[SortDates],
-        key: SortKey,
-    ) -> Vec<Rank> {
-        let queue = |by| sort::key_ranks(by, key.descending, firsts, dates);
+    // The ranks of the units `among` by a key, see `sort::Rank`, with
+    // `units` for the queue's keys
+    fn ranks(&self, among: &[usize], units: &SortUnits, key: SortKey) -> Vec<Rank> {
+        let queue = |by| sort::key_ranks(by, key.descending, units);
         match key.by {
             SortBy::Album => queue(QueueSort::Album),
             SortBy::Artist => queue(QueueSort::Artist),
@@ -640,7 +640,7 @@ impl Units {
             SortBy::Field(field) => {
                 let values: Vec<Option<i64>> =
                     among.iter().map(|&unit| self.value(unit, field)).collect();
-                sort::ranks(&values, |a, b| sort::directed(a.cmp(b), key.descending))
+                sort::ranks_by(&values, key.descending)
             }
             // Only last, and taken apart from the others, see `order()`
             SortBy::Random | SortBy::Shuffle => vec![Some(0); among.len()],

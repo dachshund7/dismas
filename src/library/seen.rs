@@ -60,6 +60,20 @@ impl Identity {
                 _ => self.size == other.size && self.mtime == other.mtime,
             }
     }
+
+    // When it was last modified, in seconds
+    pub(super) fn mtime_seconds(&self) -> i64 {
+        self.mtime.div_euclid(NANOSECONDS).max(0)
+    }
+
+    // When it was created, in seconds, or else when it was last modified,
+    // which is when a file was created on a filesystem that doesn't keep
+    // the creation time, unless it was written to since
+    pub(super) fn created_seconds(&self) -> i64 {
+        self.created
+            .filter(|created| *created >= 0)
+            .map_or_else(|| self.mtime_seconds(), |created| created / NANOSECONDS)
+    }
 }
 
 // What the scan reads of a file
@@ -69,23 +83,6 @@ pub(super) struct FileStatus {
     // time, taggers can't keep it from changing when they write the tags,
     // as some do to keep the files in the order they were added
     pub(super) changed: i64,
-}
-
-impl FileStatus {
-    // When it was last modified, in seconds
-    pub(super) fn mtime_seconds(&self) -> i64 {
-        self.identity.mtime.div_euclid(NANOSECONDS).max(0)
-    }
-
-    // When it was created, in seconds, or else when it was last modified,
-    // which is when a file was created on a filesystem that doesn't keep
-    // the creation time, unless it was written to since
-    pub(super) fn created_seconds(&self) -> i64 {
-        self.identity
-            .created
-            .filter(|created| *created >= 0)
-            .map_or_else(|| self.mtime_seconds(), |created| created / NANOSECONDS)
-    }
 }
 
 // Reads a file's status, following symbolic links, with `statx`, which
@@ -338,25 +335,25 @@ impl<'conn> SeenFiles<'conn> {
     // Keeps what the scan read of the files of a source, the file the
     // tracks come from first (a sheet, or an audio file), with their
     // identities, and returns when the source was added, see `added_time()`.
-    // `had` is when the library had it added by its paths, if it did, and
-    // `created` when its first file was created, see `Source`. A source is
-    // new to the library when it has none of its paths, nor the same files
-    // at other paths; it then takes an arrival number once its tags can be
-    // read (`readable`), see `arrival()`. The rows at its paths give it
-    // their numbers, but only the rows of the same files give it their
-    // added times. So another file at a path the library has had isn't an
-    // arrival, though its added time is its own: a tagger that saves
-    // through a temporary file gives the file another inode and creation
-    // time at the same path, which mustn't make it an arrival, while an
-    // album copied in again under its old path is added again. Each row of
-    // a source has its number, as the tracks of a sheet are kept under the
-    // sheet's path, and those of a file without one under the file's
+    // `had` is when the library had it added by its paths, if it did; a new
+    // one can count as added when the first of its files was created. A
+    // source is new to the library when it has none of its paths, nor the
+    // same files at other paths; it then takes an arrival number once its
+    // tags can be read (`readable`), see `arrival()`. The rows at its paths
+    // give it their numbers, but only the rows of the same files give it
+    // their added times. So another file at a path the library has had
+    // isn't an arrival, though its added time is its own: a tagger that
+    // saves through a temporary file gives the file another inode and
+    // creation time at the same path, which mustn't make it an arrival,
+    // while an album copied in again under its old path is added again.
+    // Each row of a source has its number, as the tracks of a sheet are
+    // kept under the sheet's path, and those of a file without one under
+    // the file's
     pub(super) fn record(
         &mut self,
         state: &ScanState,
         files: &[(&Path, Identity)],
         had: Option<i64>,
-        created: i64,
         readable: bool,
     ) -> rusqlite::Result<i64> {
         // A path that the tracks or the times kept have is one the library
@@ -383,6 +380,11 @@ impl<'conn> SeenFiles<'conn> {
         }
         let first = files.first().map(|(path, _)| *path);
         let read = first.and_then(|path| state.read_since(path));
+        let created = files
+            .iter()
+            .map(|(_, identity)| identity.created_seconds())
+            .min()
+            .unwrap_or(i64::MAX);
         let added = added_time(had, created, read, state.now);
         let arrival = match arrival(&numbers, readable, state.last_scan.is_some()) {
             Arrival::Keep(number) => number,

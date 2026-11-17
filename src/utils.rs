@@ -117,6 +117,21 @@ pub(crate) fn length_text(seconds: u64) -> String {
     )
 }
 
+// How many tracks there are and how long they last, e.g. "12 tracks · 1
+// hour 5 minutes", or the count alone when their length isn't known
+pub(crate) fn count_and_length(count: String, seconds: u64) -> String {
+    if seconds == 0 {
+        return count;
+    }
+    i18n_k(
+        // Translators: `{count}` and `{length}` must be left unmodified;
+        // they are expanded to how many tracks a playlist has and how long
+        // they last, e.g. "12 tracks" and "1 hour 5 minutes"
+        "{count} · {length}",
+        &[("count", &count), ("length", &length_text(seconds))],
+    )
+}
+
 // The time left, with a minus sign. An explicit LRM character keeps the
 // minus sign in front of the time in RTL locales, instead of getting flipped
 // at the end of the text

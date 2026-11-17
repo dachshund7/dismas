@@ -1196,7 +1196,10 @@ fn added_at(conn: &rusqlite::Connection, file: &Path) -> i64 {
 
 // When a file was created, in seconds, as the scan reads it
 fn created_at(path: &Path) -> i64 {
-    super::seen::file_status(path).unwrap().created_seconds()
+    super::seen::file_status(path)
+        .unwrap()
+        .identity
+        .created_seconds()
 }
 
 // A CUE sheet that splits the audio file `audio` next to it into two
@@ -5602,7 +5605,13 @@ fn albums_have_the_year_they_were_made_and_their_label() {
         &ExtraComments::default(),
         (None, None),
     );
-    let year = |tags: &super::TrackTags| tags.tag_dates.sort_dates().recorded.map(|date| date.year);
+    let year = |tags: &super::TrackTags| {
+        let dates = tags
+            .sort
+            .as_ref()
+            .map_or_else(TagDates::default, |sort| sort.tag_dates);
+        dates.sort_dates().recorded.map(|date| date.year)
+    };
     assert_eq!(year(&tags), Some(1961));
     assert_eq!(tags.label.as_deref(), Some("Hyperion"));
     assert_eq!(tags.catalog_number.as_deref(), Some("CDA67100"));
@@ -5648,7 +5657,7 @@ fn albums_have_the_earliest_date_of_each_kind() {
     let tags =
         super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None));
     let text = |date: Option<TagDate>| date.map(|date| date.to_string());
-    let sort_dates = tags.tag_dates.sort_dates();
+    let sort_dates = tags.sort.as_ref().unwrap().tag_dates.sort_dates();
     assert_eq!(text(sort_dates.date).as_deref(), Some("2007-03-01"));
     assert_eq!(text(sort_dates.original).as_deref(), Some("1961"));
     assert_eq!(text(sort_dates.recorded).as_deref(), Some("1960-05-02"));
