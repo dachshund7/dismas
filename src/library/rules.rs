@@ -432,23 +432,15 @@ struct First {
 
 impl First {
     // The artist the shuffle keeps from coming twice in a row, as for the
-    // tracks of the queue (`Track::shuffle_artist()`): the composers of a
-    // movement, and the artist of any other track
+    // tracks of the queue, see `shuffle::artist()`. The entry's composers
+    // are the names the queue's headers give, with the sort names the
+    // library needs too, see `library::credited_work_composers()`
     fn shuffle_artist(&self) -> Option<String> {
         let movement = self.fields.as_deref().is_some_and(|fields| {
             field_values(fields, &[FieldCode::Is]).any(|flag| flag == Flag::Movement.name())
         });
-        if movement && !self.entry.composers.is_empty() {
-            Some(
-                self.entry
-                    .composers
-                    .iter()
-                    .map(|composer| &composer.name)
-                    .join(", "),
-            )
-        } else {
-            self.entry.artist.clone()
-        }
+        let composers = self.entry.composers.iter().map(|c| c.name.as_str());
+        shuffle::artist(movement, composers, self.entry.artist.as_deref())
     }
 }
 

@@ -10,7 +10,7 @@ use super::{
     shrink_thumbnail, thumbnail_name, thumbnail_size,
 };
 
-fn roots_of(paths: &[&Path]) -> Roots {
+pub(super) fn roots_of(paths: &[&Path]) -> Roots {
     let folders: Vec<MusicFolder> = paths
         .iter()
         .map(|path| MusicFolder::new(path.to_path_buf()))
@@ -19,7 +19,7 @@ fn roots_of(paths: &[&Path]) -> Roots {
 }
 
 // Reads the music folders, as `scan()` does
-fn scan_roots(
+pub(super) fn scan_roots(
     conn: &mut rusqlite::Connection,
     roots: &Roots,
     sender: &async_channel::Sender<super::ScanEvent>,
@@ -1968,9 +1968,10 @@ fn the_queue_and_the_library_encode_the_same_fields() {
 // The tracks of `tagged_test_files()`, and what else the queue's sort
 // reads: an artist and an album artist whose sort names differ, the
 // composers of a track that isn't part of a work, with their sort names, a
-// MusicBrainz release id, an original date, and a loose file without an
-// album in the music folder itself
-fn sort_test_files(name: &str) -> (PathBuf, Vec<PathBuf>) {
+// MusicBrainz release id, an original date, a loose file without an album
+// in the music folder itself, and a movement whose Composer tag names more
+// composers than its work
+pub(super) fn sort_test_files(name: &str) -> (PathBuf, Vec<PathBuf>) {
     use std::borrow::Cow;
 
     use lofty::{
@@ -2029,7 +2030,34 @@ fn sort_test_files(name: &str) -> (PathBuf, Vec<PathBuf>) {
         &[("TIT2", "Waterloo Sunset"), ("TPE1", "The Kinks")],
         &[],
     );
-    files.extend([song, loose]);
+    // A movement whose Composer tag names who finished the work too, which
+    // the Work Hierarchy tag credits to its composer alone
+    let requiem = music.join("Requiem");
+    std::fs::create_dir_all(&requiem).unwrap();
+    let lacrimosa = requiem.join("08 Lacrimosa.wav");
+    let hierarchy = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 0, "path": [
+                { "id": "6c3f8a3e-2a5d-4f0b-9e7c-0d1b2c3d4e5f",
+                  "title": "Requiem in D minor, K. 626",
+                  "name": "Requiem in D minor, K. 626",
+                  "composers": [{ "id": "b972f589-fb0e-474e-b64a-803b0364fa75",
+                                  "name": "Wolfgang Amadeus Mozart" }] },
+                { "id": "7d4a9b4f-3b6e-4a1c-8f8d-1e2c3d4e5f60",
+                  "title": "Requiem in D minor, K. 626: Lacrimosa",
+                  "name": "Lacrimosa", "number": 8, "position": 8 },
+            ] }] });
+    tagged(
+        &lacrimosa,
+        &[
+            ("TIT2", "Requiem in D minor, K. 626: Lacrimosa"),
+            ("TPE1", "Wiener Philharmoniker"),
+            ("TALB", "Requiem"),
+            ("TCOM", "Wolfgang Amadeus Mozart; Franz Xaver Süßmayr"),
+            ("TRCK", "8"),
+        ],
+        &[("WORK_HIERARCHY", &hierarchy.to_string())],
+    );
+    files.extend([song, loose, lacrimosa]);
     (music, files)
 }
 
@@ -2066,7 +2094,7 @@ fn the_queue_and_the_library_make_the_same_sort_entries() {
         })
         .collect();
 
-    assert_eq!(library.len(), 7);
+    assert_eq!(library.len(), 8);
     assert_eq!(
         queue.keys().collect::<Vec<_>>(),
         library.keys().collect::<Vec<_>>()
@@ -2189,7 +2217,7 @@ fn a_rule_sorts_like_the_queue() {
         .filter(|track| seen.insert(track.sort_entry().path))
         .collect();
     tracks.reverse();
-    assert_eq!(tracks.len(), 7);
+    assert_eq!(tracks.len(), 8);
 
     for nick in [
         "album",

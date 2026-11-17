@@ -14,6 +14,7 @@ use std::{
     ops::Range,
 };
 
+use itertools::Itertools;
 use rand::{Rng, RngExt};
 
 use crate::play_stats::TrackStats;
@@ -33,11 +34,36 @@ pub(crate) struct Entry {
     // Whether the track is a movement that continues the work of the
     // track before it, as in the headers of the queue (`continues_work()`)
     pub(crate) continues_work: bool,
-    // The artist that shouldn't come twice in a row: for a movement, the
-    // composers. Tracks without one are never the same artist as another
+    // The artist that shouldn't come twice in a row, see `artist()`.
+    // Tracks without one are never the same artist as another. Only the
+    // first track of a unit is read, so the movements that continue a work
+    // can be left without
     pub(crate) artist: Option<String>,
     // None for a track never heard
     pub(crate) stats: Option<TrackStats>,
+}
+
+// The artist of a track that the shuffle keeps from coming twice in a
+// row: for a `movement`, its `composers`, the ones its work is listed
+// under, as the queue's headers name them (not the Composer tag's, which
+// can also name an arranger, or whoever finished the work); for any other
+// track, its `artist`. The queue's tracks (`Track::shuffle_artist()`) and a
+// smart playlist's units both go by this, so that they shuffle alike
+pub(crate) fn artist<'a>(
+    movement: bool,
+    mut composers: impl Iterator<Item = &'a str>,
+    artist: Option<&str>,
+) -> Option<String> {
+    let composers = if movement {
+        composers.join(", ")
+    } else {
+        String::new()
+    };
+    if composers.is_empty() {
+        artist.map(ToString::to_string)
+    } else {
+        Some(composers)
+    }
 }
 
 // A track, or the movements of a work that are next to each other, which

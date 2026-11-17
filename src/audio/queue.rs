@@ -306,10 +306,17 @@ impl Queue {
         let entries: Vec<Entry> = tracks
             .iter()
             .enumerate()
-            .map(|(pos, track)| Entry {
-                continues_work: pos > 0 && continues_work(&tracks[pos - 1], track),
-                artist: track.shuffle_artist(),
-                stats: stats.get(&track.uri()).copied(),
+            .map(|(pos, track)| {
+                let continues = pos > 0 && continues_work(&tracks[pos - 1], track);
+                Entry {
+                    continues_work: continues,
+                    artist: if continues {
+                        None
+                    } else {
+                        track.shuffle_artist()
+                    },
+                    stats: stats.get(&track.uri()).copied(),
+                }
             })
             .collect();
         let keep = keep.and_then(|keep| tracks.iter().position(|t| t == keep));

@@ -591,6 +591,52 @@ fn the_shuffle_keeps_an_artist_from_coming_twice_in_a_row() {
     }
 }
 
+// So that a smart playlist shuffles as the queue's Shuffle does: a
+// movement goes by the composers its work is listed under, which the
+// library keeps with their sort names, rather than by its Composer tag
+#[test]
+fn the_shuffle_keeps_apart_the_artists_the_queues_shuffle_does() {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        audio::Track,
+        library::tests::{roots_of, scan_roots, sort_test_files},
+    };
+
+    let (music, files) = sort_test_files("rule-shuffle-artists");
+    let mut conn = crate::library::tests::test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    let paths: Vec<PathBuf> = conn
+        .prepare("SELECT path FROM tracks")
+        .unwrap()
+        .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let paths: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let library: BTreeMap<PathBuf, Option<String>> = read_firsts(&conn, &paths, true)
+        .unwrap()
+        .into_iter()
+        .map(|first| (first.entry.path.clone(), first.shuffle_artist()))
+        .collect();
+
+    let receiver =
+        crate::audio::load_tracks(files.iter().map(gio::File::for_path).collect(), false);
+    let queue: BTreeMap<PathBuf, Option<String>> =
+        std::iter::from_fn(|| receiver.recv_blocking().ok())
+            .flatten()
+            .map(Track::new)
+            .map(|track| (track.sort_entry().path, track.shuffle_artist()))
+            .collect();
+
+    assert_eq!(queue, library);
+    let lacrimosa = &library[&music.join("Requiem/08 Lacrimosa.wav")];
+    assert_eq!(lacrimosa.as_deref(), Some("Wolfgang Amadeus Mozart"));
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
 #[test]
 fn a_rule_gives_the_last_arrival_number_with_its_tracks() {
     let mut conn = library(&[Row::new("A", 1)]);

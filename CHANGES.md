@@ -41,6 +41,10 @@ All notable changes to this project will be documented in this file.
 
 - Shuffle froze the window for seconds on a playlist of tens of
   thousands of tracks, longer the more tracks it had
+- Shuffle went by a movement's Composer tag, rather than by the composers
+  its work is listed under in the queue, so a work whose tag also names
+  an arranger, or whoever finished it, could follow another work by the
+  same composer
 - On the Playlists page, deleting or renaming a playlist from its menu
   moved the keyboard focus to the Queue at the top. It now goes to the
   playlist after the one deleted, or the one before when that was the

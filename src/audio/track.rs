@@ -989,17 +989,15 @@ impl Track {
         })
     }
 
-    // The artist that shuffling keeps from coming twice in a row: the
-    // composers of a movement, as its work shows them, and otherwise the
-    // artist in the tags
+    // The artist that shuffling keeps from coming twice in a row, see
+    // `shuffle::artist()`
     pub(crate) fn shuffle_artist(&self) -> Option<String> {
         let data = self.imp().data.borrow();
-        let composers = &data.credits().composers;
-        if data.credits().is_movement() && !composers.is_empty() {
-            Some(composers.join(", "))
-        } else {
-            data.artist().map(ToString::to_string)
-        }
+        super::shuffle::artist(
+            data.credits().is_movement(),
+            data.work_composers(),
+            data.artist(),
+        )
     }
 
     // Whether the track matches a search of the queue, at the time of
@@ -1212,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn a_movement_sorts_by_its_work_and_the_works_composers() {
+    fn a_movement_sorts_and_shuffles_by_its_work_and_the_works_composers() {
         let requiem = TrackData {
             title: Some("Lacrimosa".to_string()),
             artist: Some("Wiener Philharmoniker".to_string()),
@@ -1230,7 +1228,14 @@ mod tests {
             file: gio::File::for_path("/music/Requiem/08.flac"),
             ..Default::default()
         };
-        let entry = Track::new(requiem).sort_entry();
+        let track = Track::new(requiem);
+        // The shuffle keeps Mozart's works apart, though the Composer tag
+        // names who finished this one too
+        assert_eq!(
+            track.shuffle_artist().as_deref(),
+            Some("Wolfgang Amadeus Mozart")
+        );
+        let entry = track.sort_entry();
         assert_eq!(entry.heading, "Requiem in D minor, K. 626");
         assert_eq!(entry.work_name, "Requiem in D minor, K. 626");
         let composers: Vec<&str> = entry.composers.iter().map(|c| c.name.as_str()).collect();
