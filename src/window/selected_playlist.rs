@@ -496,7 +496,7 @@ impl Window {
     pub(super) fn show_new_playlist_dialog(&self) {
         self.show_playlist_name_dialog(
             &i18n("New Playlist"),
-            &i18n("_Create"),
+            &i18n("C_reate"),
             "",
             Self::create_playlist,
         );

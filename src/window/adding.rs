@@ -172,7 +172,7 @@ impl Window {
         }
         self.show_playlist_name_dialog(
             &i18n("New Playlist"),
-            &i18n("_Create"),
+            &i18n("C_reate"),
             "",
             move |win, name| {
                 let Some(tracks) = source(win) else {

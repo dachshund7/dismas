@@ -15,6 +15,8 @@ All notable changes to this project will be documented in this file.
 - Making a playlist, saving the queue as one or renaming a playlist
   replaced a playlist that took the name while it was typed, such as one
   made in another window or synced in, which was lost
+- In New Playlist, once a name was typed, Alt+C only moved the focus
+  between Cancel and Create, as both had C. Create is now Alt+R
 
 ### Removed
 

@@ -18,3 +18,5 @@ Sur = "Sur"
 # ID3v2 frames, e.g. TPE1 and TPOS, in tests that write tags
 TPE = "TPE"
 TPOS = "TPOS"
+# "C_reate", Create with its mnemonic on R, as Cancel has C
+reate = "reate"
