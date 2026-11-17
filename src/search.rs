@@ -241,8 +241,10 @@ type ShowProblem = Box<dyn Fn(Option<&str>)>;
 pub(crate) struct ProblemLine {
     field: glib::WeakRef<gtk::Widget>,
     accessible: glib::WeakRef<gtk::Widget>,
-    description: String,
+    description: RefCell<String>,
     show: ShowProblem,
+    // The problem given last, which the description has
+    problem: RefCell<Option<String>>,
     pending: RefCell<Option<glib::SourceId>>,
     announced: RefCell<Option<String>>,
 }
@@ -257,13 +259,21 @@ impl ProblemLine {
         let line = Rc::new(Self {
             field: field.upcast_ref::<gtk::Widget>().downgrade(),
             accessible: accessible.upcast_ref::<gtk::Widget>().downgrade(),
-            description,
+            description: RefCell::new(description),
             show: Box::new(show),
+            problem: RefCell::default(),
             pending: RefCell::default(),
             announced: RefCell::default(),
         });
-        line.describe(None);
+        line.describe();
         line
+    }
+
+    // What screen readers say the field is for, in place of the one it was
+    // made with, with the problem, if any, added to it
+    pub(crate) fn set_description(&self, description: String) {
+        self.description.replace(description);
+        self.describe();
     }
 
     // The field's text changed: `problem` is what's wrong with it, or what
@@ -282,7 +292,8 @@ impl ProblemLine {
             field.remove_css_class("error");
             accessible.reset_state(gtk::AccessibleState::Invalid);
         }
-        self.describe(problem.as_deref());
+        self.problem.replace(problem.clone());
+        self.describe();
 
         if let Some(id) = self.pending.take() {
             id.remove();
@@ -310,14 +321,15 @@ impl ProblemLine {
         self.pending.replace(Some(id));
     }
 
-    fn describe(&self, problem: Option<&str>) {
+    fn describe(&self) {
         let Some(accessible) = self.accessible.upgrade() else {
             return;
         };
-        let description = match problem {
-            Some(problem) if self.description.is_empty() => problem.to_string(),
-            Some(problem) => format!("{} {problem}", self.description),
-            None => self.description.clone(),
+        let own = self.description.borrow();
+        let description = match self.problem.borrow().as_deref() {
+            Some(problem) if own.is_empty() => problem.to_string(),
+            Some(problem) => format!("{own} {problem}"),
+            None => own.clone(),
         };
         if description.is_empty() {
             accessible.reset_property(gtk::AccessibleProperty::Description);

@@ -264,7 +264,6 @@ fn each_unit_takes_its_tracks() {
         assert_eq!(names(&found), tracks, "{by}");
         assert_eq!(found.matched_units, units, "{by}");
         assert_eq!(found.units, units, "{by}");
-        assert_eq!(found.matched_tracks, tracks.len(), "{by}");
     }
     // The second recording is a unit of its own
     let second = run(&mut conn, "a3 by:whole-work");
@@ -275,6 +274,40 @@ fn each_unit_takes_its_tracks() {
     assert_eq!(both.matched_units, 2);
     // The default is by work
     assert_eq!(gives(&mut conn, "match"), gives(&mut conn, "match by:work"));
+}
+
+// What the editor says a rule finds: the units that are recordings of
+// works, apart from the tracks on their own, and the names of the first
+// units, as the pages show them
+#[test]
+fn a_rule_counts_its_works_and_names_its_first_units() {
+    let mut conn = library(&two_recordings());
+    for (by, works, names) in [
+        ("track", 0, vec!["A 2", "A 5", "B 2"]),
+        ("album", 0, vec!["A", "B"]),
+        ("whole-album", 0, vec!["A", "B"]),
+        ("work", 1, vec!["partita", "A 5", "B 2"]),
+        ("whole-work", 1, vec!["partita", "A 5", "B 2"]),
+    ] {
+        let found = run(&mut conn, &format!("match by:{by}"));
+        assert_eq!((found.works, found.matched_works), (works, works), "{by}");
+        assert_eq!(found.names, names, "{by}");
+    }
+    // In the order they play, the first few, and the works among the units
+    // the limit keeps
+    let found = run(&mut conn, "all sort:-album limit:2 by:work");
+    assert_eq!(found.names, ["B 1", "B 2"]);
+    assert_eq!((found.works, found.matched_works), (0, 2));
+    let found = run(&mut conn, "all sort:-album by:track");
+    assert_eq!(found.names, ["B 1", "B 2", "A 1"]);
+    // A track without a title in its tags goes by its heading, which for a
+    // track that isn't a movement is the title from its file's name
+    conn.execute(
+        "UPDATE tracks SET title = NULL, sort_heading = '05' WHERE title = 'A 5'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(run(&mut conn, "a5 by:track").names, ["05"]);
 }
 
 #[test]
@@ -299,8 +332,7 @@ fn a_limit_takes_the_units_in_the_order_they_are_picked() {
     let found = run(&mut conn, "limit:10min by:track");
     assert_eq!(names(&found), ["A1", "B1", "C1"]);
     assert_eq!(found.length, 600);
-    assert_eq!(found.matched_units, 4);
-    assert_eq!(found.matched_tracks, 4);
+    assert_eq!((found.units, found.matched_units), (3, 4));
     // A unit that doesn't fit in what's left is passed over, and a shorter
     // one after it is still taken
     assert_eq!(gives(&mut conn, "limit:4min by:track"), ["B1"]);

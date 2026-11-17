@@ -76,8 +76,11 @@ const KEPT: i64 = 365 * DAY;
 // How far back Most Played looks
 const MOST_PLAYED_SPAN: i64 = 182 * DAY;
 // How long the tracks of Not Heard Lately haven't been heard, about 2
-// months, and the plays they need, all time, to have been played often
+// months, and the plays they need, all time, to have been played often, as
+// that list had them before it was a rule
+#[cfg(test)]
 const NOT_HEARD_SPAN: i64 = 61 * DAY;
+#[cfg(test)]
 const NOT_HEARD_PLAYS: u32 = 3;
 // The number of tracks in a smart playlist
 const SMART_PLAYLIST_SIZE: i64 = 100;
@@ -408,17 +411,11 @@ fn delete_history(conn: &mut Connection) -> rusqlite::Result<()> {
 }
 
 // The URIs of the last tracks heard, in the order they were last heard,
-// so that the movements of a work play in their order
-pub(crate) fn recently_played() -> Vec<String> {
-    match with_connection(|conn| query_recently_played(conn)) {
-        Ok(uris) => uris,
-        Err(e) => {
-            warn!("Unable to load the recently played tracks: {e}");
-            Vec::new()
-        }
-    }
-}
-
+// so that the movements of a work play in their order: Recently Played
+// before it was a rule, which the rule is checked against
+// (`recently_played_and_not_heard_lately_are_rules`), and which the tests
+// read the listens with
+#[cfg(test)]
 fn query_recently_played(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT uri FROM (
@@ -461,17 +458,9 @@ fn query_most_played(conn: &Connection, now: i64) -> rusqlite::Result<Vec<String
 // heard in the last 2 months, even for less than a play. Tracks with the
 // same number of plays are in the order they were last heard, so that a
 // work heard through keeps its movements in order, and the ones kept are
-// those that went unheard the longest
-pub(crate) fn not_heard_lately() -> Vec<String> {
-    match with_connection(|conn| query_not_heard_lately(conn, now())) {
-        Ok(uris) => uris,
-        Err(e) => {
-            warn!("Unable to load the tracks not heard lately: {e}");
-            Vec::new()
-        }
-    }
-}
-
+// those that went unheard the longest: Not Heard Lately before it was a
+// rule, which the rule is checked against
+#[cfg(test)]
 fn query_not_heard_lately(conn: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT uri FROM totals WHERE plays >= ?1 AND last_played < ?2
@@ -1278,11 +1267,13 @@ mod tests {
         assert_eq!(found, ["five plays", "three plays"]);
     }
 
-    // As the rules of the examples of the smart playlists' editor, on a
-    // library that has every track heard, each listened to at a time of its
-    // own, so that no order is left to chance
+    // The rules of the two lists give the tracks the lists gave before they
+    // were rules, on a library that has every track heard, each listened to
+    // at a time of its own, so that no order is left to chance
     #[test]
     fn recently_played_and_not_heard_lately_are_rules() {
+        use crate::window::SmartPlaylist;
+
         use std::path::PathBuf;
 
         use gtk::gio::{self, prelude::FileExt};
@@ -1320,13 +1311,13 @@ mod tests {
         let recently = paths_of(query_recently_played(&conn).unwrap());
         assert_eq!(recently.len(), SMART_PLAYLIST_SIZE as usize);
         assert_eq!(
-            rule("has:played pick:-played limit:100 sort:played by:track"),
+            rule(SmartPlaylist::RecentlyPlayed.rule().unwrap()),
             recently
         );
         let not_heard = paths_of(query_not_heard_lately(&conn, now).unwrap());
         assert!(not_heard.len() > 20, "{not_heard:?}");
         assert_eq!(
-            rule("plays:3.. played:<-61d pick:-plays,played limit:100 by:track"),
+            rule(SmartPlaylist::NotHeardLately.rule().unwrap()),
             not_heard
         );
     }

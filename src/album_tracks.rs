@@ -1467,40 +1467,12 @@ fn tracks_caption(n_tracks: u32, seconds: u64) -> String {
     if seconds == 0 {
         return count;
     }
-    // Rounded up, so that a short track isn't "0 minutes"
-    let minutes_total = u32::try_from(seconds.div_ceil(60)).unwrap_or(u32::MAX);
-    let (hours, minutes) = (minutes_total / 60, minutes_total % 60);
-    let minutes_text = ni18n_f("{} minute", "{} minutes", minutes, &[&minutes.to_string()]);
-    let length = if hours == 0 {
-        minutes_text
-    } else {
-        let hours_text = ni18n_f(
-            // Translators: the `{}` must be left unmodified; it is expanded
-            // to the number of hours that the tracks of a playlist last
-            "{} hour",
-            "{} hours",
-            hours,
-            &[&hours.to_string()],
-        );
-        if minutes == 0 {
-            hours_text
-        } else {
-            i18n_k(
-                // Translators: `{hours}` and `{minutes}` must be left
-                // unmodified; they are expanded to "1 hour" and "5 minutes"
-                // in "1 hour 5 minutes", how long the tracks of a playlist
-                // last
-                "{hours} {minutes}",
-                &[("hours", &hours_text), ("minutes", &minutes_text)],
-            )
-        }
-    };
     i18n_k(
         // Translators: `{count}` and `{length}` must be left unmodified;
         // they are expanded to how many tracks a playlist has and how long
         // they last, e.g. "12 tracks" and "1 hour 5 minutes"
         "{count} · {length}",
-        &[("count", &count), ("length", &length)],
+        &[("count", &count), ("length", &utils::length_text(seconds))],
     )
 }
 

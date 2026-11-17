@@ -11,7 +11,9 @@ All notable changes to this project will be documented in this file.
   as a search of the library, such as composer:bach is:favorite-album,
   with sort:, pick:, limit: and by: to choose the tracks and their order,
   such as sort:-added limit:20 by:album. The rule is checked as it's
-  typed, and Search Syntax lists what it can have. A smart playlist shows
+  typed, and says what it finds, such as "20 of 143 albums · 21 hours",
+  with the names of the first ones. Examples has rules to start from, and
+  Search Syntax lists what a rule can have. A smart playlist shows
   the tracks its rule picks at that moment, and Play puts them in place
   of the queue, as with Recently Played. Its menu has Edit…, Export…,
   which saves the tracks it picks as a playlist file, and Delete…. Each
@@ -28,6 +30,12 @@ All notable changes to this project will be documented in this file.
   mounted there, has its files added when they're found, while a folder
   added as a music folder keeps the times its files were made. The
   library is read again once
+- Recently Played and Not Heard Lately pick their tracks from the library
+  by a rule, as your own smart playlists do. They leave out the tracks
+  played from outside the music folders, and those in folders that are
+  left out or not there.
+  Recently Played can have tracks last heard more than a year ago, when
+  fewer than 100 were heard since
 
 ### Fixed
 

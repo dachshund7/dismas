@@ -14,7 +14,12 @@ use log::{debug, warn};
 pub(crate) use threads::*;
 pub(crate) use ui::*;
 
-use crate::{audio::Track, config::APPLICATION_ID, zoom_row::ZoomRow};
+use crate::{
+    audio::Track,
+    config::APPLICATION_ID,
+    i18n::{i18n_k, ni18n_f},
+    zoom_row::ZoomRow,
+};
 
 // The path of a file outside the sandbox, for the files that came through
 // the document portal
@@ -81,6 +86,35 @@ pub(crate) fn format_duration(seconds: u64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+// How long tracks last, in hours and minutes, e.g. "1 hour 5 minutes",
+// rounded up, so that a short track isn't "0 minutes"
+pub(crate) fn length_text(seconds: u64) -> String {
+    let minutes_total = u32::try_from(seconds.div_ceil(60)).unwrap_or(u32::MAX);
+    let (hours, minutes) = (minutes_total / 60, minutes_total % 60);
+    let minutes_text = ni18n_f("{} minute", "{} minutes", minutes, &[&minutes.to_string()]);
+    if hours == 0 {
+        return minutes_text;
+    }
+    let hours_text = ni18n_f(
+        // Translators: the `{}` must be left unmodified; it is expanded to
+        // the number of hours that the tracks of a playlist last
+        "{} hour",
+        "{} hours",
+        hours,
+        &[&hours.to_string()],
+    );
+    if minutes == 0 {
+        return hours_text;
+    }
+    i18n_k(
+        // Translators: `{hours}` and `{minutes}` must be left unmodified;
+        // they are expanded to "1 hour" and "5 minutes" in "1 hour 5
+        // minutes", how long the tracks of a playlist last
+        "{hours} {minutes}",
+        &[("hours", &hours_text), ("minutes", &minutes_text)],
+    )
 }
 
 // The time left, with a minus sign. An explicit LRM character keeps the

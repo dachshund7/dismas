@@ -15,36 +15,66 @@ use crate::{
     library_view::{LibraryItems, RandomPool},
     play_stats::{FavoriteRecording, TrackStats},
     rule_files,
+    search_query::{Mode, Query},
     smart_playlist_dialog::{Saved, SmartPlaylistDialog},
 };
 
 impl Window {
-    // The tracks of a smart playlist, read from the play stats each time,
-    // in a separate thread; with none, a toast says why. What was heard of
+    // The tracks a built-in smart playlist picks now, by its rule, as the
+    // user's are picked, or for Most Played from the log of the play stats,
+    // in a separate thread; with none, why, for the toast that the caller
+    // shows if they're still wanted, see `ok_or_toast()`. What was heard of
     // the track playing isn't saved until it ends, so it's saved now, to be
     // on the list
-    pub(super) async fn smart_playlist_files(&self, kind: SmartPlaylist) -> Option<Vec<gio::File>> {
+    pub(super) async fn smart_playlist_files(
+        &self,
+        kind: SmartPlaylist,
+    ) -> Result<Vec<gio::File>, String> {
         self.player().save_listen();
-        let query = match kind {
-            SmartPlaylist::RecentlyPlayed => play_stats::recently_played,
-            SmartPlaylist::MostPlayed => play_stats::most_played,
-            SmartPlaylist::NotHeardLately => play_stats::not_heard_lately,
+        let files: Vec<gio::File> = if let Some(rule) = kind.rule() {
+            let Some(tracks) = self.rule_tracks(Query::parse(rule, Mode::Rule)).await else {
+                return Err(i18n("Unable to open the smart playlist"));
+            };
+            tracks.paths.into_iter().map(gio::File::for_path).collect()
+        } else {
+            let uris = gio::spawn_blocking(play_stats::most_played)
+                .await
+                .map_err(|_| i18n("Unable to open the smart playlist"))?;
+            uris.iter().map(|uri| gio::File::for_uri(uri)).collect()
         };
-        let uris = gio::spawn_blocking(query).await.ok()?;
-        if uris.is_empty() {
-            self.add_toast(kind.empty_message());
-            return None;
+        if files.is_empty() {
+            return Err(kind.empty_message());
         }
-        Some(uris.iter().map(|uri| gio::File::for_uri(uri)).collect())
+        Ok(files)
+    }
+
+    // The tracks a rule picks from the library now, in a separate thread;
+    // none when the library can't be read
+    async fn rule_tracks(&self, query: Query) -> Option<library::RuleTracks> {
+        let (sources, hidden) = self.rule_library();
+        gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    // Where a rule finds its tracks, see `library::rule_tracks()`: the
+    // tracks in the music folders that aren't there or are left out aren't
+    // picked, as they don't show on the album pages, and `path:` looks into
+    // the folders that came through the portal by their paths outside
+    fn rule_library(&self) -> (library::SearchSources, Vec<PathBuf>) {
+        let imp = self.imp();
+        (
+            library::SearchSources::of_folders(&imp.settings),
+            imp.library_view.hidden_folders(),
+        )
     }
 
     // The tracks that a smart playlist made by the user picks from the
     // library now, in a separate thread, with the text of its rule; with
-    // none, why, for the toast that the caller shows if they're still
-    // wanted, see `ok_or_toast()`. The tracks in the music folders that
-    // aren't there or are left out aren't picked, as they don't show on
-    // the album pages. As for the built-in ones, what was heard of the
-    // track playing is saved first, when the rule goes by the play stats
+    // none, why, as for the built-in ones. As for them too, what was heard
+    // of the track playing is saved first, when the rule goes by the play
+    // stats
     pub(super) async fn user_smart_playlist_files(
         &self,
         name: &str,
@@ -58,15 +88,7 @@ impl Window {
         if query.rule_needs().stats {
             self.player().save_listen();
         }
-        let imp = self.imp();
-        let sources = library::SearchSources::of_folders(&imp.settings);
-        let hidden = imp.library_view.hidden_folders();
-        let tracks =
-            gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
-                .await
-                .ok()
-                .flatten();
-        let Some(tracks) = tracks else {
+        let Some(tracks) = self.rule_tracks(query).await else {
             return Err(i18n("Unable to open the smart playlist"));
         };
         if tracks.paths.is_empty() {
@@ -170,6 +192,8 @@ impl Window {
     }
 
     fn show_smart_playlist_dialog(&self, dialog: SmartPlaylistDialog) {
+        let (sources, hidden) = self.rule_library();
+        dialog.set_library(sources, hidden);
         dialog.connect_save(clone!(
             #[weak(rename_to = win)]
             self,
@@ -356,9 +380,9 @@ impl Window {
     }
 }
 
-// The smart playlists, made of the tracks the play stats pick when they're
-// shown. They play a snapshot in place of the queue, so they're never the
-// selected playlist
+// The built-in smart playlists, made of the tracks they pick by the play
+// stats when they're shown. They play a snapshot in place of the queue, so
+// they're never the selected playlist
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SmartPlaylist {
     RecentlyPlayed,
@@ -394,6 +418,22 @@ impl SmartPlaylist {
         }
     }
 
+    // The rule it picks its tracks by, as a smart playlist made by the user
+    // would, see `library::rule_tracks()`. None for Most Played, as a rule
+    // can't count the plays of a period yet: they're counted in the log of
+    // the play stats, see `play_stats::most_played()`
+    pub(crate) fn rule(self) -> Option<&'static str> {
+        match self {
+            SmartPlaylist::RecentlyPlayed => {
+                Some("has:played sort:played pick:-played limit:100 by:track")
+            }
+            SmartPlaylist::MostPlayed => None,
+            SmartPlaylist::NotHeardLately => {
+                Some("plays:3.. played:<-61d pick:-plays,played limit:100 by:track")
+            }
+        }
+    }
+
     // What it picks
     pub(crate) fn description(self) -> String {
         match self {
@@ -405,14 +445,15 @@ impl SmartPlaylist {
         }
     }
 
-    // Why it has no tracks
+    // Why it has no tracks. The two that go by their rules only pick the
+    // tracks the library has, which can be fewer than were heard, while it
+    // reads the music folders again or one isn't there
     fn empty_message(self) -> String {
         match self {
-            SmartPlaylist::RecentlyPlayed | SmartPlaylist::MostPlayed => {
-                i18n("No tracks played yet")
-            }
+            SmartPlaylist::RecentlyPlayed => i18n("No played tracks found in the library"),
+            SmartPlaylist::MostPlayed => i18n("No tracks played yet"),
             SmartPlaylist::NotHeardLately => {
-                i18n("No often played tracks have gone 2 months unheard yet")
+                i18n("No often played tracks in the library have gone 2 months unheard")
             }
         }
     }
@@ -809,6 +850,19 @@ mod tests {
             assert_eq!(SmartPlaylist::named(kind.name()), Some(kind));
         }
         assert_eq!(SmartPlaylist::named("favorites"), None);
+    }
+
+    // As `Query::to_text()` prints them, as Examples in the editor has two
+    #[test]
+    fn the_rules_of_the_smart_playlists_are_rules_as_they_are_saved() {
+        for kind in SmartPlaylist::ALL {
+            let Some(rule) = kind.rule() else {
+                continue;
+            };
+            let query = Query::parse(rule, Mode::Rule);
+            assert_eq!(rule_files::problem_of(&query), None, "{rule}");
+            assert_eq!(query.to_text(), rule);
+        }
     }
 
     #[test]

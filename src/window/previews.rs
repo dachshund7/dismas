@@ -123,7 +123,7 @@ impl Window {
                 if !win.shown_is_current(request) {
                     return;
                 }
-                let Some(files) = files else {
+                let Some(files) = win.ok_or_toast(files) else {
                     return;
                 };
                 win.set_shown_playlist(None);

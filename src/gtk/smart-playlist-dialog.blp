@@ -84,29 +84,73 @@ template $DismasSmartPlaylistDialog: Adw.Dialog {
             };
           }
 
+          // What the rule finds, in the place of the problem when it has
+          // none: how many tracks, and the names of the first ones; their
+          // text is set in the code
+          Revealer rule_found {
+            transition-type: slide_down;
+
+            child: Box {
+              orientation: vertical;
+              spacing: 2;
+              margin-top: 6;
+
+              Label found_label {
+                xalign: 0;
+                wrap: true;
+                wrap-mode: word_char;
+
+                styles [
+                  "caption",
+                ]
+              }
+
+              Label found_names_label {
+                xalign: 0;
+                wrap: true;
+                wrap-mode: word_char;
+                ellipsize: end;
+                lines: 2;
+
+                styles [
+                  "caption",
+                ]
+              }
+            };
+          }
+
           // The help on the rule, under its field rather than over it, where
           // it read as the help on the name, and a rule was typed as the
           // name; its text is set in the code
+          Label rule_help_label {
+            xalign: 0;
+            wrap: true;
+            wrap-mode: word_char;
+            margin-top: 6;
+
+            styles [
+              "caption",
+              "dim-label",
+            ]
+          }
+
+          // Under the help, rather than beside it, where two buttons left it
+          // little room in a narrow window
           Box {
+            halign: end;
             spacing: 6;
             margin-top: 6;
 
-            Label rule_help_label {
-              hexpand: true;
-              xalign: 0;
-              wrap: true;
-              wrap-mode: word_char;
-
-              styles [
-                "caption",
-                "dim-label",
-              ]
+            // Rules to start from, see `examples()`
+            MenuButton examples_button {
+              label: _("_Examples");
+              use-underline: true;
+              has-frame: false;
             }
 
             Button {
               label: _("Search Syntax");
               action-name: "win.search-syntax";
-              valign: center;
 
               styles [
                 "flat",

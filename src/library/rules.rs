@@ -20,21 +20,27 @@ use crate::{
     search_query::{self, Directives, Field, Kind, Limit, SortBy, SortKey, Unit},
 };
 
+// How many units `RuleTracks` names, for the editor to show what a rule
+// finds
+const NAMED_UNITS: usize = 3;
+
 // What a rule gives, see `rule_tracks()`
-#[allow(
-    dead_code,
-    reason = "the editor will say what a rule finds, and the queue will take in new arrivals"
-)]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuleTracks {
     // In the order they play
     pub(crate) paths: Vec<PathBuf>,
     // How many units it gives, see `Unit`, and how many units it matched,
-    // before the limit, with all their tracks: those of a whole album or a
-    // whole recording count, though only one of them matched
+    // before the limit
     pub(crate) units: usize,
     pub(crate) matched_units: usize,
-    pub(crate) matched_tracks: usize,
+    // How many of each are recordings of works, under `by:work` and
+    // `by:whole-work`, whose other units are tracks that aren't part of a
+    // work; none under the other units
+    pub(crate) works: usize,
+    pub(crate) matched_works: usize,
+    // The names of the first units it gives, in the order they play, up to
+    // `NAMED_UNITS`: an album's, a work's, or a track's title
+    pub(crate) names: Vec<String>,
     // How long the tracks it gives are, in seconds, as the limit counts
     // them, see `unit_lengths()`
     pub(crate) length: u64,
@@ -42,7 +48,9 @@ pub(crate) struct RuleTracks {
     // the tracks were read, see `seen`: a file of the library numbered past
     // it came in since. The numbers are on the files, so the tracks of a CUE
     // sheet go by the sheet's
+    #[allow(dead_code, reason = "the queue will take in new arrivals")]
     pub(crate) library_id: String,
+    #[allow(dead_code, reason = "the queue will take in new arrivals")]
     pub(crate) last_arrival: i64,
 }
 
@@ -128,8 +136,8 @@ fn read_rule(
         ..Default::default()
     };
     let directives = query.directives();
-    let paths = unit_paths(conn, &filter, directives.by, hidden)?;
-    units.found = read_units(conn, paths, &units.stats, reads_fields(directives))?;
+    let (paths, works) = unit_paths(conn, &filter, directives.by, hidden)?;
+    units.found = read_units(conn, paths, works, &units.stats, reads_fields(directives))?;
     let reads_dates = directives
         .sort
         .iter()
@@ -162,15 +170,19 @@ pub(crate) fn test_rule_paths(
     tests::rule_paths_of(paths, stats, rule, now)
 }
 
-// The units of the tracks the filter matches, see `Unit`, each with its
-// album and its tracks in their order, without the tracks in the `hidden`
-// folders
+// Units of tracks, see `Unit`, each with its album and its tracks in their
+// order
+type UnitPaths = Vec<(String, Vec<PathBuf>)>;
+
+// The units of the tracks the filter matches, without the tracks in the
+// `hidden` folders; and how many of them, from the first, are recordings of
+// works
 fn unit_paths(
     conn: &Connection,
     filter: &TrackFilter,
     by: Unit,
     hidden: &[PathBuf],
-) -> rusqlite::Result<Vec<(String, Vec<PathBuf>)>> {
+) -> rusqlite::Result<(UnitPaths, usize)> {
     let alone = |tracks: Vec<(String, PathBuf)>| {
         tracks
             .into_iter()
@@ -178,30 +190,39 @@ fn unit_paths(
             .collect::<Vec<_>>()
     };
     Ok(match by {
-        Unit::Track => alone(track_rows(conn, filter, hidden, Tracks::Matching)?),
-        Unit::Album => by_album(track_rows(conn, filter, hidden, Tracks::Matching)?),
-        Unit::WholeAlbum => by_album(track_rows(conn, filter, hidden, Tracks::OfMatchingAlbums)?),
+        Unit::Track => (
+            alone(track_rows(conn, filter, hidden, Tracks::Matching)?),
+            0,
+        ),
+        Unit::Album => (
+            by_album(track_rows(conn, filter, hidden, Tracks::Matching)?),
+            0,
+        ),
+        Unit::WholeAlbum => (
+            by_album(track_rows(conn, filter, hidden, Tracks::OfMatchingAlbums)?),
+            0,
+        ),
         Unit::Work | Unit::WholeWork => {
             // The recordings as the Works page counts them, which are
             // worked out over all the tracks of a work on an album
             let rows = query_work_rows(conn, filter, &[], hidden, Lengths::Skip)?;
             let whole = by == Unit::WholeWork;
-            let mut units: Vec<(String, Vec<PathBuf>)> =
-                listed_works(&rows, &mut RecordingDates::new(conn))
-                    .into_iter()
-                    .flat_map(|work| work.recordings)
-                    .filter(|recording| recording.matching)
-                    .map(|recording| {
-                        let rows: Vec<&WorkRow> = recording
-                            .rows
-                            .iter()
-                            .map(|&i| &rows[i])
-                            .filter(|row| whole || row.matching)
-                            .collect();
-                        let paths = rows.iter().map(|row| row.path.clone()).collect();
-                        (rows[0].album_id.clone(), paths)
-                    })
-                    .collect();
+            let mut units: UnitPaths = listed_works(&rows, &mut RecordingDates::new(conn))
+                .into_iter()
+                .flat_map(|work| work.recordings)
+                .filter(|recording| recording.matching)
+                .map(|recording| {
+                    let rows: Vec<&WorkRow> = recording
+                        .rows
+                        .iter()
+                        .map(|&i| &rows[i])
+                        .filter(|row| whole || row.matching)
+                        .collect();
+                    let paths = rows.iter().map(|row| row.path.clone()).collect();
+                    (rows[0].album_id.clone(), paths)
+                })
+                .collect();
+            let works = units.len();
             // A track that isn't part of a work is a unit of its own
             units.extend(alone(track_rows(
                 conn,
@@ -209,7 +230,7 @@ fn unit_paths(
                 hidden,
                 Tracks::MatchingWithoutWork,
             )?));
-            units
+            (units, works)
         }
     })
 }
@@ -273,8 +294,8 @@ fn track_rows(
 
 // The tracks of each album together, which `track_rows()` gives one
 // album after the other
-fn by_album(tracks: Vec<(String, PathBuf)>) -> Vec<(String, Vec<PathBuf>)> {
-    let mut albums: Vec<(String, Vec<PathBuf>)> = Vec::new();
+fn by_album(tracks: Vec<(String, PathBuf)>) -> UnitPaths {
+    let mut albums: UnitPaths = Vec::new();
     for (album, path) in tracks {
         match albums.last_mut() {
             Some((last, paths)) if *last == album => paths.push(path),
@@ -289,12 +310,17 @@ struct Found {
     album_id: String,
     // Its tracks, in the order of their album
     paths: Vec<PathBuf>,
+    // Whether it's a recording of a work, under `by:work` and
+    // `by:whole-work`, rather than a track that isn't part of one
+    work: bool,
     // The entry of its first track, see `sort::Entry`, and its fields when a
     // key reads them, see `reads_fields()`: a unit goes by its first
     // track's album, artist, composers, title, file name, disc and track
     // numbers and file's properties, as in the queue's sort
     first: SortEntry,
     fields: Option<String>,
+    // The title its first track's tags give, if any
+    title: Option<String>,
     // The earliest time one of its tracks was added, as the album grid
     // dates an album
     added: i64,
@@ -308,6 +334,17 @@ struct Found {
 }
 
 impl Found {
+    // What the editor names it by, as the pages show it: an album's or a
+    // work's name, or a track's title, or else its work or the title from
+    // its file's name, see `sort::Entry::heading`
+    fn name(&self, by: Unit) -> &str {
+        match by {
+            Unit::Album | Unit::WholeAlbum => &self.first.shown_album,
+            Unit::Work | Unit::WholeWork if self.work => &self.first.work_name,
+            _ => self.title.as_deref().unwrap_or(&self.first.heading),
+        }
+    }
+
     // The artist the shuffle keeps from coming twice in a row, as for the
     // tracks of the queue (`Track::shuffle_artist()`): the composers of a
     // movement, and the artist of any other track
@@ -354,11 +391,13 @@ fn field_number(field: Field) -> Option<&'static [FieldCode]> {
     }
 }
 
-// What the units are picked and sorted by, see `Found`, with the play stats
-// in `stats`, and the fields of their first tracks if `with_fields`
+// What the units are picked and sorted by, see `Found`, of which the first
+// `works` are recordings of works, with the play stats in `stats`, and the
+// fields of their first tracks if `with_fields`
 fn read_units(
     conn: &Connection,
-    units: Vec<(String, Vec<PathBuf>)>,
+    units: UnitPaths,
+    works: usize,
     stats: &PathStats,
     with_fields: bool,
 ) -> rusqlite::Result<Vec<Found>> {
@@ -367,7 +406,7 @@ fn read_units(
         Ok((row.get(0)?, row.get(1)?))
     };
     let mut firsts = conn.prepare(&format!(
-        "SELECT added, dismas_length(fields), {}, {} FROM tracks WHERE path = ?1",
+        "SELECT added, dismas_length(fields), {}, title, {} FROM tracks WHERE path = ?1",
         if with_fields { "fields" } else { "NULL" },
         sort_entries::COLUMNS
     ))?;
@@ -375,15 +414,23 @@ fn read_units(
         conn.prepare("SELECT added, dismas_length(fields) FROM tracks WHERE path = ?1")?;
     units
         .into_iter()
-        .map(|(album_id, paths)| {
-            let (first_track, fields, first) = firsts
-                .query_row([path_bytes(&paths[0])], |row| {
-                    Ok((track(row)?, row.get(2)?, sort_entries::entry(row, 3)?))
+        .enumerate()
+        .map(|(i, (album_id, paths))| {
+            let (first_track, fields, title, first) =
+                firsts.query_row([path_bytes(&paths[0])], |row| {
+                    Ok((
+                        track(row)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        sort_entries::entry(row, 4)?,
+                    ))
                 })?;
             let mut found = Found {
                 album_id,
+                work: i < works,
                 first,
                 fields,
+                title,
                 added: i64::MAX,
                 known_lengths: Vec::new(),
                 plays: 0,
@@ -481,7 +528,13 @@ impl Units {
         let mut tracks = RuleTracks {
             units: order.len(),
             matched_units: self.found.len(),
-            matched_tracks: self.found.iter().map(|unit| unit.paths.len()).sum(),
+            works: order.iter().filter(|&&unit| self.found[unit].work).count(),
+            matched_works: self.found.iter().filter(|unit| unit.work).count(),
+            names: order
+                .iter()
+                .take(NAMED_UNITS)
+                .map(|&unit| self.found[unit].name(directives.by).to_string())
+                .collect(),
             length: order
                 .iter()
                 .map(|&unit| self.lengths[unit].unwrap_or(0))
