@@ -685,6 +685,146 @@ fn the_relative_dates_and_the_play_stats_go_by_the_rules_time() {
     );
 }
 
+// Units that tie by the keys of `pick:` at the limit go in the order of
+// their albums, whose first tracks are read for it: the tracks are in the
+// library in another order
+#[test]
+fn units_that_tie_at_the_limit_go_by_the_order_of_their_albums() {
+    let rows = [
+        Row::new("C", 1),
+        Row::new("A", 1),
+        Row::new("B", 1),
+        Row::new("D", 1),
+    ];
+    heard(&[
+        (&rows[0], 2, NOW - DAY),
+        (&rows[1], 2, NOW - DAY),
+        (&rows[2], 2, NOW - DAY),
+        (&rows[3], 5, NOW - DAY),
+    ]);
+    let mut conn = library(&rows);
+    assert_eq!(
+        gives(&mut conn, "pick:-plays limit:2 by:track"),
+        ["D1", "A1"]
+    );
+}
+
+// A limit of a length passes over the units that don't fit, and goes on
+// with those that do, after units that tie and fit only in part
+#[test]
+fn a_limit_of_a_length_goes_on_past_units_that_do_not_fit() {
+    let rows = [
+        Row::new("A", 1).with(|row| row.length = Some(300)),
+        Row::new("C", 1),
+        Row::new("B", 1),
+        Row::new("D", 1).with(|row| row.length = Some(50)),
+        Row::new("E", 1).with(|row| row.length = Some(90)),
+    ];
+    heard(&[
+        (&rows[0], 5, NOW - DAY),
+        (&rows[1], 4, NOW - DAY),
+        (&rows[2], 4, NOW - DAY),
+        (&rows[3], 1, NOW - DAY),
+        (&rows[4], 0, NOW - DAY),
+    ]);
+    let mut conn = library(&rows);
+    // A doesn't fit in 3 minutes; of B and C, which tie, B fits first and
+    // leaves 80 seconds, which D fits in, and E doesn't
+    assert_eq!(
+        gives(&mut conn, "pick:-plays limit:3min by:track"),
+        ["B1", "D1"]
+    );
+}
+
+// When no unit fits in a limit of a length, the first of those that tie
+// first comes alone, in the order of their albums
+#[test]
+fn when_no_unit_fits_the_first_of_those_that_tie_comes_alone() {
+    let rows = [
+        Row::new("B", 1).with(|row| row.length = Some(300)),
+        Row::new("A", 1).with(|row| row.length = Some(300)),
+    ];
+    heard(&[(&rows[0], 2, NOW - DAY), (&rows[1], 2, NOW - DAY)]);
+    let mut conn = library(&rows);
+    assert_eq!(gives(&mut conn, "pick:-plays limit:1min by:track"), ["A1"]);
+}
+
+// Reading the first tracks of only the units that a limit can keep gives
+// what reading those of all the units gives, on a library where many
+// units tie by the keys, under each unit, limit and random order
+#[test]
+fn reading_the_units_a_limit_can_keep_gives_what_reading_all_gives() {
+    let mut rows = Vec::new();
+    for (album, tracks) in [("E", 3), ("B", 4), ("D", 2), ("A", 3), ("C", 4)] {
+        for track in 1..=tracks {
+            let row = Row::new(album, track).with(|row| {
+                row.added = i64::from(track % 2);
+                row.length = match (album, track) {
+                    ("A", 2) | ("D", _) => None,
+                    ("B", 1) => Some(900),
+                    (_, track) => Some(u64::from(track) * 70),
+                };
+            });
+            rows.push(if album == "B" || album == "C" {
+                row.movement(if album == "B" { "sonata" } else { "suite" }, "1", "X")
+            } else {
+                row
+            });
+        }
+    }
+    // Plays and last listens that many tracks share; some never heard
+    let stats: Vec<(&Row, u32, i64)> = rows
+        .iter()
+        .zip(0i64..)
+        .filter(|(_, i)| i % 4 != 3)
+        .map(|(row, i)| (row, (i % 3) as u32 + 1, NOW - (i % 2 + 1) * 70 * DAY))
+        .collect();
+    heard(&stats);
+    let mut conn = library(&rows);
+    let mut rules: Vec<String> = [
+        "pick:-plays limit:3",
+        "pick:-plays limit:1 sort:title",
+        "pick:-plays,played limit:4",
+        "pick:plays,-added limit:5 sort:-plays",
+        "pick:-played limit:2",
+        "pick:added limit:2",
+        "pick:-length limit:3",
+        "pick:-favorited limit:2",
+        "sort:-plays limit:3",
+        "limit:3",
+        "pick:-plays limit:7min",
+        "pick:added limit:10min",
+        "pick:-length limit:4min",
+        "pick:-plays limit:1min",
+        "has:played pick:-plays limit:3min sort:album",
+        "pick:-plays,random limit:3",
+        "pick:random limit:5min",
+        "pick:random limit:2 sort:title",
+        "pick:-plays,random limit:6min sort:shuffle",
+    ]
+    .iter()
+    .flat_map(|rule| ["track", "album", "whole-album", "work"].map(|by| format!("{rule} by:{by}")))
+    .collect();
+    rules.extend(
+        crate::window::SmartPlaylist::ALL
+            .iter()
+            .filter_map(|kind| kind.rule())
+            .map(ToString::to_string),
+    );
+    for rule in &rules {
+        let query = Query::parse(rule, Mode::Rule);
+        assert!(!query.has_errors(), "{rule}: {:?}", query.problems());
+        for seed in 0..10 {
+            let context = Context { now: NOW };
+            let mut rng = StdRng::seed_from_u64(seed);
+            let few = query_rule_tracks(&mut conn, &query, None, &[], context, &mut rng);
+            let mut rng = StdRng::seed_from_u64(seed);
+            let all = query_rule_tracks_among_all(&mut conn, &query, context, &mut rng);
+            assert_eq!(few.unwrap(), all.unwrap(), "{rule}, seed {seed}");
+        }
+    }
+}
+
 // More units than `read_firsts()` reads in one query, each sorted and
 // named by its own first track
 #[test]

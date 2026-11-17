@@ -76,27 +76,68 @@ pub(crate) fn rule_tracks(
     .ok()
 }
 
-pub(super) fn query_rule_tracks(
+pub(super) fn query_rule_tracks<R: Rng + ?Sized>(
     conn: &mut Connection,
     query: &Query,
     sources: Option<&SearchSources>,
     hidden: &[PathBuf],
     context: Context,
-    rng: &mut (impl Rng + ?Sized),
+    rng: &mut R,
+) -> rusqlite::Result<RuleTracks> {
+    carry_out(conn, query, sources, hidden, context, rng, Units::select)
+}
+
+// The tracks a rule gives when the first tracks of all the units it finds
+// are read, which `Units::select()` leaves out where they can't change what
+// it gives: for the tests, which check that they don't
+#[cfg(test)]
+pub(super) fn query_rule_tracks_among_all<R: Rng + ?Sized>(
+    conn: &mut Connection,
+    query: &Query,
+    context: Context,
+    rng: &mut R,
+) -> rusqlite::Result<RuleTracks> {
+    carry_out(conn, query, None, &[], context, rng, |_, _, _| {
+        Selection::All
+    })
+}
+
+// Carries out a rule, with `select` for the units whose first tracks are
+// read, see `Units::select()`
+fn carry_out<R: Rng + ?Sized>(
+    conn: &mut Connection,
+    query: &Query,
+    sources: Option<&SearchSources>,
+    hidden: &[PathBuf],
+    context: Context,
+    rng: &mut R,
+    select: impl FnOnce(&Units, &Directives, &mut R) -> Selection,
 ) -> rusqlite::Result<RuleTracks> {
     // One read, so that the tracks go with the last arrival number: a
     // chunk of the scan committed between the two would move the number
     // past files that aren't among the tracks. It ends before the units
-    // are put in order, which takes a while for many, as a read holds up
-    // the scan's writes where the database can't keep its log (WAL)
+    // are put in order by their first tracks, which takes a while for many,
+    // as a read holds up the scan's writes where the database can't keep
+    // its log (WAL); before it ends, they're only told apart by what's
+    // known of them without those
     let tx = conn.transaction()?;
-    let units = read_rule(&tx, query, sources, hidden, context)?;
+    let mut units = read_rule(&tx, query, sources, hidden, context)?;
+    let directives = query.directives();
+    let selection = select(&units, directives, rng);
+    units.keep(selection);
+    let first_paths: Vec<&Path> = units
+        .found
+        .iter()
+        .map(|unit| unit.paths[0].as_path())
+        .collect();
+    units.firsts = read_firsts(&tx, &first_paths, reads_fields(directives))?;
     tx.commit()?;
-    Ok(units.into_tracks(query.directives(), rng))
+    Ok(units.into_tracks(directives, rng))
 }
 
 // What carrying out a rule reads from the library, through `conn`, which
-// a transaction holds, so that it's all of one moment
+// a transaction holds, so that it's all of one moment, but the first
+// tracks of the units, see `First`
 fn read_rule(
     conn: &Connection,
     query: &Query,
@@ -118,6 +159,9 @@ fn read_rule(
         firsts: Vec::new(),
         dates: Vec::new(),
         lengths: Vec::new(),
+        matched_units: 0,
+        matched_works: 0,
+        picked: false,
         stats: Arc::clone(&reading.stats),
         now: context.now,
         library_id,
@@ -139,12 +183,8 @@ fn read_rule(
     let directives = query.directives();
     let paths = unit_paths(conn, &filter, directives.by, hidden)?;
     units.found = found_units(paths, &units.stats);
-    let first_paths: Vec<&Path> = units
-        .found
-        .iter()
-        .map(|unit| unit.paths[0].as_path())
-        .collect();
-    units.firsts = read_firsts(conn, &first_paths, reads_fields(directives))?;
+    units.matched_units = units.found.len();
+    units.matched_works = units.found.iter().filter(|unit| unit.work).count();
     let reads_dates = directives
         .keys()
         .any(|key| matches!(key.by, SortBy::Date(_) | SortBy::Artist));
@@ -359,6 +399,7 @@ fn by_album(tracks: Vec<TrackRow>) -> Vec<UnitPaths> {
 
 // A unit that a rule found, see `Unit`, with what it's picked and sorted by
 // that's known without reading its first track, see `First`
+#[derive(Default)]
 struct Found {
     album_id: String,
     // Its tracks, in the order of their album
@@ -549,6 +590,149 @@ fn unit_lengths(found: &[Found]) -> Vec<Option<u64>> {
     own.into_iter().map(|length| length.or(median)).collect()
 }
 
+// The units a rule can give, see `Units::select()`, by their places in
+// `found`
+enum Selection {
+    // All of them
+    All,
+    // Those it picks among, in the order of `found`
+    Among(Vec<usize>),
+    // Those it picked, in the order of `pick:`, see `Units::directed()`
+    Picked(Vec<usize>),
+}
+
+// The keys of `pick:` and of `sort:`, each going by the other when it's
+// left out
+fn pick_and_sort(directives: &Directives) -> (&[SortKey], &[SortKey]) {
+    let pick = if directives.pick.is_empty() {
+        &directives.sort
+    } else {
+        &directives.pick
+    };
+    let sort = if directives.sort.is_empty() {
+        &directives.pick
+    } else {
+        &directives.sort
+    };
+    (pick, sort)
+}
+
+// The keys before a random order, and the random order, which only comes
+// last
+fn split_random(keys: &[SortKey]) -> (&[SortKey], Option<SortBy>) {
+    match keys.split_last() {
+        Some((last, before)) if last.by.is_random() => (before, Some(last.by)),
+        _ => (keys, None),
+    }
+}
+
+// The field a key goes by, when the units can be put in order by it
+// without their first tracks, see `known_value()`
+fn known_field(key: &SortKey) -> Option<Field> {
+    match key.by {
+        SortBy::Field(field) if known_value(&Found::default(), None, field).is_some() => {
+            Some(field)
+        }
+        _ => None,
+    }
+}
+
+// The value of a field for a unit, with `length` its length, when it's
+// known without its first track; none for a field whose value is its first
+// track's, see `Units::value()`
+fn known_value(found: &Found, length: Option<u64>, field: Field) -> Option<Option<i64>> {
+    let value = match field {
+        Field::Plays => Some(i64::from(found.plays)),
+        Field::Played => found.played,
+        Field::Favorited => found.favorited,
+        Field::Added => Some(found.added),
+        Field::Length => length.and_then(|length| i64::try_from(length).ok()),
+        _ => return None,
+    };
+    Some(value)
+}
+
+// The places of the units in the order of their `ranks`, each group of
+// units that tie by them in the order `tied_order` gives it
+fn tied_in_order(
+    ranks: &[Vec<Rank>],
+    count: usize,
+    tied_order: impl FnMut(&[usize]) -> Vec<usize>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    tied_groups(ranks, &mut order)
+        .flat_map(tied_order)
+        .collect()
+}
+
+// Puts the places of the units in `order` in the order of their `ranks`,
+// and gives the groups of those that tie by them
+fn tied_groups<'a>(
+    ranks: &'a [Vec<Rank>],
+    order: &'a mut [usize],
+) -> impl Iterator<Item = &'a [usize]> {
+    order.sort_by(|&a, &b| sort::compare_ranks(ranks, a, b));
+    let order: &'a [usize] = order;
+    order.chunk_by(move |&a, &b| sort::compare_ranks(ranks, a, b).is_eq())
+}
+
+// The units that a limit can keep, in the order of their places, when
+// they're picked in the order of their `ranks`, and the units that tie go
+// in the order of their albums, which can't be known before their first
+// tracks are read: the groups of units that tie, one after the other,
+// until there are as many units as the limit says, the last group whole.
+// For a length, while the length left is known, a group that fits whole,
+// and a unit alone that fits; then the first group of units that doesn't
+// fit whole, which the order of their albums decides, and after it, the
+// units that fit in what was left before it, as no more can be left. A
+// limit that keeps nothing keeps the first unit, so the first group is
+// always kept. Exact, as a unit's ranks and album are each compared with
+// another's alone, so that the order the units kept are put in is the order
+// they have among all
+fn candidates(ranks: &[Vec<Rank>], limit: Limit, lengths: &[Option<u64>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lengths.len()).collect();
+    let groups = tied_groups(ranks, &mut order);
+    let length = |unit: usize| lengths[unit].unwrap_or(0);
+    let mut kept: Vec<usize> = Vec::new();
+    match limit {
+        Limit::Count(count) => {
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            for group in groups {
+                if kept.len() >= count {
+                    break;
+                }
+                kept.extend_from_slice(group);
+            }
+        }
+        Limit::Duration(seconds) => {
+            let mut left = seconds;
+            // The most that can be left, once what's left isn't known
+            let mut at_most = None;
+            for (i, group) in groups.enumerate() {
+                if let Some(at_most) = at_most {
+                    kept.extend(group.iter().filter(|&&unit| length(unit) <= at_most));
+                    continue;
+                }
+                let total = group
+                    .iter()
+                    .map(|&unit| length(unit))
+                    .fold(0, u64::saturating_add);
+                if total <= left {
+                    kept.extend_from_slice(group);
+                    left -= total;
+                } else if group.len() > 1 {
+                    kept.extend_from_slice(group);
+                    at_most = Some(left);
+                } else if i == 0 {
+                    kept.extend_from_slice(group);
+                }
+            }
+        }
+    }
+    kept.sort_unstable();
+    kept
+}
+
 // The units a rule found, with what they're picked and sorted by, see
 // `read_rule()`
 struct Units {
@@ -559,6 +743,13 @@ struct Units {
     dates: Vec<SortDates>,
     // See `unit_lengths()`
     lengths: Vec<Option<u64>>,
+    // How many units, and of them recordings of works, the rule matched, as
+    // `keep()` leaves out those it can't give
+    matched_units: usize,
+    matched_works: usize,
+    // Whether the units are those `pick:` and the limit keep, in their
+    // order, see `Selection::Picked`
+    picked: bool,
     stats: Arc<PathStats>,
     // For the shuffle, which goes by how long ago the tracks were heard
     now: i64,
@@ -568,14 +759,70 @@ struct Units {
 }
 
 impl Units {
+    // The units the directives can give, told apart only by what's known
+    // of them without their first tracks, see `known_value()`, as reading
+    // those and ranking by them takes most of the time when a rule finds
+    // many units. With a limit, and a `pick:` that goes by what's known
+    // alone, only the first tracks of the units it can keep are read: when
+    // a random order follows the keys, those it picks, as the units that tie
+    // by the keys then don't go in the order of their albums; and otherwise
+    // those it can keep whichever way that order puts the units that tie,
+    // see `candidates()`
+    fn select<R: Rng + ?Sized>(&self, directives: &Directives, rng: &mut R) -> Selection {
+        let Some(limit) = directives.limit else {
+            return Selection::All;
+        };
+        let (pick, _) = pick_and_sort(directives);
+        let (ranked, random) = split_random(pick);
+        let fields: Option<Vec<(Field, bool)>> = ranked
+            .iter()
+            .map(|key| Some((known_field(key)?, key.descending)))
+            .collect();
+        // The shuffle goes by the artists of the first tracks
+        let Some(fields) = fields.filter(|_| random != Some(SortBy::Shuffle)) else {
+            return Selection::All;
+        };
+        let all: Vec<usize> = (0..self.found.len()).collect();
+        let ranks: Vec<Vec<Rank>> = fields
+            .into_iter()
+            .map(|(field, descending)| self.field_ranks(&all, field, descending))
+            .collect();
+        // A plain random order, which reads no first track
+        if let Some(random) = random {
+            let order = tied_in_order(&ranks, all.len(), |tied| {
+                self.random_order(tied.to_vec(), random, rng)
+            });
+            return Selection::Picked(limited(order, limit, &self.lengths));
+        }
+        Selection::Among(candidates(&ranks, limit, &self.lengths))
+    }
+
+    // Keeps only the units of the selection, in its order, before their
+    // first tracks are read
+    fn keep(&mut self, selection: Selection) {
+        let (units, picked) = match selection {
+            Selection::All => return,
+            Selection::Among(units) => (units, false),
+            Selection::Picked(units) => (units, true),
+        };
+        let mut found = std::mem::take(&mut self.found);
+        self.found = units
+            .iter()
+            .map(|&unit| std::mem::take(&mut found[unit]))
+            .collect();
+        self.dates = units.iter().map(|&unit| self.dates[unit]).collect();
+        self.lengths = units.iter().map(|&unit| self.lengths[unit]).collect();
+        self.picked = picked;
+    }
+
     // The tracks of the units the directives give, see `directed()`
     fn into_tracks(mut self, directives: &Directives, rng: &mut (impl Rng + ?Sized)) -> RuleTracks {
         let order = self.directed(directives, rng);
         let mut tracks = RuleTracks {
             units: order.len(),
-            matched_units: self.found.len(),
+            matched_units: self.matched_units,
             works: order.iter().filter(|&&unit| self.found[unit].work).count(),
-            matched_works: self.found.iter().filter(|unit| unit.work).count(),
+            matched_works: self.matched_works,
             names: order
                 .iter()
                 .take(NAMED_UNITS)
@@ -610,21 +857,16 @@ impl Units {
     // The units the directives give, in the order they play. `pick:` and
     // `sort:` each go by the other when it's left out
     fn directed(&self, directives: &Directives, rng: &mut (impl Rng + ?Sized)) -> Vec<usize> {
-        let pick = if directives.pick.is_empty() {
-            &directives.sort
-        } else {
-            &directives.pick
-        };
-        let sort = if directives.sort.is_empty() {
-            &directives.pick
-        } else {
-            &directives.sort
-        };
+        let (pick, sort) = pick_and_sort(directives);
         let all: Vec<usize> = (0..self.found.len()).collect();
         let Some(limit) = directives.limit else {
             return self.order(&all, sort, rng);
         };
-        let picked = limited(self.order(&all, pick, rng), limit, &self.lengths);
+        let picked = if self.picked {
+            all
+        } else {
+            limited(self.order(&all, pick, rng), limit, &self.lengths)
+        };
         // As they were picked, so that a random order isn't drawn again
         if sort == pick {
             return picked;
@@ -641,10 +883,7 @@ impl Units {
         keys: &[SortKey],
         rng: &mut (impl Rng + ?Sized),
     ) -> Vec<usize> {
-        let (ranked, random) = match keys.split_last() {
-            Some((last, before)) if last.by.is_random() => (before, Some(last.by)),
-            _ => (keys, None),
-        };
+        let (ranked, random) = split_random(keys);
         let mut units =
             SortUnits::new(among.iter().map(|&unit| &self.firsts[unit].entry).collect());
         units.dates = among.iter().map(|&unit| self.dates[unit]).collect();
@@ -662,15 +901,10 @@ impl Units {
                 .map(|i| among[i])
                 .collect();
         };
-        let mut order: Vec<usize> = (0..among.len()).collect();
-        order.sort_by(|&a, &b| sort::compare_ranks(&ranks, a, b));
-        order
-            .chunk_by(|&a, &b| sort::compare_ranks(&ranks, a, b).is_eq())
-            .flat_map(|tied| {
-                let tied: Vec<usize> = tied.iter().map(|&i| among[i]).collect();
-                self.random_order(tied, random, rng)
-            })
-            .collect()
+        tied_in_order(&ranks, among.len(), |tied| {
+            let tied: Vec<usize> = tied.iter().map(|&i| among[i]).collect();
+            self.random_order(tied, random, rng)
+        })
     }
 
     // The ranks of the units `among` by a key, see `sort::Rank`, with
@@ -684,36 +918,31 @@ impl Units {
             SortBy::Title => queue(QueueSort::Title),
             SortBy::Date(kind) => queue(QueueSort::Date(kind)),
             SortBy::FileName => queue(QueueSort::FileName),
-            SortBy::Field(field) => {
-                let values: Vec<Option<i64>> =
-                    among.iter().map(|&unit| self.value(unit, field)).collect();
-                sort::ranks_by(&values, key.descending)
-            }
+            SortBy::Field(field) => self.field_ranks(among, field, key.descending),
             // Only last, and taken apart from the others, see `order()`
             SortBy::Random | SortBy::Shuffle => vec![Some(0); among.len()],
         }
     }
 
+    // The ranks of the units `among` by a field, see `value()`
+    fn field_ranks(&self, among: &[usize], field: Field, descending: bool) -> Vec<Rank> {
+        let values: Vec<Option<i64>> = among.iter().map(|&unit| self.value(unit, field)).collect();
+        sort::ranks_by(&values, descending)
+    }
+
     // The value of a field with numbers for a unit, if it has one: for the
     // play stats, its most played track's plays, and the last time one of
     // its tracks was heard or marked; the earliest time one was added; its
-    // length; and for the others, its first track's
+    // length, see `known_value()`; and for the others, its first track's
     fn value(&self, unit: usize, field: Field) -> Option<i64> {
-        let found = &self.found[unit];
-        match field {
-            Field::Plays => Some(i64::from(found.plays)),
-            Field::Played => found.played,
-            Field::Favorited => found.favorited,
-            Field::Added => Some(found.added),
-            Field::Length => self.lengths[unit].and_then(|length| i64::try_from(length).ok()),
-            _ => {
-                let codes = field_number(field)?;
-                field_values(self.firsts[unit].fields.as_deref()?, codes)
-                    .next()?
-                    .parse()
-                    .ok()
-            }
+        if let Some(value) = known_value(&self.found[unit], self.lengths[unit], field) {
+            return value;
         }
+        let codes = field_number(field)?;
+        field_values(self.firsts[unit].fields.as_deref()?, codes)
+            .next()?
+            .parse()
+            .ok()
     }
 
     // The `tied` units in a random order: each as likely as another, or as
