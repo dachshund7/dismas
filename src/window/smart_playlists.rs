@@ -49,11 +49,12 @@ impl Window {
     // none when the library can't be read, with why
     async fn rule_files(&self, query: Query) -> Result<Vec<gio::File>, String> {
         let (sources, hidden) = self.rule_library();
-        let tracks =
-            gio::spawn_blocking(move || library::rule_tracks(&query, Some(&sources), &hidden))
-                .await
-                .ok()
-                .flatten();
+        let tracks = gio::spawn_blocking(move || {
+            library::rule_tracks(&query, Some(&sources), &hidden, None)
+        })
+        .await
+        .ok()
+        .flatten();
         let Some(tracks) = tracks else {
             return Err(i18n("Unable to open the smart playlist"));
         };

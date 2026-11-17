@@ -56,13 +56,17 @@ pub(crate) struct RuleTracks {
 
 // The tracks a rule gives now, with `sources` for what its search needs
 // from the window; the tracks in the `hidden` folders are left out. None
-// when the library can't be read. This blocks
+// when the library can't be read, or when `stop` is set, from another
+// thread, while they're read, which stops reading them. Putting them in
+// order, once they're read, runs to its end, as it takes less time than
+// reading them. This blocks
 pub(crate) fn rule_tracks(
     query: &Query,
     sources: Option<&SearchSources>,
     hidden: &[PathBuf],
+    stop: Option<&Arc<AtomicBool>>,
 ) -> Option<RuleTracks> {
-    with_connection(|conn| {
+    let read = |conn: &mut Connection| {
         query_rule_tracks(
             conn,
             query,
@@ -71,8 +75,16 @@ pub(crate) fn rule_tracks(
             Context::now(),
             &mut rand::rng(),
         )
+    };
+    with_connection(|conn| match stop {
+        Some(stop) => stoppable(conn, stop, read),
+        None => read(conn),
     })
-    .inspect_err(|e| warn!("Unable to find the tracks of a smart playlist: {e}"))
+    .inspect_err(|e| {
+        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::OperationInterrupted) {
+            warn!("Unable to find the tracks of a smart playlist: {e}");
+        }
+    })
     .ok()
 }
 

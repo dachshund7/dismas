@@ -890,6 +890,36 @@ fn every_unit_goes_by_its_own_first_track() {
     assert_eq!(found.names, ["A1000 1", "A0999 1", "A0998 1"]);
 }
 
+// A rule stopped while its tracks are read stops with an error, and the
+// connection, which a thread keeps for its later queries, reads as before
+// afterwards, even after a query that panicked, see `stoppable()`
+#[test]
+fn a_stopped_rule_stops_and_its_connection_reads_on() {
+    // Enough tracks for SQLite to look at whether it was stopped
+    let rows: Vec<Row> = (0..300).map(|i| Row::new(&format!("A{i:03}"), 1)).collect();
+    let mut conn = library(&rows);
+    let stop = Arc::new(AtomicBool::new(true));
+    let query = Query::parse("by:track", Mode::Rule);
+    let stopped = stoppable(&mut conn, &stop, |conn| {
+        let mut rng = StdRng::seed_from_u64(0);
+        query_rule_tracks(conn, &query, None, &[], Context { now: NOW }, &mut rng)
+    });
+    assert_eq!(
+        stopped.unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted)
+    );
+    // The stop is still set, so a check left on the connection would stop
+    // these too
+    assert_eq!(run(&mut conn, "by:track").units, rows.len());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stoppable(&mut conn, &stop, |_| -> rusqlite::Result<()> {
+            panic!("a query that panics")
+        })
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(run(&mut conn, "by:track").units, rows.len());
+}
+
 // Times carrying out rules over a library of 50,000 tracks on 5,000
 // albums, each by an artist of its own, half of them movements of works
 // in five tracks, as a rule

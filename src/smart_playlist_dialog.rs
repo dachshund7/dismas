@@ -18,6 +18,10 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -103,12 +107,14 @@ mod imp {
         // Where the rule finds its tracks, see `set_library()`
         pub(crate) library: RefCell<(SearchSources, Vec<PathBuf>)>,
         // What the rule finds, see `find()`: the wait once typing stops,
-        // the number of the rule typed, which goes up each time it changes,
-        // so that what an older one found is dropped, whether its tracks are
-        // being found, and whether a rule typed since waits for that
+        // the number of the rule typed, which goes up each time it changes
+        // and as the editor closes, so that what an older one found is
+        // dropped, what stops finding
+        // the tracks of a rule while they're found, and whether a rule
+        // typed since waits for that to end
         pub(crate) find_wait: RefCell<Option<glib::SourceId>>,
         pub(crate) rule_number: Cell<u64>,
-        pub(crate) finding: Cell<bool>,
+        pub(crate) finding: RefCell<Option<Arc<AtomicBool>>>,
         pub(crate) find_again: Cell<bool>,
         // What screen readers were told it finds last
         pub(crate) announced_found: RefCell<Option<String>>,
@@ -152,6 +158,14 @@ mod imp {
         // Closing would lose the changed rule, see `rule_changed()`
         fn close_attempt(&self) {
             self.obj().ask_to_discard();
+        }
+
+        // Once the editor closes, what the rule finds isn't shown, and no
+        // more is found. A find that's stopped then still comes back to the
+        // editor, which it holds until it ends, see `find()`
+        fn closed(&self) {
+            self.obj().drop_finding();
+            self.parent_closed();
         }
     }
 }
@@ -395,10 +409,7 @@ impl SmartPlaylistDialog {
     // nothing, and its problem takes the place of what it finds
     fn find_later(&self) {
         let imp = self.imp();
-        imp.rule_number.set(imp.rule_number.get() + 1);
-        if let Some(id) = imp.find_wait.take() {
-            id.remove();
-        }
+        self.drop_finding();
         if !imp.rule_usable.get() {
             return;
         }
@@ -419,12 +430,14 @@ impl SmartPlaylistDialog {
     // Finds the tracks of the rule typed in the library, in a separate
     // thread, and says how many there are and how long they last, under the
     // rule, as the smart playlist would pick them now. One rule at a time,
-    // as a rule over a large library takes a while: a rule typed meanwhile
-    // waits for it. What was heard of the track playing isn't saved first,
-    // as it is when a smart playlist is shown, so it counts once it ends
+    // as a rule over a large library takes a while: a change of the rule
+    // stops finding the tracks of the one before, and the rule typed waits
+    // for that to end. What was heard of the track playing isn't saved
+    // first, as it is when a smart playlist is shown, so it counts once it
+    // ends
     fn find(&self) {
         let imp = self.imp();
-        if imp.finding.get() {
+        if imp.finding.borrow().is_some() {
             imp.find_again.set(true);
             return;
         }
@@ -434,19 +447,20 @@ impl SmartPlaylistDialog {
         let by = query.directives().by;
         let number = imp.rule_number.get();
         let (sources, hidden) = imp.library.borrow().clone();
-        imp.finding.set(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        imp.finding.replace(Some(Arc::clone(&stop)));
         glib::spawn_future_local(clone!(
             #[weak(rename_to = dialog)]
             self,
             async move {
                 let found = gio::spawn_blocking(move || {
-                    library::rule_tracks(&query, Some(&sources), &hidden)
+                    library::rule_tracks(&query, Some(&sources), &hidden, Some(&stop))
                 })
                 .await
                 .ok()
                 .flatten();
                 let imp = dialog.imp();
-                imp.finding.set(false);
+                imp.finding.replace(None);
                 if imp.rule_number.get() == number {
                     dialog.show_found(by, found.as_ref());
                 }
@@ -455,6 +469,22 @@ impl SmartPlaylistDialog {
                 }
             }
         ));
+    }
+
+    // Drops what the rule typed finds, as it changed or the editor closed:
+    // finding its tracks stops, if they're being found, and what's found
+    // isn't shown, see `find()`, and nothing is found after it, nor once
+    // typing stops
+    fn drop_finding(&self) {
+        let imp = self.imp();
+        imp.rule_number.set(imp.rule_number.get() + 1);
+        imp.find_again.set(false);
+        if let Some(stop) = &*imp.finding.borrow() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(id) = imp.find_wait.take() {
+            id.remove();
+        }
     }
 
     // Says what the rule finds, `None` when the library couldn't be read.

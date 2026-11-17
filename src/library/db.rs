@@ -142,6 +142,39 @@ pub(super) fn with_connection<T>(
     })
 }
 
+// SQLite looks at whether a query was stopped, see `stoppable()`, each
+// time a statement has taken this many more steps. Looking this often
+// costs nothing that `time_rules` measures
+const STEPS_BETWEEN_CHECKS: std::ffi::c_int = 1000;
+
+// Runs `query` with `conn`, and once `stop` is set, from another thread,
+// the statement running then or the next one fails with
+// `ErrorCode::OperationInterrupted`. Work done between two statements runs
+// to the next one, and work after the last one to its end
+pub(super) fn stoppable<T>(
+    conn: &mut Connection,
+    stop: &Arc<AtomicBool>,
+    query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    // A thread keeps its connection for its later queries, so the check is
+    // taken off it again, even when the query panics
+    struct Checked<'a>(&'a mut Connection);
+    impl Drop for Checked<'_> {
+        fn drop(&mut self) {
+            if let Err(e) = self.0.progress_handler(0, None::<fn() -> bool>) {
+                warn!("Unable to stop checking whether a query was stopped: {e}");
+            }
+        }
+    }
+    let stop = Arc::clone(stop);
+    conn.progress_handler(
+        STEPS_BETWEEN_CHECKS,
+        Some(move || stop.load(Ordering::Relaxed)),
+    )?;
+    let checked = Checked(conn);
+    query(&mut *checked.0)
+}
+
 // A query of the UI, which gives nothing when it fails, as being unable to
 // do `what`
 pub(super) fn query_or_default<T: Default>(
