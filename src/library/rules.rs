@@ -115,6 +115,7 @@ fn read_rule(
     };
     let mut units = Units {
         found: Vec::new(),
+        firsts: Vec::new(),
         dates: Vec::new(),
         lengths: Vec::new(),
         stats: Arc::clone(&reading.stats),
@@ -137,7 +138,13 @@ fn read_rule(
     };
     let directives = query.directives();
     let paths = unit_paths(conn, &filter, directives.by, hidden)?;
-    units.found = read_units(conn, paths, &units.stats, reads_fields(directives))?;
+    units.found = found_units(paths, &units.stats);
+    let first_paths: Vec<&Path> = units
+        .found
+        .iter()
+        .map(|unit| unit.paths[0].as_path())
+        .collect();
+    units.firsts = read_firsts(conn, &first_paths, reads_fields(directives))?;
     let reads_dates = directives
         .keys()
         .any(|key| matches!(key.by, SortBy::Date(_) | SortBy::Artist));
@@ -351,6 +358,7 @@ fn by_album(tracks: Vec<TrackRow>) -> Vec<UnitPaths> {
 }
 
 // A unit that a rule found, see `Unit`, with what it's picked and sorted by
+// that's known without reading its first track, see `First`
 struct Found {
     album_id: String,
     // Its tracks, in the order of their album
@@ -358,14 +366,6 @@ struct Found {
     // Whether it's a recording of a work, under `by:work` and
     // `by:whole-work`, rather than a track that isn't part of one
     work: bool,
-    // The entry of its first track, see `sort::Entry`, and its fields when a
-    // key reads them, see `reads_fields()`: a unit goes by its first
-    // track's album, artist, composers, title, file name, disc and track
-    // numbers and file's properties, as in the queue's sort
-    first: SortEntry,
-    fields: Option<String>,
-    // The title its first track's tags give, if any
-    title: Option<String>,
     // The earliest time one of its tracks was added, as the album grid
     // dates an album, and the lengths of its tracks that are known
     added: i64,
@@ -377,18 +377,19 @@ struct Found {
     favorited: Option<i64>,
 }
 
-impl Found {
-    // What the editor names it by, as the pages show it: an album's or a
-    // work's name, or a track's title, or else its work or the title from
-    // its file's name, see `sort::Entry::heading`
-    fn name(&self, by: Unit) -> &str {
-        match by {
-            Unit::Album | Unit::WholeAlbum => &self.first.shown_album,
-            Unit::Work | Unit::WholeWork if self.work => &self.first.work_name,
-            _ => self.title.as_deref().unwrap_or(&self.first.heading),
-        }
-    }
+// The first track of a unit, as the units are picked and sorted by it
+struct First {
+    // Its entry, see `sort::Entry`, and its fields when a key reads them,
+    // see `reads_fields()`: a unit goes by its first track's album, artist,
+    // composers, title, file name, disc and track numbers and file's
+    // properties, as in the queue's sort
+    entry: SortEntry,
+    fields: Option<String>,
+    // The title its tags give, if any
+    title: Option<String>,
+}
 
+impl First {
     // The artist the shuffle keeps from coming twice in a row, as for the
     // tracks of the queue (`Track::shuffle_artist()`): the composers of a
     // movement, and the artist of any other track
@@ -396,16 +397,16 @@ impl Found {
         let movement = self.fields.as_deref().is_some_and(|fields| {
             field_values(fields, &[FieldCode::Is]).any(|flag| flag == Flag::Movement.name())
         });
-        if movement && !self.first.composers.is_empty() {
+        if movement && !self.entry.composers.is_empty() {
             Some(
-                self.first
+                self.entry
                     .composers
                     .iter()
                     .map(|composer| &composer.name)
                     .join(", "),
             )
         } else {
-            self.first.artist.clone()
+            self.entry.artist.clone()
         }
     }
 }
@@ -431,18 +432,8 @@ fn field_number(field: Field) -> Option<&'static [FieldCode]> {
 }
 
 // What the units are picked and sorted by, see `Found`, with the play stats
-// in `stats`, and the fields of their first tracks if `with_fields`
-fn read_units(
-    conn: &Connection,
-    units: Vec<UnitPaths>,
-    stats: &PathStats,
-    with_fields: bool,
-) -> rusqlite::Result<Vec<Found>> {
-    let mut firsts = conn.prepare(&format!(
-        "SELECT {}, title, {} FROM tracks WHERE path = ?1",
-        if with_fields { "fields" } else { "NULL" },
-        sort_entries::COLUMNS
-    ))?;
+// in `stats`
+fn found_units(units: Vec<UnitPaths>, stats: &PathStats) -> Vec<Found> {
     units
         .into_iter()
         .map(
@@ -453,15 +444,9 @@ fn read_units(
                  added,
                  known_lengths,
              }| {
-                let (fields, title, first) = firsts.query_row([path_bytes(&paths[0])], |row| {
-                    Ok((row.get(0)?, row.get(1)?, sort_entries::entry(row, 2)?))
-                })?;
                 let mut found = Found {
                     album_id,
                     work,
-                    first,
-                    fields,
-                    title,
                     added,
                     known_lengths,
                     plays: 0,
@@ -479,9 +464,56 @@ fn read_units(
                     }
                 }
                 found.paths = paths;
-                Ok(found)
+                found
             },
         )
+        .collect()
+}
+
+// How many tracks `read_firsts()` reads in one query, well under the
+// 32,766 values SQLite takes in one
+const FIRSTS_PER_QUERY: usize = 500;
+
+// The first tracks of units, at `paths`, in their order, with their fields
+// if `with_fields`. They're read a few hundred in each query: a query for
+// each one took a tenth of the time of a rule over 50,000 tracks one by
+// one. Each track is in a single unit, so no path comes twice
+fn read_firsts(
+    conn: &Connection,
+    paths: &[&Path],
+    with_fields: bool,
+) -> rusqlite::Result<Vec<First>> {
+    let places: HashMap<&Path, usize> = paths.iter().zip(0..).map(|(&path, i)| (path, i)).collect();
+    let mut firsts: Vec<Option<First>> =
+        std::iter::repeat_with(|| None).take(paths.len()).collect();
+    for chunk in paths.chunks(FIRSTS_PER_QUERY) {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {}, title, {} FROM tracks WHERE path IN ({})",
+            if with_fields { "fields" } else { "NULL" },
+            sort_entries::COLUMNS,
+            placeholders(chunk.len()),
+        ))?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk.iter().map(|path| path_bytes(path))),
+            |row| {
+                Ok(First {
+                    fields: row.get(0)?,
+                    title: row.get(1)?,
+                    entry: sort_entries::entry(row, 2)?,
+                })
+            },
+        )?;
+        for first in rows {
+            let first = first?;
+            if let Some(&i) = places.get(first.entry.path.as_path()) {
+                firsts[i] = Some(first);
+            }
+        }
+    }
+    // As a query for one track gave no row
+    firsts
+        .into_iter()
+        .map(|first| first.ok_or(rusqlite::Error::QueryReturnedNoRows))
         .collect()
 }
 
@@ -521,6 +553,8 @@ fn unit_lengths(found: &[Found]) -> Vec<Option<u64>> {
 // `read_rule()`
 struct Units {
     found: Vec<Found>,
+    // The first track of each unit
+    firsts: Vec<First>,
     // The dates of the album of each unit, if a key reads them
     dates: Vec<SortDates>,
     // See `unit_lengths()`
@@ -545,7 +579,7 @@ impl Units {
             names: order
                 .iter()
                 .take(NAMED_UNITS)
-                .map(|&unit| self.found[unit].name(directives.by).to_string())
+                .map(|&unit| self.name(unit, directives.by).to_string())
                 .collect(),
             length: order
                 .iter()
@@ -559,6 +593,18 @@ impl Units {
             tracks.paths.append(&mut self.found[unit].paths);
         }
         tracks
+    }
+
+    // What the editor names a unit by, as the pages show it: an album's or
+    // a work's name, or a track's title, or else its work or the title from
+    // its file's name, see `sort::Entry::heading`
+    fn name(&self, unit: usize, by: Unit) -> &str {
+        let first = &self.firsts[unit];
+        match by {
+            Unit::Album | Unit::WholeAlbum => &first.entry.shown_album,
+            Unit::Work | Unit::WholeWork if self.found[unit].work => &first.entry.work_name,
+            _ => first.title.as_deref().unwrap_or(&first.entry.heading),
+        }
     }
 
     // The units the directives give, in the order they play. `pick:` and
@@ -599,7 +645,8 @@ impl Units {
             Some((last, before)) if last.by.is_random() => (before, Some(last.by)),
             _ => (keys, None),
         };
-        let mut units = SortUnits::new(among.iter().map(|&unit| &self.found[unit].first).collect());
+        let mut units =
+            SortUnits::new(among.iter().map(|&unit| &self.firsts[unit].entry).collect());
         units.dates = among.iter().map(|&unit| self.dates[unit]).collect();
         let mut ranks: Vec<Vec<Rank>> = ranked
             .iter()
@@ -661,7 +708,7 @@ impl Units {
             Field::Length => self.lengths[unit].and_then(|length| i64::try_from(length).ok()),
             _ => {
                 let codes = field_number(field)?;
-                field_values(found.fields.as_deref()?, codes)
+                field_values(self.firsts[unit].fields.as_deref()?, codes)
                     .next()?
                     .parse()
                     .ok()
@@ -687,12 +734,15 @@ impl Units {
         let mut units = Vec::new();
         let mut entries = Vec::new();
         for &unit in &tied {
-            let found = &self.found[unit];
-            for (i, path) in found.paths.iter().enumerate() {
+            for (i, path) in self.found[unit].paths.iter().enumerate() {
                 units.push(unit);
                 entries.push(shuffle::Entry {
                     continues_work: i > 0,
-                    artist: if i == 0 { found.shuffle_artist() } else { None },
+                    artist: if i == 0 {
+                        self.firsts[unit].shuffle_artist()
+                    } else {
+                        None
+                    },
                     stats: self.stats.heard.get(path).copied(),
                 });
             }

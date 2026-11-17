@@ -685,11 +685,32 @@ fn the_relative_dates_and_the_play_stats_go_by_the_rules_time() {
     );
 }
 
+// More units than `read_firsts()` reads in one query, each sorted and
+// named by its own first track
+#[test]
+fn every_unit_goes_by_its_own_first_track() {
+    let count = 2 * u32::try_from(FIRSTS_PER_QUERY).unwrap() + 1;
+    let rows: Vec<Row> = (0..count)
+        .map(|i| Row::new(&format!("A{i:04}"), 1))
+        .collect();
+    let mut conn = library(&rows);
+    let found = run(&mut conn, "sort:-title by:track");
+    let backwards: Vec<String> = rows
+        .iter()
+        .rev()
+        .map(|row| format!("{}1", row.album))
+        .collect();
+    assert_eq!(names(&found), backwards);
+    assert_eq!(found.names, ["A1000 1", "A0999 1", "A0998 1"]);
+}
+
 // Times carrying out rules over a library of 50,000 tracks on 5,000
 // albums, each by an artist of its own, half of them movements of works
 // in five tracks, as a rule
 // without a limit reads every track, and the new arrivals carry out the
-// rule over the whole library after each scan:
+// rule over the whole library after each scan. Then the built-in smart
+// playlists' rules, with 10,000 of the tracks heard, as after years of
+// listening, as theirs match every track that was heard:
 //   cargo test --release time_rules -- --ignored --nocapture
 #[test]
 #[ignore]
@@ -730,15 +751,33 @@ fn time_rules() {
         "pick:shuffle limit:2h by:track",
         "pick:-added limit:50 sort:album by:whole-album",
     ] {
-        let mut times: Vec<std::time::Duration> = (0..5)
-            .map(|seed| {
-                let start = std::time::Instant::now();
-                let found = run_seeded(&mut conn, text, seed);
-                assert!(!found.paths.is_empty());
-                start.elapsed()
-            })
-            .collect();
-        times.sort();
-        println!("{text}: {:.0} ms", times[2].as_secs_f64() * 1000.0);
+        time_rule(&mut conn, text);
     }
+    // Each heard from 1 to 12 times, last over the two years before
+    let stats: Vec<(&Row, u32, i64)> = rows
+        .iter()
+        .step_by(5)
+        .zip(0i64..)
+        .map(|(row, n)| (row, (n % 12) as u32 + 1, NOW - (n * 7919 % 730) * DAY))
+        .collect();
+    heard(&stats);
+    for kind in crate::window::SmartPlaylist::ALL {
+        if let Some(rule) = kind.rule() {
+            time_rule(&mut conn, rule);
+        }
+    }
+}
+
+// Prints the median time of five runs of a rule, see `time_rules()`
+fn time_rule(conn: &mut rusqlite::Connection, text: &str) {
+    let mut times: Vec<std::time::Duration> = (0..5)
+        .map(|seed| {
+            let start = std::time::Instant::now();
+            let found = run_seeded(conn, text, seed);
+            assert!(!found.paths.is_empty());
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("{text}: {:.0} ms", times[2].as_secs_f64() * 1000.0);
 }
