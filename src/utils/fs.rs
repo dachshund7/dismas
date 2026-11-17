@@ -84,6 +84,67 @@ fn not_a_regular_file() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
 }
 
+// Renames a file, but not over another, which fails as `AlreadyExists`: a
+// rename takes the place of a file at the new name without a word, and a
+// playlist can take the name after it was checked, as from another window
+// or a folder kept in sync. Where the kernel or the filesystem
+// can't rename without replacing, the new name is looked for just before
+#[cfg(target_os = "linux")]
+pub(crate) fn rename_without_replacing(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = |path: &std::path::Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are C strings that outlive the call
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            c_from.as_ptr(),
+            libc::AT_FDCWD,
+            c_to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    // ENOSYS before Linux 3.15, EPERM from a seccomp filter that doesn't
+    // know the call, EINVAL from a filesystem that can't
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS | libc::EPERM | libc::EINVAL)
+    ) {
+        return rename_after_looking(from, to);
+    }
+    Err(error)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn rename_without_replacing(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    rename_after_looking(from, to)
+}
+
+pub(super) fn rename_after_looking(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 // Whether a file is an audio track, guessing from its name only, which is
 // much faster than looking at its contents when scanning a whole library
 pub(crate) fn is_audio_path(path: &std::path::Path) -> bool {

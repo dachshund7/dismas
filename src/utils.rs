@@ -457,6 +457,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_never_takes_the_place_of_another_file() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        let (mix, trip) = (dir.join("Mix.m3u8"), dir.join("Road Trip.m3u8"));
+        std::fs::write(&mix, "mix").unwrap();
+        std::fs::write(&trip, "trip").unwrap();
+        // As where the kernel or the filesystem can't refuse it, too
+        for rename in [rename_without_replacing, fs::rename_after_looking] {
+            let taken = rename(&mix, &trip).unwrap_err();
+            assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read_to_string(&mix).unwrap(), "mix");
+            assert_eq!(std::fs::read_to_string(&trip).unwrap(), "trip");
+        }
+        let road = dir.join("Road.m3u8");
+        rename_without_replacing(&mix, &road).unwrap();
+        assert_eq!(std::fs::read_to_string(&road).unwrap(), "mix");
+        assert!(!mix.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn writes_hashes_as_before() {
         use sha2::{Digest, Sha256};
 

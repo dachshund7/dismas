@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Renaming a playlist replaced a playlist that took the new name while
+  the name was typed, such as one made in another window or synced in,
+  which was lost
+
 ### Removed
 
 ## [2026.11.2] - 2026-11-09

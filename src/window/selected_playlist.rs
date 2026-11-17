@@ -660,7 +660,7 @@ impl Window {
     fn rename_playlist(&self, name: &str, new_name: &str) {
         if let Err(e) = playlists::rename(name, new_name) {
             log::warn!("Unable to rename the playlist '{name}': {e}");
-            self.add_toast(i18n("Unable to rename the playlist"));
+            self.add_toast(naming_error(&e, i18n("Unable to rename the playlist")));
             return;
         }
         ResumePoints::update(&self.imp().settings, |points| {
@@ -949,6 +949,17 @@ impl ReplacedQueue {
 pub(super) fn loses_tracks(queue: &[gio::File], files: &[gio::File]) -> bool {
     let kept: HashSet<glib::GString> = files.iter().map(FileExt::uri).collect();
     queue.iter().any(|file| !kept.contains(&file.uri()))
+}
+
+// What the toast says when a playlist couldn't be renamed: `unable`,
+// unless another playlist took the name after the name dialog checked it,
+// which the toast says as the dialog would have. That playlist is kept
+pub(super) fn naming_error(error: &std::io::Error, unable: String) -> String {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        i18n("A playlist with this name already exists")
+    } else {
+        unable
+    }
 }
 
 #[cfg(test)]

@@ -166,7 +166,7 @@ pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
 
 fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let path = |dir: &Path, name: &str| path_in(dir, name).ok_or_else(|| invalid_name(name));
-    std::fs::rename(path(dir, name)?, path(dir, new_name)?)?;
+    utils::rename_without_replacing(&path(dir, name)?, &path(dir, new_name)?)?;
 
     let unshuffled_dir = dir.join("unshuffled");
     let unshuffled = path(&unshuffled_dir, name)?;
@@ -1928,6 +1928,15 @@ mod tests {
         rename_in(&dir, "Road Trip", "Old").unwrap();
         assert!(path_in(&dir, "Old").unwrap().is_file());
         assert!(!path_in(&unshuffled_dir, "Old").unwrap().is_file());
+
+        // Not over a playlist that took the name after it was checked, as
+        // from another window, which keeps its tracks and its order
+        write_path(&path_in(&dir, "Mix").unwrap(), &[]).unwrap();
+        write_path(&path_in(&unshuffled_dir, "Mix").unwrap(), &[]).unwrap();
+        let taken = rename_in(&dir, "Old", "Mix").unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(path_in(&dir, "Old").unwrap().is_file());
+        assert!(path_in(&unshuffled_dir, "Mix").unwrap().is_file());
 
         std::fs::remove_dir_all(dir).unwrap();
     }
