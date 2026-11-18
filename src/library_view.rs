@@ -38,7 +38,9 @@ use crate::{
         self, Album, AlbumSort, Counted, Favorites, ScanEvent, ScanResult, SelectionKey,
         ThumbnailUpdate, TrackFilter,
     },
-    play_stats, utils,
+    play_stats,
+    search_query::{Field, IsFlag, Mode, Query, Unit},
+    utils,
     work_sections::{WorkSectionModel, same_section_of},
     zoom::{self, Zoom},
     zoom_row::ZoomRow,
@@ -98,6 +100,52 @@ impl LibraryItems {
             (LibraryPage::Works, _) => Self::Works,
         }
     }
+}
+
+// The rule that Save Search as Smart Playlist… opens the editor with: the
+// search typed, `search`, with the composer and the performer picked, by
+// their names, the favorites the heart shows, if it's on, and what the
+// page plays, so that the smart playlist plays what the page shows. The
+// picks go by keys, `composer_key()`, but equal keys give names that are
+// equal once the search folds them, so `composer:=` on the name never
+// finds less than the pick. The Works page shows only the tracks that are
+// part of a work, while `by:whole-work` also takes each other track that
+// the rule matches, on its own, so the Works page's rule has `has:work`
+// too. None while nothing is searched for or picked,
+// as the rule would be every track, or while the search has an error, as
+// printing it drops the term with the error, and the rule would find more.
+// Not carried over: the order the grid is sorted in, as the rule plays in
+// the albums' order, and on the Works page, a work that the heart shows
+// for an arrangement listed under it, which `is:favorite-work` doesn't
+// count for the work
+pub(crate) fn search_rule(
+    search: &str,
+    composer: Option<&str>,
+    performer: Option<&str>,
+    heart: bool,
+    items: LibraryItems,
+) -> Option<String> {
+    let search = Query::parse(search, Mode::Search);
+    if search.has_errors()
+        || (search.matches_all() && composer.is_none() && performer.is_none() && !heart)
+    {
+        return None;
+    }
+    let (by, favorites) = match items {
+        LibraryItems::Albums => (Unit::WholeAlbum, IsFlag::FavoriteAlbum),
+        LibraryItems::Tracks => (Unit::Track, IsFlag::Favorite),
+        LibraryItems::Works => (Unit::WholeWork, IsFlag::FavoriteWork),
+    };
+    let mut parts = vec![search];
+    parts.extend(composer.map(|name| Query::equals(Field::Composer, name)));
+    parts.extend(performer.map(|name| Query::equals(Field::Performer, name)));
+    if heart {
+        parts.push(Query::flag(favorites));
+    }
+    if items == LibraryItems::Works {
+        parts.push(Query::has(Field::Work));
+    }
+    Some(Query::rule_of_all(&parts, by))
 }
 
 // What Play a Random … picks from on the page shown, see
@@ -204,9 +252,9 @@ mod imp {
         pub(crate) page: Cell<LibraryPage>,
         #[property(get)]
         pub(crate) has_works: Cell<bool>,
-        // The section of the main menu with Play a Random …, whose one item
-        // names what the page shows
-        pub(crate) random_menu: gio::Menu,
+        // The section of the main menu with Play a Random …, whose item
+        // names what the page shows, and Save Search as Smart Playlist…
+        pub(crate) page_menu: gio::Menu,
         // The step the covers of the grid and of the works are zoomed to,
         // which the cells follow
         #[property(get)]
@@ -408,10 +456,14 @@ mod imp {
             self.zoom_row.set_action_prefix("library");
             let obj = self.obj();
             obj.update_random_item();
+            self.page_menu.append(
+                Some(&i18n("Save Search as S_mart Playlist…")),
+                Some("library.save-search"),
+            );
             crate::utils::setup_primary_menu_button(
                 &self.menu_button,
                 Some(&self.zoom_row),
-                Some(self.random_menu.upcast_ref()),
+                Some(self.page_menu.upcast_ref()),
             );
 
             obj.setup_grid();
@@ -441,6 +493,11 @@ mod imp {
                     // Add or play the tracks of the selected albums
                     Signal::builder("add-albums").build(),
                     Signal::builder("play-albums").build(),
+                    // Save Search as Smart Playlist…, with the rule to open
+                    // the editor with, see `search_rule()`
+                    Signal::builder("save-search")
+                        .param_types([String::static_type()])
+                        .build(),
                     // The menu of a work of the list, at a point of its
                     // row; the object holds its `library::WorkInfo`
                     Signal::builder("work-menu-requested")
@@ -572,6 +629,17 @@ impl LibraryView {
             "play-albums",
             false,
             glib::closure_local!(move |view: &Self| f(view)),
+        )
+    }
+
+    pub(crate) fn connect_save_search<F: Fn(&Self, &str) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_closure(
+            "save-search",
+            false,
+            glib::closure_local!(move |view: &Self, rule: &str| f(view, rule)),
         )
     }
 
@@ -724,6 +792,21 @@ impl LibraryView {
             ));
             actions.add_action(&action);
         }
+        // Off while nothing is searched for, or the search has an error,
+        // which is looked at as the menu that has it opens, see
+        // `setup_save_search()`
+        let save_search = gio::SimpleAction::new("save-search", None);
+        save_search.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _| {
+                if let Some(rule) = this.saved_search_rule() {
+                    this.emit_by_name::<()>("save-search", &[&rule]);
+                }
+            }
+        ));
+        actions.add_action(&save_search);
+        self.setup_save_search(&save_search);
         self.insert_action_group("library", Some(actions));
 
         // Picking what to sort by also picks the direction that suits it;
@@ -1405,16 +1488,53 @@ impl LibraryView {
         }
     }
 
-    // Names what Play a Random … plays on the page shown
+    // Names what Play a Random … plays on the page shown, the first item of
+    // its section
     fn update_random_item(&self) {
         let label = match self.items() {
             LibraryItems::Albums => i18n("Play a _Random Album"),
             LibraryItems::Tracks => i18n("Play a _Random Track"),
             LibraryItems::Works => i18n("Play a _Random Work"),
         };
-        let menu = &self.imp().random_menu;
-        menu.remove_all();
-        menu.append(Some(&label), Some("win.play-random"));
+        let menu = &self.imp().page_menu;
+        if menu.n_items() > 0 {
+            menu.remove(0);
+        }
+        menu.insert(0, Some(&label), Some("win.play-random"));
+    }
+
+    // The rule of Save Search as Smart Playlist…, see `search_rule()`: what
+    // the search, the composer and the performer picked, and the heart ask
+    // for now, on the page shown, as for Play a Random …
+    fn saved_search_rule(&self) -> Option<String> {
+        let imp = self.imp();
+        let composer = imp.composer.borrow();
+        let performer = imp.performer.borrow();
+        search_rule(
+            &imp.search_entry.text(),
+            composer.as_ref().map(|composer| composer.name.as_str()),
+            performer.as_ref().map(|performer| performer.name.as_str()),
+            imp.favorites_button.is_active(),
+            self.items(),
+        )
+    }
+
+    // Save Search as Smart Playlist… is on while there's a rule to save. Only
+    // the main menu has it, so that's looked at as the menu opens, rather
+    // than each time the search, a pick, the heart or the page changes
+    fn setup_save_search(&self, action: &gio::SimpleAction) {
+        action.set_enabled(false);
+        self.imp().menu_button.connect_active_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[weak]
+            action,
+            move |button| {
+                if button.is_active() {
+                    action.set_enabled(this.saved_search_rule().is_some());
+                }
+            }
+        ));
     }
 
     // What's taken from the album of a cell: among the covers of the
@@ -1850,6 +1970,83 @@ mod tests {
         // The Tracks page is gone
         assert_eq!(LibraryPage::named("tracks"), None);
         assert_eq!(LibraryPage::named("works"), Some(LibraryPage::Works));
+    }
+
+    // Save Search as Smart Playlist…; what the rules find is tested with the
+    // library, in `library::rules`
+    #[test]
+    fn a_search_is_saved_as_a_rule_of_what_the_page_plays() {
+        assert_eq!(
+            search_rule("bach OR handel", None, None, false, LibraryItems::Albums).as_deref(),
+            Some("bach OR handel by:whole-album")
+        );
+        assert_eq!(
+            search_rule(
+                "bach OR handel",
+                Some("Johann Sebastian Bach"),
+                Some("Musica Antiqua Köln"),
+                true,
+                LibraryItems::Tracks
+            )
+            .as_deref(),
+            Some(
+                "(bach OR handel) composer:=\"Johann Sebastian Bach\" \
+                 performer:=\"Musica Antiqua Köln\" is:favorite by:track"
+            )
+        );
+        assert_eq!(
+            search_rule("", None, None, true, LibraryItems::Albums).as_deref(),
+            Some("is:favorite-album by:whole-album")
+        );
+        assert_eq!(
+            search_rule("", Some("Bach"), None, false, LibraryItems::Works).as_deref(),
+            Some("composer:=Bach has:work by:whole-work")
+        );
+        // What a search ignores is left out, and what it reads as it's
+        // typed is written as a rule reads it
+        assert_eq!(
+            search_rule(
+                "sort:-added bach  year:1985..",
+                None,
+                None,
+                false,
+                LibraryItems::Albums
+            )
+            .as_deref(),
+            Some("bach year:1985.. by:whole-album")
+        );
+
+        // Nothing searched for or picked would save every track
+        for search in ["", "  ", "sort:-added", "composer:"] {
+            for items in [
+                LibraryItems::Albums,
+                LibraryItems::Tracks,
+                LibraryItems::Works,
+            ] {
+                assert_eq!(
+                    search_rule(search, None, None, false, items),
+                    None,
+                    "{search:?}"
+                );
+            }
+        }
+        // A search with an error would lose the term with the error
+        assert_eq!(
+            search_rule(
+                "bach year:abc",
+                Some("Bach"),
+                None,
+                true,
+                LibraryItems::Albums
+            ),
+            None
+        );
+        // The one term a search takes that a rule doesn't, which the editor
+        // then says
+        assert_eq!(
+            search_rule("is:missing", None, None, false, LibraryItems::Albums).as_deref(),
+            Some("is:missing by:whole-album")
+        );
     }
 
     #[test]

@@ -141,6 +141,50 @@ impl Query {
     pub(crate) fn to_text(&self) -> String {
         print::query(&self.root, &self.directives)
     }
+
+    // The term of a rule that a field has a value, e.g.
+    // `performer:="Musica Antiqua Köln"`, read from its text, so that it's
+    // the term that the text of a rule printed with it reads back as
+    pub(crate) fn equals(field: Field, value: &str) -> Self {
+        Self::parse(
+            &format!("{}:={}", field.name(), print::quoted(value)),
+            Mode::Rule,
+        )
+    }
+
+    // The term of a rule `is:` with a flag, or `has:` with a field
+    pub(crate) fn flag(flag: IsFlag) -> Self {
+        Self::of_root(Node::Is(flag))
+    }
+
+    pub(crate) fn has(field: Field) -> Self {
+        Self::of_root(Node::Has(field))
+    }
+
+    fn of_root(root: Node) -> Self {
+        Self {
+            needs: root.needs(),
+            root,
+            directives: Directives::default(),
+            problems: Vec::new(),
+            mode: Mode::Rule,
+        }
+    }
+
+    // The text of a rule that takes, by `by`, the tracks that every one of
+    // the `queries` matches, without their directives. Save Search as Smart
+    // Playlist… joins the search with what's picked beside it as queries,
+    // not as texts, so that a search for `a OR b` stays whole:
+    // `(a OR b) composer:=bach`, where the texts joined would find every
+    // `a`. It's printed as `to_text()` prints a rule
+    pub(crate) fn rule_of_all(queries: &[Self], by: Unit) -> String {
+        let root = parser::and(queries.iter().map(|query| query.root.clone()).collect());
+        let directives = Directives {
+            by,
+            ..Directives::default()
+        };
+        print::query(&root, &directives)
+    }
 }
 
 // What a query looks at

@@ -541,7 +541,7 @@ fn has_known_name(word: &Word) -> bool {
 }
 
 // The terms together, without the ones that match every track
-fn and(nodes: Vec<Node>) -> Node {
+pub(super) fn and(nodes: Vec<Node>) -> Node {
     let mut flat = Vec::new();
     for node in nodes {
         match node {

@@ -4,15 +4,17 @@
 // The editor of a smart playlist made by the user: New Smart Playlist on
 // the Playlists page, and Edit… in a smart playlist's menu there. It has a
 // name, which renames the smart playlist when it's changed, and a rule in
-// the search syntax, `Mode::Rule`, where every problem is an error. Both
-// are checked as they're typed, and what's wrong with each shows on a line
-// under it, as for the searches (`search::ProblemLine`); Save is off until
-// both can be used. Once typing stops, the rule's line says what it finds
-// instead, see `find()`. An empty rule picks every track. What's saved is
-// the rule as `Query::to_text()` prints it, so a rule edited by hand keeps
-// its text until it's changed. Examples has rules to start from. Closing
-// with a changed rule asks first, as Esc would lose it. The window writes
-// the file, see `connect_save()`
+// the search syntax, `Mode::Rule`, where every problem is an error. Save
+// Search as Smart Playlist…, in the album pages' menu, opens it with the
+// rule of what the page searches for. The name and the rule are checked as
+// they're typed, and what's wrong with each shows on a line under it, as
+// for the searches (`search::ProblemLine`); Save is off until both can be
+// used. Once typing stops, the rule's line says what it finds instead, see
+// `find()`. An empty rule picks every track. What's saved is the rule as
+// `Query::to_text()` prints it, so a rule edited by hand keeps its text
+// until it's changed. Examples has rules to start from. Closing with a
+// rule changed since the editor opened asks first, as Esc would lose it.
+// The window writes the file, see `connect_save()`
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -97,6 +99,9 @@ mod imp {
         // The smart playlist edited, by its name and its rule as its file
         // has them; none for a new one
         pub(crate) edited: RefCell<Option<(String, SmartRule)>>,
+        // The rule the editor opened with: the file's, the search's, or an
+        // empty one for a new smart playlist, see `rule_typed()`
+        pub(crate) opening_rule: RefCell<String>,
         // Whether the name and the rule typed can be saved
         pub(crate) name_usable: Cell<bool>,
         pub(crate) rule_usable: Cell<bool>,
@@ -185,6 +190,18 @@ impl SmartPlaylistDialog {
         dialog
     }
 
+    // A new smart playlist, with the rule of a search, see
+    // `library_view::search_rule()`, and no name yet
+    pub(crate) fn from_search(rule: &str) -> Self {
+        let dialog = Self::new_smart_playlist();
+        let imp = dialog.imp();
+        // Before the rule is filled in, as filling it in looks at whether
+        // it was changed
+        imp.opening_rule.replace(rule.to_string());
+        imp.rule_row.set_text(rule);
+        dialog
+    }
+
     // A smart playlist made by the user, with its name and its rule as
     // its file has them
     pub(crate) fn edit(name: &str, rule: SmartRule) -> Self {
@@ -194,6 +211,7 @@ impl SmartPlaylistDialog {
         imp.save_button.set_label(&i18n("_Save"));
         // Before the fields are filled in, which checks them against it
         let text = rule.text().to_string();
+        imp.opening_rule.replace(text.clone());
         imp.edited.replace(Some((name.to_string(), rule)));
         imp.name_row.set_text(name);
         imp.rule_row.set_text(&text);
@@ -536,12 +554,12 @@ impl SmartPlaylistDialog {
         ));
     }
 
-    // Whether the rule was changed since the dialog opened: a new smart
-    // playlist's starts empty
+    // Whether the rule was changed since the dialog opened, see
+    // `opening_rule`. The rule of the smart playlist edited is its file's,
+    // which is written again only when it changed
     fn rule_typed(&self) -> bool {
         let imp = self.imp();
-        let edited = imp.edited.borrow();
-        *imp.rule_row.text() != *edited.as_ref().map_or("", |(_, rule)| rule.text())
+        *imp.rule_row.text() != *imp.opening_rule.borrow()
     }
 
     fn update_save(&self) {

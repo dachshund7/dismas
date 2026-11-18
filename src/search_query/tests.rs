@@ -871,6 +871,87 @@ fn every_search_without_an_error_is_a_rule() {
     );
 }
 
+// Save Search as Smart Playlist… joins the search with the picks as
+// queries, so that each keeps its meaning in the rule
+#[test]
+fn a_search_joined_with_terms_keeps_its_meaning() {
+    let bach = Query::equals(Field::Composer, "Johann Sebastian Bach");
+    let joined = |search_text: &str| {
+        let text = Query::rule_of_all(&[search(search_text), bach.clone()], Unit::Track);
+        let again = rule(&text);
+        assert!(
+            again.problems().is_empty(),
+            "{text}: {:?}",
+            again.problems()
+        );
+        // As a rule prints it
+        assert_eq!(again.to_text(), text);
+        text
+    };
+    // An OR keeps its parentheses, which the texts joined would lose
+    assert_eq!(
+        joined("a OR b"),
+        "(a OR b) composer:=\"Johann Sebastian Bach\" by:track"
+    );
+    assert_eq!(
+        rule(&joined("a OR b")).root,
+        Node::And(vec![
+            Node::Or(vec![word("a"), word("b")]),
+            bach.root.clone(),
+        ])
+    );
+    // Terms are put side by side, a search of nothing adds nothing, and the
+    // directives a search ignores are left out
+    assert_eq!(
+        joined("a -b"),
+        "a -b composer:=\"Johann Sebastian Bach\" by:track"
+    );
+    assert_eq!(joined(""), "composer:=\"Johann Sebastian Bach\" by:track");
+    assert_eq!(
+        joined("sort:-plays a limit:10"),
+        "a composer:=\"Johann Sebastian Bach\" by:track"
+    );
+
+    // The names picked are taken as they are, with what a rule would read
+    // as syntax quoted
+    for name in [
+        "Ensemble \"Les Éléments\"",
+        "back\\slash",
+        "AC/DC",
+        "Who? [live]",
+        "=x",
+        "OR",
+        "a (b)",
+        "Café: Live",
+    ] {
+        let term = Query::equals(Field::Performer, name);
+        assert!(term.problems().is_empty(), "{name}: {:?}", term.problems());
+        let text = Query::rule_of_all(
+            &[search("x"), term.clone(), Query::flag(IsFlag::Favorite)],
+            Unit::WholeAlbum,
+        );
+        let again = rule(&text);
+        assert!(
+            again.problems().is_empty(),
+            "{text}: {:?}",
+            again.problems()
+        );
+        assert_eq!(
+            again.root,
+            Node::And(vec![word("x"), term.root, Node::Is(IsFlag::Favorite)]),
+            "{name}: {text}"
+        );
+        assert_eq!(again.directives().by, Unit::WholeAlbum);
+    }
+    assert_eq!(
+        Query::rule_of_all(
+            &[Query::flag(IsFlag::FavoriteWork), Query::has(Field::Work)],
+            Unit::WholeWork
+        ),
+        "is:favorite-work has:work by:whole-work"
+    );
+}
+
 #[test]
 fn rule_and_search_parse_agree_on_valid_text() {
     for text in CORPUS {

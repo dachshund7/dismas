@@ -77,7 +77,7 @@ fn needs_quotes(text: &str) -> bool {
         || lexer::keyword(text).is_some()
 }
 
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

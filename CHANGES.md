@@ -18,6 +18,11 @@ All notable changes to this project will be documented in this file.
   of the queue, as with Recently Played. Its menu has Edit…, Export…,
   which saves the tracks it picks as a playlist file, and Delete…. Each
   is kept as a file of its own, next to the saved playlists
+- Save Search as Smart Playlist…, in the menu of the Albums and Works
+  pages, starts a smart playlist from what the page searches for, with
+  the composer and the performer picked and the heart, so that it plays
+  what the page shows: whole albums, the tracks found with the Tracks
+  toggle on, or the recordings of works
 
 ### Changed
 

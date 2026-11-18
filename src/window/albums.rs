@@ -560,6 +560,11 @@ impl Window {
             self,
             move |_| win.queue_selected_albums(true)
         ));
+        library_view.connect_save_search(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, rule| win.show_saved_search_dialog(rule)
+        ));
         library_view.connect_scan_finished(clone!(
             #[weak(rename_to = win)]
             self,

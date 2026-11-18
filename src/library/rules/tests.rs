@@ -1,13 +1,20 @@
 // SPDX-FileCopyrightText: 2026  John Hamilton
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    os::unix::ffi::OsStrExt,
+    sync::Arc,
+};
 
 use gtk::gio::{self, prelude::FileExt};
 use rand::{SeedableRng, rngs::StdRng};
 
 use super::*;
-use crate::play_stats::{SearchStats, TrackStats};
+use crate::{
+    library_view::{LibraryItems, search_rule},
+    play_stats::{SearchStats, TrackStats},
+};
 
 const NOW: i64 = 1_800_000_000;
 const DAY: i64 = 24 * 60 * 60;
@@ -996,4 +1003,372 @@ fn time_rule(conn: &mut rusqlite::Connection, text: &str) {
         .collect();
     times.sort();
     println!("{text}: {:.0} ms", times[2].as_secs_f64() * 1000.0);
+}
+
+// Save Search as Smart Playlist…: the rule made from what an album page
+// searches for and picks, `library_view::search_rule()`, gives the tracks
+// that the page plays
+
+// A WAV file tagged with ID3v2 text frames, in a folder made for it
+fn tagged_wav(path: &std::path::Path, frames: &[(&'static str, &str)]) {
+    use std::borrow::Cow;
+
+    use lofty::{
+        TextEncoding,
+        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    };
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_test_wav(path, 1);
+    let mut id3v2 = Id3v2Tag::new();
+    for (id, value) in frames {
+        id3v2.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(Cow::Borrowed(*id)),
+            TextEncoding::UTF8,
+            value.to_string(),
+        )));
+    }
+    write_test_id3v2(path, &id3v2, false);
+}
+
+// The files of `sort_test_files()`, scanned, with an album whose two tracks
+// spell their composer two ways, which the list of composers has as one
+fn scanned_music(name: &str) -> (PathBuf, rusqlite::Connection) {
+    use crate::library::tests::{roots_of, scan_roots, sort_test_files};
+
+    let (music, _) = sort_test_files(name);
+    let album = music.join("Humoresques");
+    for (track, composer) in [("1", "Antonín Dvořák"), ("2", "ANTONIN DVORAK")] {
+        let title = format!("Humoresque no. {track}");
+        tagged_wav(
+            &album.join(format!("0{track}.wav")),
+            &[
+                ("TIT2", &title),
+                ("TALB", "Humoresques"),
+                ("TCOM", composer),
+                ("TPE1", "Josef Suk"),
+                ("TRCK", track),
+            ],
+        );
+    }
+    let mut conn = crate::library::tests::test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    (music, conn)
+}
+
+// The tracks the rule of a search gives, whatever their order
+fn saved_search_tracks(conn: &mut rusqlite::Connection, rule: &str) -> BTreeSet<PathBuf> {
+    let query = Query::parse(rule, Mode::Rule);
+    assert!(
+        query.problems().is_empty(),
+        "{rule}: {:?}",
+        query.problems()
+    );
+    query_rule_tracks(
+        conn,
+        &query,
+        None,
+        &[],
+        Context { now: NOW },
+        &mut StdRng::seed_from_u64(0),
+    )
+    .unwrap()
+    .paths
+    .into_iter()
+    .collect()
+}
+
+// The tracks a page plays for what it searches for and picks, as the
+// window takes them: the whole albums it finds, the tracks it matches with
+// the Tracks toggle, or all the tracks of the recordings of the works it
+// lists, of only the favorite works while the heart is on, which the Works
+// page keeps from the works found rather than filtering the tracks
+fn page_tracks(
+    conn: &rusqlite::Connection,
+    items: LibraryItems,
+    filter: &TrackFilter,
+    favorite_works: Option<&HashSet<String>>,
+) -> BTreeSet<PathBuf> {
+    use crate::library::{
+        query_album_tracks, query_matching_tracks, query_search_albums, query_work_recordings,
+        query_works,
+    };
+
+    match items {
+        LibraryItems::Albums => query_search_albums(conn, filter, &[])
+            .unwrap()
+            .into_keys()
+            .flat_map(|album| {
+                query_album_tracks(conn, &album, &TrackFilter::default(), &[]).unwrap()
+            })
+            .map(|(_, path)| path)
+            .collect(),
+        LibraryItems::Tracks => query_matching_tracks(conn, filter, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect(),
+        LibraryItems::Works => query_works(conn, filter, &[])
+            .unwrap()
+            .into_iter()
+            .filter(|work| favorite_works.is_none_or(|favorites| work.is_among(favorites)))
+            .flat_map(|work| query_work_recordings(conn, &work.keys(), filter, &[]).unwrap())
+            .flat_map(|recording| recording.paths)
+            .collect(),
+    }
+}
+
+// So that `composer:=` and `performer:=` on a name never find less than
+// picking the composer or the performer, which goes by a key
+#[test]
+fn a_pick_as_a_term_finds_the_tracks_the_pick_finds() {
+    use crate::library::{Counted, query_composers, query_matching_tracks, query_performers};
+
+    let (music, mut conn) = scanned_music("saved-picks");
+    let all = TrackFilter::default();
+    let composers = query_composers(&conn, &[], &all, Counted::Albums).unwrap();
+    let performers = query_performers(&conn, &[], &all, Counted::Albums).unwrap();
+    let mut picks: Vec<(TrackFilter, String)> = Vec::new();
+    for composer in &composers {
+        let rule = search_rule("", Some(&composer.name), None, false, LibraryItems::Tracks);
+        let filter = TrackFilter {
+            composer: Some(composer.key.clone()),
+            ..TrackFilter::default()
+        };
+        picks.push((filter, rule.unwrap()));
+    }
+    for performer in &performers {
+        let rule = search_rule("", None, Some(&performer.name), false, LibraryItems::Tracks);
+        let filter = TrackFilter {
+            performer: Some(performer.key.clone()),
+            ..TrackFilter::default()
+        };
+        picks.push((filter, rule.unwrap()));
+    }
+    // A composer of a work's movement whose name folds "ß", who finished
+    // it, and one spelled two ways; a conductor who plays the violin, a
+    // pianist who is only in a CUE sheet, and a band
+    for key in ["franz xaver sussmayr", "antonin dvorak", "ray davies"] {
+        assert!(composers.iter().any(|c| c.key == key), "{key}");
+    }
+    for key in ["reinhard goebel", "rosalyn tureck", "the kinks"] {
+        assert!(performers.iter().any(|p| p.key == key), "{key}");
+    }
+    for (filter, rule) in picks {
+        let picked: BTreeSet<PathBuf> = query_matching_tracks(&conn, &filter, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert!(!picked.is_empty(), "{rule}");
+        assert_eq!(saved_search_tracks(&mut conn, &rule), picked, "{rule}");
+    }
+    let dvorak = composers
+        .iter()
+        .find(|composer| composer.key == "antonin dvorak")
+        .unwrap();
+    let rule = search_rule("", Some(&dvorak.name), None, false, LibraryItems::Tracks).unwrap();
+    assert_eq!(saved_search_tracks(&mut conn, &rule).len(), 2, "{rule}");
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// The search `a OR b` stays whole in the rule, with the composer picked
+// beside it, on each page
+#[test]
+fn a_search_with_or_and_a_pick_finds_what_the_page_finds() {
+    use crate::library::{Counted, query_composers};
+
+    let (music, mut conn) = scanned_music("saved-or");
+    let composers = query_composers(&conn, &[], &TrackFilter::default(), Counted::Albums).unwrap();
+    let mozart = composers
+        .iter()
+        .find(|composer| composer.key == "wolfgang amadeus mozart")
+        .unwrap();
+    let search = "allegro OR lacrimosa";
+    let filter = TrackFilter {
+        query: TrackFilter::query(search),
+        composer: Some(mozart.key.clone()),
+        ..TrackFilter::default()
+    };
+    let lacrimosa = music.join("Requiem/08 Lacrimosa.wav");
+    for items in [
+        LibraryItems::Albums,
+        LibraryItems::Tracks,
+        LibraryItems::Works,
+    ] {
+        let rule = search_rule(search, Some(&mozart.name), None, false, items).unwrap();
+        assert!(
+            rule.starts_with("(allegro OR lacrimosa) composer:="),
+            "{rule}"
+        );
+        let page = page_tracks(&conn, items, &filter, None);
+        assert_eq!(page, BTreeSet::from([lacrimosa.clone()]), "{items:?}");
+        assert_eq!(saved_search_tracks(&mut conn, &rule), page, "{rule}");
+    }
+    // Joined as texts, they'd find Bach's Allegro too
+    let joined = format!("{search} composer:=\"{}\" by:track", mozart.name);
+    assert_eq!(saved_search_tracks(&mut conn, &joined).len(), 2, "{joined}");
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// The heart shows the favorite albums, tracks or works of the page, which
+// the rule finds with `is:`
+#[test]
+fn the_heart_finds_the_favorites_of_each_page() {
+    use crate::library::Favorites;
+
+    let (music, mut conn) = scanned_music("saved-heart");
+    let favorite_track = music.join("Humoresques/01.wav");
+    let favorite_album: String = conn
+        .query_row(
+            "SELECT album_id FROM tracks WHERE path = ?1",
+            [music
+                .join("Village Green/01 Village Green.wav")
+                .as_os_str()
+                .as_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let favorite_work: String = conn
+        .query_row(
+            "SELECT work_key FROM tracks WHERE path = ?1",
+            [music
+                .join("Brandenburg Concertos/01 Allegro.wav")
+                .as_os_str()
+                .as_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let favorite_works = HashSet::from([favorite_work]);
+    crate::library::TEST_SEARCH_STATS.set(SearchStats {
+        favorites: HashMap::from([(uri(&favorite_track.to_string_lossy()), NOW)]),
+        favorite_albums: BTreeSet::from([favorite_album.clone()]),
+        favorite_works: favorite_works.clone(),
+        ..SearchStats::default()
+    });
+
+    for search in ["", "humoresque OR village OR allegro OR lacrimosa"] {
+        for items in [
+            LibraryItems::Albums,
+            LibraryItems::Tracks,
+            LibraryItems::Works,
+        ] {
+            // As `LibraryView::wanted_filter()` has them
+            let favorites = match items {
+                LibraryItems::Albums => {
+                    Some(Favorites::Albums(Arc::from([favorite_album.clone()])))
+                }
+                LibraryItems::Tracks => {
+                    Some(Favorites::Tracks(Arc::from([favorite_track.clone()])))
+                }
+                LibraryItems::Works => None,
+            };
+            let filter = TrackFilter {
+                query: TrackFilter::query(search),
+                favorites,
+                ..TrackFilter::default()
+            };
+            let page = page_tracks(&conn, items, &filter, Some(&favorite_works));
+            assert_eq!(page.len(), 1, "{search} on {items:?}: {page:?}");
+            let rule = search_rule(search, None, None, true, items).unwrap();
+            assert_eq!(saved_search_tracks(&mut conn, &rule), page, "{rule}");
+        }
+    }
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// `by:whole-work` takes the tracks that aren't part of a work too, each on
+// its own, which the Works page doesn't show
+#[test]
+fn a_search_saved_from_the_works_page_takes_only_works() {
+    let (music, mut conn) = scanned_music("saved-works");
+    // The Allegro, of a concerto, recorded in 1986, and Village Green, of
+    // no work, first released in 1968
+    let search = "year:1960..1990";
+    let filter = TrackFilter {
+        query: TrackFilter::query(search),
+        ..TrackFilter::default()
+    };
+    let page = page_tracks(&conn, LibraryItems::Works, &filter, None);
+    assert_eq!(
+        page,
+        BTreeSet::from([music.join("Brandenburg Concertos/01 Allegro.wav")])
+    );
+    let rule = search_rule(search, None, None, false, LibraryItems::Works).unwrap();
+    assert_eq!(rule, "year:1960..1990 has:work by:whole-work");
+    assert_eq!(saved_search_tracks(&mut conn, &rule), page);
+    let without = saved_search_tracks(&mut conn, &format!("{search} by:whole-work"));
+    assert!(
+        without.contains(&music.join("Village Green/01 Village Green.wav")),
+        "{without:?}"
+    );
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// The Works page counts a work as a favorite when an arrangement listed
+// under it is one, and shows all its recordings, where `is:favorite-work`
+// goes by each track's own work, so the rule saved with the heart on finds
+// only the arrangement's
+#[test]
+fn the_heart_of_the_works_page_finds_more_through_an_arrangement() {
+    let mut conn = crate::library::tests::test_db();
+    let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
+    for (path, key, of_id, label) in [
+        ("/m/violin/01", "partita", None, None),
+        (
+            "/m/piano/01",
+            "busoni",
+            Some("partita"),
+            Some("for piano, Busoni"),
+        ),
+    ] {
+        let album = path.split('/').nth(2).unwrap();
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, track,
+                                 work_key, work, work_composers, fields,
+                                 work_arrangement_of, work_arrangement, work_arrangement_of_id)
+             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, ?3, 'Partita', ?4, 'wk\tpartita\n',
+                     ?5, ?6, ?7)",
+            rusqlite::params![
+                path.as_bytes(),
+                album,
+                key,
+                bach,
+                of_id.map(|_| "Partita"),
+                label,
+                of_id,
+            ],
+        )
+        .unwrap();
+    }
+    let favorite_works = HashSet::from(["busoni".to_string()]);
+    crate::library::TEST_SEARCH_STATS.set(SearchStats {
+        favorite_works: favorite_works.clone(),
+        ..SearchStats::default()
+    });
+    let page = page_tracks(
+        &conn,
+        LibraryItems::Works,
+        &TrackFilter::default(),
+        Some(&favorite_works),
+    );
+    assert_eq!(
+        page,
+        BTreeSet::from([PathBuf::from("/m/violin/01"), PathBuf::from("/m/piano/01")])
+    );
+    let rule = search_rule("", None, None, true, LibraryItems::Works).unwrap();
+    assert_eq!(rule, "is:favorite-work has:work by:whole-work");
+    assert_eq!(
+        saved_search_tracks(&mut conn, &rule),
+        BTreeSet::from([PathBuf::from("/m/piano/01")])
+    );
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
 }

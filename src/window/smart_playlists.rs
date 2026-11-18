@@ -180,6 +180,13 @@ impl Window {
         self.show_smart_playlist_dialog(SmartPlaylistDialog::new_smart_playlist());
     }
 
+    // Save Search as Smart Playlist…, in the album pages' menu: a new smart
+    // playlist, with the rule of what the page searches for, see
+    // `library_view::search_rule()`
+    pub(super) fn show_saved_search_dialog(&self, rule: &str) {
+        self.show_smart_playlist_dialog(SmartPlaylistDialog::from_search(rule));
+    }
+
     // Edit…, in the menu of a smart playlist made by the user: its file is
     // read again, as it is now
     pub(super) fn show_edit_user_smart_playlist_dialog(&self, name: &str) {
@@ -223,7 +230,9 @@ impl Window {
     // follow. What couldn't be done is said over the editor, which stays
     // open with what was typed. Once it's done, the editor closes, which
     // gives the focus back to where it was on the page, and the row of the
-    // smart playlist saved takes it, as the rows are made again
+    // smart playlist saved takes it, as the rows are made again. One saved
+    // from a search isn't on the page shown, so a toast says it's saved,
+    // and can show it, as one for a playlist saved from the queue does
     fn save_user_smart_playlist(&self, dialog: &SmartPlaylistDialog, saved: Saved) {
         let Saved {
             old_name,
@@ -269,6 +278,13 @@ impl Window {
         self.update_user_smart_playlists();
         if self.playlists_visible() {
             self.imp().playlists_page.focus_user_smart_playlist(&name);
+        } else if old_name.is_none() {
+            // Translators: `{playlist}` must be left unmodified; it is
+            // expanded to the name of a playlist
+            let message = i18n_k("Saved as “{playlist}”", &[("playlist", &name)]);
+            self.add_toast_with_button(message, i18n("Show"), move |win| {
+                win.show_user_smart_playlist_preview(&name);
+            });
         }
     }
 
