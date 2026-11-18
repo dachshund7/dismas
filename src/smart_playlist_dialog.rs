@@ -99,8 +99,9 @@ mod imp {
         // The smart playlist edited, by its name and its rule as its file
         // has them; none for a new one
         pub(crate) edited: RefCell<Option<(String, SmartRule)>>,
-        // The rule the editor opened with: the file's, the search's, or an
-        // empty one for a new smart playlist, see `rule_typed()`
+        // The rule the editor opened with: the file's, the search's, the
+        // built-in smart playlist's for a copy, or an empty one for a new
+        // smart playlist, see `rule_typed()`
         pub(crate) opening_rule: RefCell<String>,
         // Whether the name and the rule typed can be saved
         pub(crate) name_usable: Cell<bool>,
@@ -190,9 +191,10 @@ impl SmartPlaylistDialog {
         dialog
     }
 
-    // A new smart playlist, with the rule of a search, see
-    // `library_view::search_rule()`, and no name yet
-    pub(crate) fn from_search(rule: &str) -> Self {
+    // A new smart playlist with a rule to start from, and no name yet: the
+    // rule of a search, see `library_view::search_rule()`, or a built-in
+    // smart playlist's, see `SmartPlaylist::rule()`
+    pub(crate) fn with_rule(rule: &str) -> Self {
         let dialog = Self::new_smart_playlist();
         let imp = dialog.imp();
         // Before the rule is filled in, as filling it in looks at whether

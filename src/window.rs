@@ -512,11 +512,29 @@ mod imp {
                 Some(glib::VariantTy::STRING),
                 move |win, _, param| {
                     debug!("Window::win.show-smart-playlist()");
-                    if let Some(kind) = param
-                        .and_then(String::from_variant)
-                        .and_then(|name| smart_playlists::SmartPlaylist::named(&name))
-                    {
+                    if let Some(kind) = smart_playlists::SmartPlaylist::from_param(param) {
                         win.show_smart_playlist_preview(kind);
+                    }
+                },
+            );
+            klass.install_action(
+                "win.play-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.play-smart-playlist()");
+                    if let Some(kind) = smart_playlists::SmartPlaylist::from_param(param) {
+                        win.play_smart_playlist(kind);
+                    }
+                },
+            );
+            // Edit a Copy…: a new smart playlist with a built-in one's rule
+            klass.install_action(
+                "win.copy-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.copy-smart-playlist()");
+                    if let Some(kind) = smart_playlists::SmartPlaylist::from_param(param) {
+                        win.show_copy_smart_playlist_dialog(kind);
                     }
                 },
             );

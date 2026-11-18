@@ -23,6 +23,11 @@ All notable changes to this project will be documented in this file.
   the composer and the performer picked and the heart, so that it plays
   what the page shows: whole albums, the tracks found with the Tracks
   toggle on, or the recordings of works
+- Recently Played, Most Played and Not Heard Lately have a menu on the
+  Playlists page, with Play. Recently Played and Not Heard Lately also
+  have Edit a Copy…, which starts a smart playlist of your own from their
+  rule, to change as you like, such as Not Heard Lately with a longer
+  wait or for whole albums
 
 ### Changed
 

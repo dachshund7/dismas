@@ -106,22 +106,39 @@ impl Window {
         picked.map_err(|why| self.add_toast(why)).ok()
     }
 
-    // Plays the tracks a smart playlist made by the user picks now in place
-    // of the queue, as its Play button on the tracks page does, from its
-    // row's menu on the Playlists page, which goes once they're found;
-    // unless other tracks were asked to play meanwhile, see `request_play()`
+    // Plays the tracks a built-in smart playlist picks now in place of the
+    // queue, from its row's menu on the Playlists page, see `play_picked()`
+    pub(super) fn play_smart_playlist(&self, kind: SmartPlaylist) {
+        self.play_picked(async move |win| win.smart_playlist_files(kind).await);
+    }
+
+    // The same for a smart playlist made by the user
     pub(super) fn play_user_smart_playlist(&self, name: &str) {
-        let request = self.request_play();
         let name = name.to_string();
+        self.play_picked(async move |win| {
+            let picked = win.user_smart_playlist_files(&name).await;
+            picked.map(|(_, files)| files)
+        });
+    }
+
+    // Plays the tracks a smart playlist picks in place of the queue, as its
+    // Play button on the tracks page does, from its row's menu on the
+    // Playlists page, which goes once they're found; unless other tracks
+    // were asked to play meanwhile, see `request_play()`
+    fn play_picked(
+        &self,
+        pick: impl AsyncFnOnce(&Self) -> Result<Vec<gio::File>, String> + 'static,
+    ) {
+        let request = self.request_play();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
-                let picked = win.user_smart_playlist_files(&name).await;
+                let picked = pick(&win).await;
                 if win.imp().play_request.get() != request {
                     return;
                 }
-                if let Some((_, files)) = win.ok_or_toast(picked) {
+                if let Some(files) = win.ok_or_toast(picked) {
                     win.set_playlists_visible(false);
                     win.play_shown_tracks(files, 0);
                 }
@@ -184,7 +201,16 @@ impl Window {
     // playlist, with the rule of what the page searches for, see
     // `library_view::search_rule()`
     pub(super) fn show_saved_search_dialog(&self, rule: &str) {
-        self.show_smart_playlist_dialog(SmartPlaylistDialog::from_search(rule));
+        self.show_smart_playlist_dialog(SmartPlaylistDialog::with_rule(rule));
+    }
+
+    // Edit a Copy…, in the menu of a built-in smart playlist: a new smart
+    // playlist with its rule, which the built-in one keeps as it is. Most
+    // Played has no rule, and no Edit a Copy… either
+    pub(super) fn show_copy_smart_playlist_dialog(&self, kind: SmartPlaylist) {
+        if let Some(rule) = kind.rule() {
+            self.show_smart_playlist_dialog(SmartPlaylistDialog::with_rule(rule));
+        }
     }
 
     // Edit…, in the menu of a smart playlist made by the user: its file is
@@ -422,6 +448,13 @@ impl SmartPlaylist {
 
     pub(crate) fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    // The one an action's parameter names
+    pub(crate) fn from_param(param: Option<&glib::Variant>) -> Option<Self> {
+        param
+            .and_then(String::from_variant)
+            .and_then(|name| Self::named(&name))
     }
 
     pub(crate) fn title(self) -> String {

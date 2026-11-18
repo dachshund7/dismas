@@ -87,13 +87,7 @@ mod imp {
             crate::utils::setup_menu_key(&*self.playlists_list, open_menu_of);
             crate::utils::setup_menu_key(&*self.smart_group, open_menu_of);
             let rows = SmartPlaylist::ALL.map(|kind| {
-                let row = adw::ActionRow::builder()
-                    .title(kind.title())
-                    .subtitle(kind.description())
-                    .activatable(true)
-                    .action_name("win.show-smart-playlist")
-                    .action_target(&kind.name().to_variant())
-                    .build();
+                let row = builtin_smart_row(kind);
                 self.smart_group.add(&row);
                 row
             });
@@ -251,6 +245,34 @@ fn refocus(
     }
 }
 
+// The row of a built-in smart playlist: what it picks, and a menu to play
+// it or, for one with a rule, to start a smart playlist of the user's from
+// a copy of the rule, as the built-in ones can't be changed. Most Played
+// has none, see `SmartPlaylist::rule()`
+fn builtin_smart_row(kind: SmartPlaylist) -> adw::ActionRow {
+    let title = kind.title();
+    let target = kind.name().to_variant();
+    let row = adw::ActionRow::builder()
+        .title(&title)
+        .subtitle(kind.description())
+        .activatable(true)
+        .action_name("win.show-smart-playlist")
+        .action_target(&target)
+        .build();
+    let menu = gio::Menu::new();
+    menu_item(&menu, &i18n("_Play"), "win.play-smart-playlist", &target);
+    if kind.rule().is_some() {
+        menu_item(
+            &menu,
+            &i18n("Edit a _Copy…"),
+            "win.copy-smart-playlist",
+            &target,
+        );
+    }
+    row.add_suffix(&menu_button(&title, &menu));
+    row
+}
+
 // The row of a smart playlist made by the user: its rule, on one line, and
 // a menu to play it, edit it, export it or delete it. One whose rule can't
 // be carried out says why, and can only be edited, as when its file was
@@ -279,11 +301,7 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     row.set_subtitle(&subtitle);
     let target = name.to_variant();
     let menu = gio::Menu::new();
-    let item = |label: &str, action: &str| {
-        let item = gio::MenuItem::new(Some(label), None);
-        item.set_action_and_target_value(Some(action), Some(&target));
-        menu.append_item(&item);
-    };
+    let item = |label: &str, action: &str| menu_item(&menu, label, action, &target);
     if usable {
         row.set_action_name(Some("win.show-user-smart-playlist"));
         row.set_action_target_value(Some(&target));
@@ -378,6 +396,13 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
     }
 
     menu_button(title, &menu)
+}
+
+// Adds an item that activates `action` with `target`
+fn menu_item(menu: &gio::Menu, label: &str, action: &str, target: &glib::Variant) {
+    let item = gio::MenuItem::new(Some(label), None);
+    item.set_action_and_target_value(Some(action), Some(target));
+    menu.append_item(&item);
 }
 
 // The ⋯ button of the row of a playlist or a smart playlist, named after
