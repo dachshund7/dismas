@@ -477,6 +477,21 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_never_takes_the_place_of_another() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        let mix = dir.join("Mix.m3u8");
+        write_without_replacing(&mix, b"mix").unwrap();
+        assert_eq!(std::fs::read_to_string(&mix).unwrap(), "mix");
+
+        let taken = write_without_replacing(&mix, b"other").unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&mix).unwrap(), "mix");
+        // What was written under another name first is gone both times
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn writes_hashes_as_before() {
         use sha2::{Digest, Sha256};
 

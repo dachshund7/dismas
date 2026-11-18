@@ -12,9 +12,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Renaming a playlist replaced a playlist that took the new name while
-  the name was typed, such as one made in another window or synced in,
-  which was lost
+- Making a playlist, saving the queue as one or renaming a playlist
+  replaced a playlist that took the name while it was typed, such as one
+  made in another window or synced in, which was lost
 
 ### Removed
 

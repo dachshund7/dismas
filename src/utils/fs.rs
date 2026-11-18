@@ -145,6 +145,48 @@ pub(super) fn rename_after_looking(
     std::fs::rename(from, to)
 }
 
+// Writes a new file, but not over another, which fails as `AlreadyExists`,
+// for the reason `rename_without_replacing()` gives. As GLib writes a file,
+// it's written whole under another name first, so that a crash can't leave
+// half of it, then renamed. The other name is shaped as GLib's too, the
+// file's with a dot and six characters after it, which the names of
+// playlists leave room for
+pub(crate) fn write_without_replacing(
+    path: &std::path::Path,
+    contents: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let temporary = temporary_path(path);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file
+        .write_all(contents)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| rename_without_replacing(&temporary, path));
+    if written.is_err() {
+        // Nothing more can be done about one that stays
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+fn temporary_path(path: &std::path::Path) -> std::path::PathBuf {
+    use rand::RngExt;
+
+    const CHARACTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut rng = rand::rng();
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".");
+    for _ in 0..6 {
+        let character = CHARACTERS[rng.random_range(0..CHARACTERS.len())];
+        name.push(char::from(character).to_string());
+    }
+    name.into()
+}
+
 // Whether a file is an audio track, guessing from its name only, which is
 // much faster than looking at its contents when scanning a whole library
 pub(crate) fn is_audio_path(path: &std::path::Path) -> bool {

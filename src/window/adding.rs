@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026  John Hamilton
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::*;
+use super::{selected_playlist::naming_error, *};
 
 // Tracks to play next or add to a playlist, from wherever they're chosen
 #[derive(Clone)]
@@ -202,7 +202,7 @@ impl Window {
             }
             Err(e) => {
                 log::warn!("Unable to create the playlist '{name}': {e}");
-                self.add_toast(i18n("Unable to create the playlist"));
+                self.add_toast(naming_error(&e, i18n("Unable to create the playlist")));
             }
         }
     }

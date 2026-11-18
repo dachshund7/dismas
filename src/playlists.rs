@@ -146,16 +146,29 @@ fn fits_file_name(name: &str) -> bool {
 }
 
 // Creates an empty playlist; the name has been checked with `check_name()`
-pub(crate) fn create(name: &str) -> Result<(), glib::Error> {
+pub(crate) fn create(name: &str) -> std::io::Result<()> {
     create_with_tracks(name, &[])
 }
 
-// An order left from a playlist of the same name, e.g. deleted outside
-// the app, doesn't make the new one shuffled
-pub(crate) fn create_with_tracks(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    let name = name.trim();
-    drop_unshuffled(name);
-    write(name, files)
+// Creates a playlist of the tracks; the name has been checked with
+// `check_name()`. A playlist that took the name since is kept, with its
+// order from before it was shuffled, and the new one isn't made, which
+// fails as `AlreadyExists`
+pub(crate) fn create_with_tracks(name: &str, files: &[gio::File]) -> std::io::Result<()> {
+    create_in(&data_dir(), name.trim(), files)
+}
+
+fn create_in(dir: &Path, name: &str, files: &[gio::File]) -> std::io::Result<()> {
+    let path = path_in(dir, name).ok_or_else(|| invalid_name(name))?;
+    write_new_bytes(&path, format_m3u(files).as_bytes())?;
+    // An order left from a playlist of the same name, e.g. deleted outside
+    // the app, doesn't make the new one shuffled
+    if let Some(unshuffled) = path_in(&dir.join("unshuffled"), name)
+        && let Err(e) = remove_if_exists(&unshuffled)
+    {
+        warn!("Unable to remove the order of the playlist '{name}' before shuffling: {e}");
+    }
+    Ok(())
 }
 
 // Renames a saved playlist, and the order it had before it was shuffled;
@@ -916,6 +929,15 @@ fn write_path(path: &Path, files: &[gio::File]) -> Result<(), glib::Error> {
     // Written to a temporary file first, so that a crash can't leave
     // half a playlist
     glib::file_set_contents(path, format_m3u(files).as_bytes())
+}
+
+// Writes a new file as `write_path()` writes a playlist's, but not over a
+// file that came to have its name, which fails as `AlreadyExists`
+fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        glib::mkdir_with_parents(dir, 0o700);
+    }
+    utils::write_without_replacing(path, contents)
 }
 
 // A playlist of Dismas's own, with the absolute paths of the local files,
@@ -1909,6 +1931,28 @@ mod tests {
             unshuffled_path("Mix").unwrap(),
             playlist_path("Mix").unwrap()
         );
+    }
+
+    #[test]
+    fn a_new_playlist_never_takes_the_place_of_another() {
+        let dir = shuffled_mix();
+        let unshuffled_dir = dir.join("unshuffled");
+        let mix = std::fs::read(path_in(&dir, "Mix").unwrap()).unwrap();
+        // Left from a playlist of that name deleted outside the app
+        write_path(&path_in(&unshuffled_dir, "Road Trip").unwrap(), &[]).unwrap();
+
+        create_in(&dir, "Road Trip", &[]).unwrap();
+        assert!(load_in(&dir, "Road Trip").is_some_and(|files| files.is_empty()));
+        assert!(!path_in(&unshuffled_dir, "Road Trip").unwrap().is_file());
+
+        // Not over a playlist that took the name after it was checked, as
+        // from another window, which keeps its tracks and its order
+        let taken = create_in(&dir, "Mix", &[]).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(path_in(&dir, "Mix").unwrap()).unwrap(), mix);
+        assert!(path_in(&unshuffled_dir, "Mix").unwrap().is_file());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
