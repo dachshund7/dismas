@@ -97,7 +97,7 @@ impl Window {
                 };
 
                 if play {
-                    win.play_shown_tracks(files, 0);
+                    win.play_shown_tracks(files, 0, None);
                 } else {
                     win.queue_tracks(files, QueueMode::Add);
                 }
@@ -243,22 +243,35 @@ impl Window {
     }
 
     // Plays tracks in place of the queue, from the one at `start`, as an
-    // album's Play button does. The toast with an Undo only shows when the
-    // queue had tracks that these leave out: a click on another track of
-    // the album that's playing loses nothing, and the album's tracks are
-    // mostly clicked for that. Once no tracks are read, see `after_loads()`
-    pub(super) fn play_shown_tracks(&self, files: Vec<gio::File>, start: u32) {
+    // album's Play button does, and the queue follows `following` once
+    // they're in it, if anything. The toast with an Undo only shows when the
+    // queue had tracks that these leave out, or followed a smart playlist
+    // that they don't: a click on another track of the album that's playing
+    // loses nothing, and the album's tracks are mostly clicked for that.
+    // Once no tracks are read, see `after_loads()`
+    pub(super) fn play_shown_tracks(
+        &self,
+        files: Vec<gio::File>,
+        start: u32,
+        following: Option<Following>,
+    ) {
         self.request_play();
         self.after_loads(move |win| {
+            let loses_following = win.following().is_some_and(|kept| {
+                following
+                    .as_ref()
+                    .is_none_or(|following| !following.same_as(&kept))
+            });
             // With the queue selected, its tracks are the ones in the
             // player, and the queue as it was is only read for an Undo that
             // would show
             let keeps_queue = win.selected_playlist().is_empty()
+                && !loses_following
                 && !selected_playlist::loses_tracks(&win.player().queue().files(), &files);
             let replaced = (!keeps_queue)
                 .then(|| win.replaced_queue())
-                .filter(|replaced| replaced.loses_tracks(&files));
-            win.replace_queue_with(files, start, replaced, None);
+                .filter(|replaced| loses_following || replaced.loses_tracks(&files));
+            win.replace_queue_with(files, start, replaced, None, following);
         });
     }
 
@@ -570,6 +583,10 @@ impl Window {
             self,
             move |_, uris, uris_without_cover, n_changed, requested| {
                 win.reload_changed_tracks(uris, uris_without_cover);
+                // The files that came in can be new tracks for the queue,
+                // and those that waited are read once the library is whole
+                win.take_arrivals();
+                win.read_offer_after_scan();
                 if requested {
                     let msg = if n_changed == 0 {
                         i18n("No changes found in the music folders")

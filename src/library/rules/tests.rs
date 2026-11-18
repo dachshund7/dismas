@@ -671,6 +671,61 @@ fn a_rule_gives_the_last_arrival_number_with_its_tracks() {
     );
 }
 
+// In the middle of a scan, a rule gives the number from before it, so that
+// a queue that follows it takes in all the files the scan numbers, an album
+// whose tracks are written in two chunks as a whole; the files come in
+// once it's over
+#[test]
+fn in_the_middle_of_a_scan_a_rule_gives_the_number_from_before_it() {
+    let mut conn = library(&[Row::new("A", 1)]);
+    conn.execute("UPDATE library_state SET last_arrival = 7", [])
+        .unwrap();
+    let numbering = seen::Numbering::start(&conn).unwrap();
+    // A chunk of the scan numbers two files
+    conn.execute("UPDATE library_state SET last_arrival = 9", [])
+        .unwrap();
+    assert_eq!(run(&mut conn, "all").last_arrival, 7);
+    drop(numbering);
+    assert_eq!(run(&mut conn, "all").last_arrival, 9);
+}
+
+// Nor do the files a scan is numbering come in before it's over: taken in
+// then, they'd be past the number the queue is left with, and would come
+// in again at its end, and half of an album would come in without the rest
+#[test]
+fn the_files_a_scan_is_numbering_arrive_once_it_is_over() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("B", 1).found_by("bach"),
+        Row::new("B", 2).found_by("bach"),
+    ];
+    let mut conn = library(&rows);
+    // A1 came in before the scan, which has numbered B1, in its first
+    // chunk, and not yet B2
+    arrived(&conn, &[(&rows[0].path, 1)]);
+    let id = library_id(&conn);
+    let numbering = seen::Numbering::start(&conn).unwrap();
+    arrived(&conn, &[(&rows[1].path, 2)]);
+
+    let got = arrivals(&mut conn, "bach by:track", &id, 0);
+    assert_eq!(arrival_names(&got), ["A1"]);
+    assert_eq!(got.last_arrival, 1);
+    // Nothing for a queue that has the number from before the scan, nor
+    // among those that wait to be added
+    let got = arrivals(&mut conn, "bach by:track", &id, 1);
+    assert!(got.paths.is_empty());
+    assert_eq!(got.last_arrival, 1);
+    let got = arrivals_up_to(&mut conn, "bach by:track", &id, 0, Some(2));
+    assert_eq!(arrival_names(&got), ["A1"]);
+
+    // Its last chunk numbers B2, and it's over
+    arrived(&conn, &[(&rows[2].path, 3)]);
+    drop(numbering);
+    let got = arrivals(&mut conn, "bach by:track", &id, 1);
+    assert_eq!(arrival_names(&got), ["B1", "B2"]);
+    assert_eq!(got.last_arrival, 3);
+}
+
 // The tracks and the last arrival number come from one moment of the
 // library, though the scan commits more on its own connection in between,
 // as SQLite's log (WAL) lets a read go on with what it saw first
@@ -683,7 +738,16 @@ fn a_rule_reads_one_moment_of_the_library() {
     insert(&writer, &[Row::new("A", 1)]);
     let rule = Query::parse("all by:track", Mode::Rule);
     let read = |conn: &rusqlite::Connection| {
-        let units = read_rule(conn, &rule, None, &[], Context { now: NOW }).unwrap();
+        let run = RuleRun {
+            query: &rule,
+            sources: None,
+            hidden: &[],
+            among: Among::All,
+            context: Context { now: NOW },
+        };
+        // No scan numbers files, so the number is the library's
+        let settled = seen::settled_arrival(conn).unwrap();
+        let units = read_rule(conn, run, &settled).unwrap();
         (units.found.len(), units.last_arrival)
     };
 
@@ -1371,4 +1435,192 @@ fn the_heart_of_the_works_page_finds_more_through_an_arrangement() {
         BTreeSet::from([PathBuf::from("/m/piano/01")])
     );
     crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+}
+
+// The files at `paths` came into the library with the arrival numbers
+// given, the last of them the library's last number
+fn arrived(conn: &rusqlite::Connection, files: &[(&str, i64)]) {
+    for (path, number) in files {
+        conn.execute(
+            "INSERT INTO seen_files (path, arrival) VALUES (?1, ?2)",
+            rusqlite::params![path.as_bytes(), number],
+        )
+        .unwrap();
+    }
+    let last = files.iter().map(|(_, number)| *number).max().unwrap_or(0);
+    conn.execute("UPDATE library_state SET last_arrival = ?1", [last])
+        .unwrap();
+}
+
+fn library_id(conn: &rusqlite::Connection) -> String {
+    conn.query_row("SELECT library_id FROM library_state", [], |row| row.get(0))
+        .unwrap()
+}
+
+// What a rule gives among the tracks of the files numbered past `after`, of
+// the library of `id`
+fn arrivals(conn: &mut rusqlite::Connection, text: &str, id: &str, after: i64) -> Arrivals {
+    arrivals_up_to(conn, text, id, after, None)
+}
+
+// The same, up to `up_to` if it's given
+fn arrivals_up_to(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    id: &str,
+    after: i64,
+    up_to: Option<i64>,
+) -> Arrivals {
+    let query = Query::parse(text, Mode::Rule);
+    assert!(!query.has_errors(), "{text}: {:?}", query.problems());
+    let run = RuleRun {
+        query: &query,
+        sources: None,
+        hidden: &[],
+        among: Among::ArrivedAfter {
+            library_id: id,
+            after,
+            up_to,
+        },
+        context: Context { now: NOW },
+    };
+    query_rule_arrivals(conn, run, &mut StdRng::seed_from_u64(0)).unwrap()
+}
+
+fn arrival_names(arrivals: &Arrivals) -> Vec<String> {
+    names(&RuleTracks {
+        paths: arrivals.paths.clone(),
+        ..RuleTracks::default()
+    })
+}
+
+#[test]
+fn only_the_tracks_that_came_in_since_the_number_arrive() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("A", 2).found_by("bach"),
+        Row::new("B", 1).found_by("bach"),
+        Row::new("C", 1),
+    ];
+    let mut conn = library(&rows);
+    // A1 was there before, A2 came in after the number the queue has, as
+    // did B1 and C1, which the rule doesn't find; a file whose tags
+    // couldn't be read yet waits
+    arrived(
+        &conn,
+        &[
+            (&rows[0].path, 1),
+            (&rows[1].path, 2),
+            (&rows[2].path, 3),
+            (&rows[3].path, 4),
+            ("/music/D/01.flac", crate::library::seen::WAITING),
+        ],
+    );
+    let id = library_id(&conn);
+    let got = arrivals(&mut conn, "bach sort:-album by:track", &id, 1);
+    // In the rule's order
+    assert_eq!(arrival_names(&got), ["B1", "A2"]);
+    assert_eq!(
+        (got.library_id.as_str(), got.last_arrival),
+        (id.as_str(), 4)
+    );
+
+    // Nothing more once the queue has the last number
+    let got = arrivals(&mut conn, "bach by:track", &id, 4);
+    assert!(got.paths.is_empty());
+    assert_eq!(got.last_arrival, 4);
+
+    // Only those up to a number, as for the tracks that wait to be added
+    let got = arrivals_up_to(&mut conn, "bach sort:-album by:track", &id, 1, Some(2));
+    assert_eq!(arrival_names(&got), ["A2"]);
+}
+
+// A whole unit gives only its tracks that came in, even those that don't
+// match, as the others are in the queue already, or were taken out of it
+#[test]
+fn a_whole_album_gives_its_new_track() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("A", 2),
+        Row::new("A", 3),
+        Row::new("B", 1),
+    ];
+    let mut conn = library(&rows);
+    arrived(
+        &conn,
+        &[
+            (&rows[0].path, 1),
+            (&rows[1].path, 2),
+            (&rows[2].path, 3),
+            (&rows[3].path, 4),
+        ],
+    );
+    let id = library_id(&conn);
+    let got = arrivals(&mut conn, "bach by:whole-album", &id, 1);
+    assert_eq!(arrival_names(&got), ["A2", "A3"]);
+    // By album, only the tracks that match make the unit
+    let got = arrivals(&mut conn, "bach by:album", &id, 1);
+    assert!(got.paths.is_empty());
+}
+
+// The numbers are on the files, so a track of a CUE sheet, whose path is
+// under its sheet, goes by the sheet's
+#[test]
+fn the_tracks_of_a_sheet_arrive_by_its_number() {
+    let rows = [Row::new("A", 1), Row::new("A", 2), Row::new("B", 1)];
+    let mut conn = library(&rows);
+    conn.execute(
+        "UPDATE tracks SET file = ?1 WHERE album = 'A'",
+        [b"/music/A/album.cue".as_slice()],
+    )
+    .unwrap();
+    arrived(&conn, &[(&rows[2].path, 1), ("/music/A/album.cue", 2)]);
+    let id = library_id(&conn);
+    let got = arrivals(&mut conn, "by:track", &id, 1);
+    assert_eq!(arrival_names(&got), ["A1", "A2"]);
+}
+
+// A database made again has another id, and one put back from a backup can
+// be behind the queue's number: their numbers aren't the queue's, so
+// nothing comes in, and the queue takes the library's id and number
+#[test]
+fn another_library_brings_nothing() {
+    let rows = [Row::new("A", 1), Row::new("A", 2)];
+    let mut conn = library(&rows);
+    arrived(&conn, &[(&rows[0].path, 1), (&rows[1].path, 2)]);
+    let id = library_id(&conn);
+
+    let got = arrivals(&mut conn, "by:track", "another", 0);
+    assert!(got.paths.is_empty());
+    assert_eq!(
+        (got.library_id.as_str(), got.last_arrival),
+        (id.as_str(), 2)
+    );
+
+    let got = arrivals(&mut conn, "by:track", &id, 7);
+    assert!(got.paths.is_empty());
+    assert_eq!(got.last_arrival, 2);
+
+    // Nor does a rule with a limit, which a newcomer would have to push a
+    // track out of
+    let got = arrivals(&mut conn, "limit:10 by:track", &id, 0);
+    assert!(got.paths.is_empty());
+}
+
+#[test]
+fn only_a_random_order_alone_is_one() {
+    for (rule, random) in [
+        ("sort:shuffle by:track", Some(SortBy::Shuffle)),
+        ("sort:random by:album", Some(SortBy::Random)),
+        ("pick:random by:track", Some(SortBy::Random)),
+        ("pick:random sort:album by:track", None),
+        ("sort:album,random by:track", None),
+        ("by:track", None),
+    ] {
+        assert_eq!(
+            random_order(&Query::parse(rule, Mode::Rule)),
+            random,
+            "{rule}"
+        );
+    }
 }

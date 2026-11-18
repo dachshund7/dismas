@@ -229,6 +229,75 @@ pub(super) fn added_time(had: Option<i64>, created: i64, read: Option<i64>, now:
     }
 }
 
+// The last arrival number each library had when a scan that numbers its
+// files now started, by the library's id, see `settled_arrival()`
+static NUMBERING: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
+
+fn numbering() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
+    NUMBERING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+// The id of the library through `conn`, and the last arrival number it gave
+fn last_arrival(conn: &Connection) -> rusqlite::Result<(String, i64)> {
+    conn.query_row(
+        "SELECT library_id, last_arrival FROM library_state",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+// A scan that numbers the new files of a library, from before it writes
+// its first chunk until this is dropped, after its last, see
+// `settled_arrival()`
+pub(super) struct Numbering {
+    library_id: String,
+}
+
+impl Numbering {
+    pub(super) fn start(conn: &Connection) -> rusqlite::Result<Self> {
+        // Read under the lock, see `settled_arrival()`
+        let mut numbering = numbering();
+        let (library_id, last_arrival) = last_arrival(conn)?;
+        numbering.push((library_id.clone(), last_arrival));
+        Ok(Self { library_id })
+    }
+}
+
+impl Drop for Numbering {
+    fn drop(&mut self) {
+        let mut numbering = numbering();
+        if let Some(pos) = numbering
+            .iter()
+            .position(|(library_id, _)| *library_id == self.library_id)
+        {
+            numbering.swap_remove(pos);
+        }
+    }
+}
+
+// The id of the library through `conn`, and the last arrival number it gave
+// that no scan is in the middle of giving: while a scan numbers files, the
+// one it had when the scan started. A rule carried out in the middle of a
+// scan can find half of an album, whose other tracks are in a chunk the
+// scan hasn't written yet, and a rule that gives whole albums doesn't give
+// it then; a queue that follows it would take in only the second half once
+// the scan is over, if its number went past the first. Read before the
+// files are: a scan reads its number under the same lock, so one that
+// starts after this numbers only files past it, whatever the files read
+// next are of. This blocks
+pub(super) fn settled_arrival(conn: &Connection) -> rusqlite::Result<(String, i64)> {
+    let numbering = numbering();
+    let (library_id, last_arrival) = last_arrival(conn)?;
+    let settled = numbering
+        .iter()
+        .filter(|(id, _)| *id == library_id)
+        .map(|&(_, started)| started)
+        .fold(last_arrival, i64::min);
+    Ok((library_id, settled))
+}
+
 // What a scan knows of the library before it reads the files
 pub(super) struct ScanState {
     // When this scan started, in seconds

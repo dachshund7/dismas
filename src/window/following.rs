@@ -1,0 +1,1182 @@
+// SPDX-FileCopyrightText: 2026  John Hamilton
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The queue follows a smart playlist made by the user from the moment one
+// whose rule has no limit plays in the queue's place: a file that comes into
+// the library afterwards and that the rule picks joins the queue, at its
+// end, or mixed in among the tracks to come when the queue's order is a
+// shuffled one. Nothing is removed or moved because of the rule, so a smart
+// playlist played is still a copy in the queue. Only the files new to the
+// library come in, by the arrival numbers the scan gives them, see
+// `library::rule_arrivals()`, not those tagged again or renamed, which would
+// bring back tracks taken out by hand. What the queue follows is kept in the
+// `queue-smart-playlist` setting, so that it lasts over a restart. It ends
+// when the queue's tracks are replaced or cleared, with Stop Adding New
+// Tracks, and once the smart playlist is deleted or its rule changed; the
+// Undos of a replaced queue and of Remove All put it back. The Queue's row
+// on the Playlists page says that it follows
+
+use std::{collections::HashSet, path::PathBuf};
+
+use adw::prelude::*;
+
+use super::*;
+use crate::{
+    library::Arrivals,
+    search_query::{Mode, Query, SortBy},
+};
+
+// The most new tracks that come into the queue at once without being asked,
+// as when a music folder is added; more wait to be added, see
+// `Following::offered`
+const MAX_ARRIVALS: usize = 300;
+
+// The setting's value, see `queue-smart-playlist`
+type Setting = (String, String, String, i64, bool, i64, i64);
+
+// What the queue follows
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Following {
+    // The name of the smart playlist, and its rule as it played
+    pub(super) name: String,
+    pub(super) rule: String,
+    // The id of the library, and the last arrival number of its files that
+    // the queue has taken in, see `library::rule_arrivals()`
+    pub(super) library_id: String,
+    pub(super) last_arrival: i64,
+    // Whether the queue keeps its rule's random order, see
+    // `library::random_order()`, so that new tracks are mixed in as into a
+    // shuffled queue: from when it starts until a sort, whose Undo puts it
+    // back. Shuffle and Unshuffle leave it as it is
+    pub(super) random_order: bool,
+    // The new tracks that came in too many at once to add them without
+    // asking, see `MAX_ARRIVALS`, which wait to be added from the Queue
+    // row's menu or the toast that offers them, by the arrival numbers of
+    // their files: those past the first and up to the second. The queue's
+    // number has moved on past them. They're kept with the rest, so that
+    // they still wait after a rename, a restart, and in the Undo that puts
+    // the following back; see `Offer` for their files
+    pub(super) offered: Option<(i64, i64)>,
+}
+
+impl Following {
+    // For a smart playlist made by the user that plays now, whose rule,
+    // `query`, written `rule`, picked its tracks from the library of
+    // `tracks.library_id`, up to its arrival number then; none for a rule
+    // with a limit, as a track that came in would have to push another out
+    pub(super) fn of_played(
+        name: &str,
+        rule: &str,
+        query: &Query,
+        tracks: &library::RuleTracks,
+    ) -> Option<Self> {
+        query.directives().limit.is_none().then(|| Self {
+            name: name.to_string(),
+            rule: rule.to_string(),
+            library_id: tracks.library_id.clone(),
+            last_arrival: tracks.last_arrival,
+            random_order: library::random_order(query).is_some(),
+            offered: None,
+        })
+    }
+
+    // As the setting keeps it; an empty name is no following, and no
+    // numbers between the two last ones no tracks that wait
+    fn from_setting(
+        (name, rule, library_id, last_arrival, random_order, offered_after, offered_up_to): Setting,
+    ) -> Option<Self> {
+        (!name.is_empty()).then_some(Self {
+            name,
+            rule,
+            library_id,
+            last_arrival,
+            random_order,
+            offered: (offered_up_to > offered_after).then_some((offered_after, offered_up_to)),
+        })
+    }
+
+    fn setting(following: Option<&Self>) -> Setting {
+        following.map_or_else(Setting::default, |following| {
+            let (offered_after, offered_up_to) = following.offered.unwrap_or_default();
+            (
+                following.name.clone(),
+                following.rule.clone(),
+                following.library_id.clone(),
+                following.last_arrival,
+                following.random_order,
+                offered_after,
+                offered_up_to,
+            )
+        })
+    }
+
+    fn query(&self) -> Query {
+        Query::parse(&self.rule, Mode::Rule)
+    }
+
+    // Whether it still follows the smart playlist whose rule is now `rule`,
+    // none when it's gone or can't be read: a rule changed from Bach to
+    // Handel mustn't feed Handel into a queue of Bach, nor one given a limit
+    // take in anything. The rules are compared as they're read, not as their
+    // text, so that a change to how rules are written out doesn't end it
+    fn holds(&self, rule: Option<&Query>) -> bool {
+        rule.is_some_and(|rule| rule.directives().limit.is_none() && *rule == self.query())
+    }
+
+    // Whether it follows the same smart playlist by the same rule as
+    // another, whatever their numbers
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        self.name == other.name && self.query() == other.query()
+    }
+
+    // Whether it takes in the new tracks of the same library by the same
+    // rule as another, whatever their names and numbers, as a smart
+    // playlist renamed does
+    fn same_rule_as(&self, other: &Self) -> bool {
+        self.library_id == other.library_id && self.query() == other.query()
+    }
+
+    // Whether the tracks that come in are mixed in, rather than put at the
+    // end, see `Queue::mix_in()`: while the queue is shuffled, or keeps its
+    // rule's random order; and whether they all weigh the same then, as in
+    // the rule's `random` order, which the shuffle's weights don't go by
+    fn mixes_in(&self, shuffled: bool) -> Option<bool> {
+        if shuffled {
+            Some(false)
+        } else if self.random_order {
+            Some(library::random_order(&self.query()) == Some(SortBy::Random))
+        } else {
+            None
+        }
+    }
+}
+
+// A run that takes in the new tracks, see `Window::take_arrivals()`, which
+// ends once it's dropped, wherever it went: it waits for the loads with the
+// tracks it read, and goes with them
+struct ArrivalsRun(glib::WeakRef<Window>);
+
+impl Drop for ArrivalsRun {
+    fn drop(&mut self) {
+        if let Some(win) = self.0.upgrade() {
+            win.end_taking_arrivals();
+        }
+    }
+}
+
+// An add of the tracks that wait, see `Window::add_offered_arrivals()`,
+// which ends once it's dropped. Add New Tracks is off while any is going,
+// as reading thousands of tracks shows nothing for seconds, and another
+// click would read them all again
+struct OfferAdding(glib::WeakRef<Window>);
+
+impl OfferAdding {
+    fn new(win: &Window) -> Self {
+        let adding = &win.imp().adding_offer;
+        adding.set(adding.get() + 1);
+        win.show_following();
+        Self(win.downgrade())
+    }
+}
+
+impl Drop for OfferAdding {
+    fn drop(&mut self) {
+        if let Some(win) = self.0.upgrade() {
+            let adding = &win.imp().adding_offer;
+            adding.set(adding.get().saturating_sub(1));
+            win.show_following();
+        }
+    }
+}
+
+// Where the tracks to add come from: a run after a scan, which keeps
+// `taken` as what the queue follows, with the number they were taken up
+// to, or those that waited to be added, see `Following::offered`, whose
+// number has moved on, with whether they're all of them, see `Offer`
+enum Arriving {
+    // The run ends once this is dropped
+    Run { taken: Following, _run: ArrivalsRun },
+    Offered { whole: bool, _adding: OfferAdding },
+}
+
+// The files of the tracks that wait to be added, see `Following::offered`,
+// as the run that found them read them, or as they were read again for
+// their numbers, see `Window::read_offer()`; and whether every music folder
+// was there then. While one is away, as a drive that isn't plugged in, the
+// tracks on it are left out, see `hidden_folders()`, and still wait once
+// the others are added, until the end of a scan reads them again, see
+// `Window::read_offer_after_scan()`
+pub(super) struct Offer {
+    following: Following,
+    files: Vec<gio::File>,
+    whole: bool,
+}
+
+impl Offer {
+    // Whether they're the files of those that wait for `following`,
+    // whatever its name
+    fn is_for(&self, following: &Following) -> bool {
+        self.following.offered == following.offered && self.following.same_rule_as(following)
+    }
+}
+
+impl Window {
+    pub(super) fn setup_following(&self) {
+        self.show_following();
+        // Those that waited when Dismas quit
+        self.read_offer();
+        // A toast about new tracks waits while the window is hidden, as
+        // while Dismas plays in the background
+        self.connect_visible_notify(|win| {
+            if win.is_visible()
+                && let Some(toast) = win.imp().waiting_arrivals_toast.take()
+            {
+                win.show_arrivals_toast(toast);
+            }
+        });
+    }
+
+    // What the queue follows, if anything
+    pub(super) fn following(&self) -> Option<Following> {
+        Following::from_setting(self.imp().settings.get("queue-smart-playlist"))
+    }
+
+    // Keeps what the queue follows. Once it stops, at once, so that a crash
+    // can't leave a smart playlist's rule feeding another queue. The files
+    // read for the tracks that waited for something else go, and those of
+    // the tracks that wait for it are read, if they aren't
+    pub(super) fn set_following(&self, following: Option<&Following>) {
+        let imp = self.imp();
+        if let Err(e) = imp
+            .settings
+            .set("queue-smart-playlist", Following::setting(following))
+        {
+            log::warn!("Unable to store the smart playlist the queue follows: {e}");
+        }
+        if following.is_none() {
+            gio::Settings::sync();
+        }
+        let stale = |offer: &Offer| following.is_none_or(|following| !offer.is_for(following));
+        if imp.offered_arrivals.borrow().as_ref().is_some_and(stale) {
+            imp.offered_arrivals.take();
+        }
+        self.show_following();
+        self.read_offer();
+    }
+
+    // The Queue's row says that the queue follows, and its menu has Stop
+    // Adding New Tracks while it does, and Add New Tracks while some that
+    // came in too many at once wait, which is off while the queue can't
+    // take them in, see `can_take_arrivals()`, and while they're being
+    // added, see `OfferAdding`; so it's shown again once another playlist
+    // is selected too. The toasts' buttons are those actions, see
+    // `arrivals_toast()`
+    pub(super) fn show_following(&self) {
+        let following = self.following();
+        let offered = following.as_ref().and_then(|following| {
+            let offer = self.imp().offered_arrivals.borrow();
+            let offer = offer
+                .as_ref()
+                .filter(|offer| offer.is_for(following) && !offer.files.is_empty())?;
+            Some(offer.files.len())
+        });
+        let can_add = self.imp().adding_offer.get() == 0
+            && following
+                .as_ref()
+                .is_some_and(|following| self.can_take_arrivals(following));
+        self.action_set_enabled("win.stop-adding-new-tracks", following.is_some());
+        self.action_set_enabled("win.add-new-tracks", offered.is_some() && can_add);
+        let page = &self.imp().playlists_page;
+        page.set_queue_following(following.as_ref().map(|following| following.name.as_str()));
+        page.set_queue_offer(offered);
+    }
+
+    // Whether the queue can take in new tracks now. Mixing them in needs
+    // the tracks to come and the one playing, which only a loaded queue
+    // has, so while a saved playlist is selected, a queue in a shuffled
+    // order takes them in once it's selected again; any other queue takes
+    // them at the end of its file
+    fn can_take_arrivals(&self, following: &Following) -> bool {
+        self.selected_playlist().is_empty()
+            || following.mixes_in(playlists::is_shuffled("")).is_none()
+    }
+
+    // Once the tracks of a smart playlist made by the user are in the
+    // queue, in place of those it had, see `LoadOptions::following`
+    pub(super) fn start_following(&self, following: &Following) {
+        self.set_following(Some(following));
+        self.take_arrivals();
+    }
+
+    // Stop Adding New Tracks, and the queue's tracks replaced or cleared:
+    // the tracks the queue has stay, and the toast about new ones goes, so
+    // that its button is always about what the queue follows
+    pub(super) fn stop_following(&self) {
+        if self.following().is_some() {
+            self.set_following(None);
+        }
+        let imp = self.imp();
+        imp.waiting_arrivals_toast.take();
+        imp.offer_toast_asked.set(false);
+        self.dismiss_arrivals_toast();
+    }
+
+    // The same, for the queue emptied for other tracks, or by Remove All;
+    // what it followed, for the Undo to put back, with the tracks that
+    // waited for it. Emptying a saved playlist that's selected leaves the
+    // queue in its file, still following
+    pub(super) fn queue_cleared(&self) -> Option<Following> {
+        if !self.selected_playlist().is_empty() {
+            return None;
+        }
+        let following = self.following();
+        self.stop_following();
+        following
+    }
+
+    // An Undo put back the queue that followed, or its tracks
+    pub(super) fn put_back_following(&self, following: Option<&Following>) {
+        if let Some(following) = following {
+            self.start_following(following);
+        }
+    }
+
+    // A smart playlist was renamed in the editor: the queue follows it under
+    // its new name, and the tracks that wait for it still do
+    pub(super) fn following_renamed(&self, name: &str, new_name: &str) {
+        if let Some(mut following) = self.following().filter(|following| following.name == name) {
+            following.name = new_name.to_string();
+            self.set_following(Some(&following));
+        }
+    }
+
+    // What the queue follows, once its smart playlist is checked to be there
+    // with the same rule, see `Following::holds()`; if it isn't, the queue
+    // stops following it
+    pub(super) fn check_following(&self) -> Option<Following> {
+        let following = self.following()?;
+        let rule = rule_files::load(&following.name)
+            .ok()
+            .and_then(|rule| rule.query().ok());
+        if following.holds(rule.as_ref()) {
+            return Some(following);
+        }
+        debug!(
+            "The queue no longer follows the smart playlist '{}'",
+            following.name
+        );
+        self.stop_following();
+        None
+    }
+
+    // Sort puts the queue in an order of its own, which new tracks go at the
+    // end of; whether it was the rule's random order, for Sort's Undo to
+    // put back
+    pub(super) fn end_random_order(&self) -> bool {
+        match self.following() {
+            Some(mut following) if following.random_order => {
+                following.random_order = false;
+                self.set_following(Some(&following));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn put_back_random_order(&self) {
+        if let Some(mut following) = self.following() {
+            following.random_order = true;
+            self.set_following(Some(&following));
+        }
+    }
+
+    // Takes in the new tracks of the smart playlist the queue follows: after
+    // each scan, when the following starts or an Undo puts it back, and once
+    // the queue's tracks are loaded again, as a shuffled queue that isn't
+    // loaded leaves them waiting. One run at a time, and another after it if
+    // one was asked for meanwhile. A worker carries out the rule over the
+    // library, with the folders hidden as the next reload of the albums
+    // hides them, as the scan that just finished can have found a drive.
+    // The tracks the queue's file has are left out, so that they aren't
+    // counted as new, see `lacked_by_queue()`
+    pub(super) fn take_arrivals(&self) {
+        let imp = self.imp();
+        if imp.taking_arrivals.get() {
+            imp.arrivals_asked.set(true);
+            return;
+        }
+        // The scan ends with another run, see `scan-finished`. Read in the
+        // middle of it, an album whose tracks are written in two of its
+        // chunks would match only in the second, and its tracks in the first
+        // would be passed over; a scan that starts before the worker reads
+        // leaves the number as it was before, and none of its files come
+        // in, see `seen::settled_arrival()`
+        if self.library_scanning() {
+            return;
+        }
+        let Some(following) = self.check_following() else {
+            return;
+        };
+        if !self.can_take_arrivals(&following) {
+            return;
+        }
+        imp.taking_arrivals.set(true);
+        let run = ArrivalsRun(self.downgrade());
+        let query = following.query();
+        let sources = library::SearchSources::of_folders(&imp.settings);
+        let folders = library::music_folders(&imp.settings);
+        let (library_id, after) = (following.library_id.clone(), following.last_arrival);
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let arrivals = gio::spawn_blocking(move || {
+                    let (hidden, whole) = hidden_folders(&folders);
+                    let mut arrivals = library::rule_arrivals(
+                        &query,
+                        Some(&sources),
+                        &hidden,
+                        &library_id,
+                        after,
+                        None,
+                    )?;
+                    arrivals.paths = lacked_by_queue(arrivals.paths);
+                    Some((arrivals, whole))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((arrivals, whole)) = arrivals {
+                    win.took_arrivals(following, arrivals, whole, run).await;
+                }
+            }
+        ));
+    }
+
+    fn end_taking_arrivals(&self) {
+        let imp = self.imp();
+        imp.taking_arrivals.set(false);
+        if imp.arrivals_asked.take() {
+            self.take_arrivals();
+        }
+    }
+
+    // What the worker found for the following `read`: the queue's number
+    // becomes the library's, also when nothing came in, or when the library
+    // isn't the one its number was of, whose numbers the tracks that waited
+    // were known by. Past `MAX_ARRIVALS`, the tracks are only offered, once.
+    // `whole` is whether every music folder was there, see `Offer`
+    async fn took_arrivals(
+        &self,
+        read: Following,
+        arrivals: Arrivals,
+        whole: bool,
+        run: ArrivalsRun,
+    ) {
+        // Renamed, sorted or replaced while they were found: taken again as
+        // things are now, unless it stopped
+        let following = self.following();
+        if following.as_ref() != Some(&read) {
+            self.imp().arrivals_asked.set(following.is_some());
+            return;
+        }
+        let Arrivals {
+            paths,
+            library_id,
+            last_arrival,
+        } = arrivals;
+        let mut taken = Following {
+            library_id,
+            last_arrival,
+            ..read.clone()
+        };
+        if taken.library_id != read.library_id {
+            taken.offered = None;
+        }
+        let files: Vec<gio::File> = paths.into_iter().map(gio::File::for_path).collect();
+        if files.is_empty() {
+            if taken != read {
+                self.set_following(Some(&taken));
+            }
+        } else if files.len() <= MAX_ARRIVALS {
+            self.add_arrivals(read, Arriving::Run { taken, _run: run }, files)
+                .await;
+        } else {
+            // Another library gives no new tracks, so these came in past
+            // the number that was read
+            self.offer_arrivals(taken, read.last_arrival, files, whole);
+        }
+    }
+
+    // Adds the tracks that came in, `files`, if the queue still follows what
+    // was `read`, see `Arriving`. Not as a load: a load turns the actions on
+    // the queue off, and loses the Undos. With the queue selected, they're
+    // read first, as `reload_changed_tracks()` reads tracks, and then put in
+    // once no tracks are read for the queue, so that they don't go among
+    // them, see `after_loads()`. A file that's there but can't be read now,
+    // as one still being written, goes in as a track that keeps its place,
+    // as it would from the queue's file, see `TrackData::missing()`, and is
+    // read again with it; one that's gone doesn't. With a saved playlist
+    // selected, they go at the end of the queue's file, unless the queue's
+    // order is a shuffled one, see `can_take_arrivals()`
+    async fn add_arrivals(&self, read: Following, arriving: Arriving, files: Vec<gio::File>) {
+        let tracks = if self.selected_playlist().is_empty() {
+            let receiver = load_tracks(files.clone(), true);
+            let mut tracks = Vec::new();
+            while let Ok(data) = receiver.recv().await {
+                tracks.extend(
+                    data.into_iter()
+                        .filter(|data| data.missing_reason() != Some(Missing::NotFound))
+                        .map(Track::new),
+                );
+            }
+            Some(tracks)
+        } else {
+            None
+        };
+        self.after_startup(move |win| {
+            // The run ends once they're put in
+            win.after_loads(move |win| {
+                win.put_arrivals(&read, &arriving, &files, tracks);
+            });
+        });
+    }
+
+    // Puts in the tracks that came in, once none are read for the queue,
+    // see `add_arrivals()`. Nothing plays, in an empty queue either, and the
+    // pane, the page and the queue's search stay as they are
+    fn put_arrivals(
+        &self,
+        read: &Following,
+        arriving: &Arriving,
+        files: &[gio::File],
+        tracks: Option<Vec<Track>>,
+    ) {
+        // Stopped meanwhile
+        let Some(following) = self.following() else {
+            return;
+        };
+        let changed = match arriving {
+            Arriving::Run { .. } => following != *read,
+            // Those that waited are still the rule's when it was renamed, or
+            // when more came in meanwhile
+            Arriving::Offered { .. } => !following.same_rule_as(read),
+        };
+        if changed {
+            if let Arriving::Run { .. } = arriving {
+                self.imp().arrivals_asked.set(true);
+            }
+            return;
+        }
+        // Another playlist was selected meanwhile: they're read again for
+        // it. A run takes them again as things are now, without moving the
+        // number, and those that waited are added again, if the queue can
+        // take them in now
+        if self.selected_playlist().is_empty() != tracks.is_some() {
+            match arriving {
+                Arriving::Run { .. } => self.imp().arrivals_asked.set(true),
+                Arriving::Offered { .. } => self.add_offered_arrivals(),
+            }
+            return;
+        }
+        let mixes_in = following.mixes_in(playlists::is_shuffled(""));
+        let added = match tracks {
+            Some(tracks) => self.put_arrived_tracks(tracks, mixes_in),
+            // Mixing them in waits until the queue is loaded, see
+            // `can_take_arrivals()`
+            None if mixes_in.is_some() => return,
+            None => match playlists::append_missing("", files) {
+                Ok(added) => {
+                    self.shown_playlist_added_to("", &added);
+                    added.len()
+                }
+                // Taken again after the next scan
+                Err(e) => {
+                    log::warn!("Unable to add the new tracks to the queue: {e}");
+                    return;
+                }
+            },
+        };
+        match arriving {
+            Arriving::Run { taken, .. } => self.set_following(Some(taken)),
+            Arriving::Offered { whole, .. } => self.offered_added(read, files, *whole),
+        }
+        if added > 0 {
+            self.add_arrivals_toast(&following, added);
+        }
+    }
+
+    // Puts the tracks the queue lacks among those it has: at its end, or
+    // mixed in, with every unit weighing the same when `mixes_in` says so.
+    // The order from before a shuffle gets them at its end, before the
+    // queue is saved, as a shuffle keeps it first: a crash in between leaves
+    // paths there that the queue lacks, which Unshuffle leaves out, and the
+    // queue's number not yet moved, so they come in again. How many came in
+    fn put_arrived_tracks(&self, tracks: Vec<Track>, mixes_in: Option<bool>) -> usize {
+        let queue = self.player().queue();
+        let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
+        let tracks: Vec<Track> = tracks
+            .into_iter()
+            .filter(|track| had.insert(track.uri()))
+            .collect();
+        if tracks.is_empty() {
+            return 0;
+        }
+        match mixes_in {
+            Some(equal) => {
+                let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
+                if let Err(e) = playlists::append_missing_unshuffled("", &files) {
+                    log::warn!("Unable to keep the order of the queue: {e}");
+                }
+                let now = (!equal).then(play_stats::now);
+                queue.mix_in(&tracks, play_stats::track_stats, now, &mut rand::rng());
+            }
+            None => queue.add_tracks(&tracks),
+        }
+        self.store_queue();
+        tracks.len()
+    }
+
+    // Says how many new tracks came into the queue, and from which smart
+    // playlist, with a button to stop the following
+    fn add_arrivals_toast(&self, following: &Following, n_tracks: usize) {
+        let message = ni18n_k(
+            // Translators: `{playlist}` and `{n}` must be left unmodified;
+            // they are expanded to the name of a smart playlist that the
+            // queue follows, and to the number of new tracks of the library
+            // its rule picked, which were added to the queue
+            "Added one new track from “{playlist}” to the queue",
+            "Added {n} new tracks from “{playlist}” to the queue",
+            n_tracks as u32,
+            &[("playlist", &following.name), ("n", &n_tracks.to_string())],
+        );
+        let toast = arrivals_toast(&message, &i18n("Stop"), "win.stop-adding-new-tracks");
+        self.show_arrivals_toast(toast);
+    }
+
+    // Too many tracks came in at once to add them without asking, as when a
+    // music folder is added: they wait to be added, see
+    // `Following::offered`, with those that waited already, and a toast says
+    // how many, with Add. When the files of those that waited aren't read,
+    // as after a restart, the toast waits for them, see `offer_read()`, so
+    // that it counts them all, as the menu does. `taken` is what the queue
+    // follows with its number past them, `after` its number before, and
+    // `whole` whether every music folder was there, see `Offer`
+    fn offer_arrivals(&self, mut taken: Following, after: i64, files: Vec<gio::File>, whole: bool) {
+        let imp = self.imp();
+        // With the files of those that waited, if they're read; otherwise
+        // all of them are read again, see `read_offer()`
+        let waited = imp
+            .offered_arrivals
+            .take()
+            .filter(|offer| offer.is_for(&taken));
+        let offer = match (taken.offered, waited) {
+            (None, _) => Some((files, whole)),
+            (Some(_), Some(waited)) => {
+                let more = playlists::missing_files(&waited.files, &files);
+                Some(([waited.files, more].concat(), waited.whole && whole))
+            }
+            (Some(_), None) => None,
+        };
+        let first = taken.offered.map_or(after, |(first, _)| first);
+        taken.offered = Some((first, taken.last_arrival));
+        let n_files = offer.as_ref().map(|(files, _)| files.len());
+        if let Some((files, whole)) = offer {
+            imp.offered_arrivals.replace(Some(Offer {
+                following: taken.clone(),
+                files,
+                whole,
+            }));
+        }
+        imp.offer_toast_asked.set(n_files.is_none());
+        self.set_following(Some(&taken));
+        if let Some(n_files) = n_files {
+            self.offer_toast(&taken, n_files);
+        }
+    }
+
+    // Says how many new tracks wait to be added for what the queue follows,
+    // `n_files`, with Add
+    fn offer_toast(&self, following: &Following, n_files: usize) {
+        let message = ni18n_k(
+            // Translators: `{playlist}` and `{n}` must be left unmodified;
+            // they are expanded to the name of a smart playlist that the
+            // queue follows, and to the number of new tracks of the library
+            // its rule picks, too many to add them to the queue without
+            // asking
+            "One new track matches “{playlist}”",
+            "{n} new tracks match “{playlist}”",
+            n_files as u32,
+            &[("playlist", &following.name), ("n", &n_files.to_string())],
+        );
+        let toast = arrivals_toast(&message, &i18n("Add"), "win.add-new-tracks");
+        self.show_arrivals_toast(toast);
+    }
+
+    // Reads the files of the tracks that wait to be added for what the
+    // queue follows, see `Following::offered`, unless they're read, or being
+    // read: after a restart, and once an Undo puts the following back. The
+    // tracks the queue's file has are left out, as those that came in
+    // between two lots that came in too many at once. In a worker, as for
+    // `take_arrivals()`, and not in the middle of a scan, which can be
+    // reading the tracks again for a new version of the library's schema:
+    // the scan ends with another read, see `scan-finished`. One read at a
+    // time; one asked for meanwhile reads again once it's over, in place of
+    // what it read
+    pub(super) fn read_offer(&self) {
+        let imp = self.imp();
+        if self.library_scanning() {
+            return;
+        }
+        let Some(following) = self.following() else {
+            return;
+        };
+        let Some((after, up_to)) = following.offered else {
+            return;
+        };
+        let read = imp
+            .offered_arrivals
+            .borrow()
+            .as_ref()
+            .is_some_and(|offer| offer.is_for(&following));
+        if read {
+            return;
+        }
+        if imp.reading_offer.get() {
+            imp.offer_asked.set(true);
+            return;
+        }
+        imp.reading_offer.set(true);
+        let query = following.query();
+        let sources = library::SearchSources::of_folders(&imp.settings);
+        let folders = library::music_folders(&imp.settings);
+        let library_id = following.library_id.clone();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let read = gio::spawn_blocking(move || {
+                    let (hidden, whole) = hidden_folders(&folders);
+                    let arrivals = library::rule_arrivals(
+                        &query,
+                        Some(&sources),
+                        &hidden,
+                        &library_id,
+                        after,
+                        Some(up_to),
+                    );
+                    (
+                        arrivals.map(|arrivals| lacked_by_queue(arrivals.paths)),
+                        whole,
+                    )
+                })
+                .await;
+                let (paths, whole) = read.unwrap_or((None, false));
+                let imp = win.imp();
+                imp.reading_offer.set(false);
+                // Asked again, as at the end of a scan, or read in the
+                // middle of one
+                if imp.offer_asked.take() || win.library_scanning() {
+                    win.read_offer();
+                    return;
+                }
+                let files = paths.map(|paths| paths.into_iter().map(gio::File::for_path).collect());
+                win.offer_read(&following, files, whole);
+            }
+        ));
+    }
+
+    // At the end of a scan, which can have found a drive that was away: the
+    // tracks that wait are read again, unless every music folder was there
+    // when they were read, see `Offer`
+    pub(super) fn read_offer_after_scan(&self) {
+        let imp = self.imp();
+        let partial = imp
+            .offered_arrivals
+            .borrow()
+            .as_ref()
+            .is_some_and(|offer| !offer.whole);
+        if partial {
+            imp.offered_arrivals.take();
+            self.show_following();
+        }
+        self.read_offer();
+    }
+
+    // The files read for the tracks that wait for `read`, see
+    // `read_offer()`, none when the library couldn't be read, and whether
+    // every music folder was there, see `Offer`. Without any while every
+    // one is, as when the queue has them all, or the rule no longer gives
+    // them, nothing waits any more, so the rule isn't carried out again
+    // after every scan. While one is away, an empty offer is kept, and the
+    // end of a scan reads them again. The toast that waited for them, see
+    // `offer_arrivals()`, shows now
+    fn offer_read(&self, read: &Following, files: Option<Vec<gio::File>>, whole: bool) {
+        let imp = self.imp();
+        let Some(mut following) = self.following() else {
+            return;
+        };
+        // Others wait now
+        if following.offered != read.offered || !following.same_rule_as(read) {
+            self.read_offer();
+            return;
+        }
+        let toast = imp.offer_toast_asked.take();
+        // Read again after a change to what the queue follows, or a scan
+        let Some(files) = files else {
+            return;
+        };
+        if files.is_empty() && whole {
+            following.offered = None;
+            self.set_following(Some(&following));
+            return;
+        }
+        let n_files = files.len();
+        imp.offered_arrivals.replace(Some(Offer {
+            following: read.clone(),
+            files,
+            whole,
+        }));
+        self.show_following();
+        if toast && n_files > 0 {
+            self.offer_toast(&following, n_files);
+        }
+    }
+
+    // Adds the tracks that wait to be added, see `Following::offered`, from
+    // the Queue row's menu or the toast, while the queue can take them in
+    pub(super) fn add_offered_arrivals(&self) {
+        let Some(following) = self
+            .following()
+            .filter(|following| self.can_take_arrivals(following))
+        else {
+            return;
+        };
+        let (files, whole) = match &*self.imp().offered_arrivals.borrow() {
+            Some(offer) if offer.is_for(&following) && !offer.files.is_empty() => {
+                (offer.files.clone(), offer.whole)
+            }
+            _ => return,
+        };
+        let arriving = Arriving::Offered {
+            whole,
+            _adding: OfferAdding::new(self),
+        };
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                win.add_arrivals(following, arriving, files).await;
+            }
+        ));
+    }
+
+    // Those that waited for `read`, `files`, are in the queue, or its file,
+    // now: nothing waits any more, unless more came in meanwhile, which
+    // still do, or a music folder was away when they were read, `whole`
+    // being false, see `Offer`. Then they're read again, without those
+    // added, as the queue's file has them now
+    fn offered_added(&self, read: &Following, files: &[gio::File], whole: bool) {
+        let imp = self.imp();
+        let Some(mut following) = self.following() else {
+            return;
+        };
+        let mut whole = whole;
+        if following.offered != read.offered {
+            let mut offered = imp.offered_arrivals.borrow_mut();
+            // Being read, maybe from before those were added: read again
+            // once it's over, see `read_offer()`
+            let Some(offer) = offered.as_mut().filter(|offer| offer.is_for(&following)) else {
+                drop(offered);
+                self.read_offer();
+                return;
+            };
+            let added: HashSet<glib::GString> = files.iter().map(FileExt::uri).collect();
+            offer.files.retain(|file| !added.contains(&file.uri()));
+            whole &= offer.whole;
+            if !offer.files.is_empty() {
+                drop(offered);
+                self.show_following();
+                return;
+            }
+        }
+        imp.offered_arrivals.take();
+        if whole {
+            following.offered = None;
+            self.set_following(Some(&following));
+        } else {
+            self.show_following();
+            self.read_offer();
+        }
+    }
+
+    // Shows a toast about new tracks, in place of the one before. There's
+    // one at a time, and an Undo toast takes its place, see
+    // `add_undo_toast()`, so that the Undo doesn't wait behind it. While
+    // the window is hidden, it waits until it shows, see `setup_following()`
+    fn show_arrivals_toast(&self, toast: adw::Toast) {
+        let imp = self.imp();
+        self.dismiss_arrivals_toast();
+        if !self.is_visible() {
+            imp.waiting_arrivals_toast.replace(Some(toast));
+            return;
+        }
+        imp.arrivals_toast.set(Some(&toast));
+        imp.toast_overlay.add_toast(toast);
+    }
+
+    pub(super) fn dismiss_arrivals_toast(&self) {
+        if let Some(toast) = self.imp().arrivals_toast.upgrade() {
+            toast.dismiss();
+        }
+    }
+}
+
+// A toast about new tracks, whose button activates `action`, and is off
+// while the action is: Add while the queue can't take them in, see
+// `Window::show_following()`. A plain toast, as an Undo toast dismisses
+// the Undo that's up
+fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
+    let toast = utils::plain_toast(message);
+    toast.set_button_label(Some(button));
+    toast.set_action_name(Some(action));
+    toast
+}
+
+// The folders whose tracks a rule leaves out, as the next reload of the
+// albums leaves them out, and whether none of them is a music folder
+// that's away, as a drive that isn't plugged in, whose tracks come back
+// with it; the folders left out of the library on purpose don't count.
+// This blocks, see `library::roots()`
+fn hidden_folders(folders: &[library::MusicFolder]) -> (Vec<PathBuf>, bool) {
+    let roots = library::roots(folders);
+    let whole = roots.unavailable.is_empty();
+    (
+        [roots.unavailable.as_slice(), &roots.excluded].concat(),
+        whole,
+    )
+}
+
+// The paths, among those of the tracks that came in, of the tracks that
+// the queue's file lacks, in their order. Those it has aren't new to the
+// queue, and would count among the new tracks, towards `MAX_ARRIVALS`
+// too, though none of them is added: a smart playlist played in the middle
+// of a scan gives the tracks of the files the scan had numbered by then,
+// with the number from before it, see `seen::settled_arrival()`, so they
+// all come in again once it's over. This blocks
+fn lacked_by_queue(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    if paths.is_empty() {
+        return paths;
+    }
+    lacked(paths, &playlists::load("").unwrap_or_default())
+}
+
+// The paths that aren't those of the files of `queue`
+fn lacked(paths: Vec<PathBuf>, queue: &[gio::File]) -> Vec<PathBuf> {
+    let queue: HashSet<glib::GString> = queue.iter().map(FileExt::uri).collect();
+    paths
+        .into_iter()
+        .filter(|path| !queue.contains(&gio::File::for_path(path).uri()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn following(name: &str, rule: &str) -> Following {
+        Following {
+            name: name.to_string(),
+            rule: rule.to_string(),
+            library_id: "0123".to_string(),
+            last_arrival: 7,
+            random_order: false,
+            offered: None,
+        }
+    }
+
+    #[test]
+    fn the_setting_keeps_what_the_queue_follows() {
+        let kept = Following {
+            random_order: true,
+            offered: Some((3, 7)),
+            ..following("Bach", "composer:bach sort:shuffle by:whole-work")
+        };
+        let setting = Following::setting(Some(&kept));
+        assert_eq!(Following::from_setting(setting), Some(kept));
+        // Through a variant, as the settings keep it
+        let variant = Following::setting(Some(&following("Bach", "bach by:track"))).to_variant();
+        assert_eq!(
+            variant.type_().as_str(),
+            "(sssxbxx)",
+            "the type of `queue-smart-playlist`"
+        );
+        assert_eq!(
+            variant.get::<Setting>().and_then(Following::from_setting),
+            Some(following("Bach", "bach by:track"))
+        );
+        // Nothing followed
+        assert_eq!(Following::setting(None), Setting::default());
+        assert_eq!(Following::from_setting(Setting::default()), None);
+    }
+
+    #[test]
+    fn a_following_holds_while_the_rule_is_the_same() {
+        let kept = following("Bach", "composer:bach by:track");
+        let rule = |text: &str| Query::parse(text, Mode::Rule);
+        assert!(kept.holds(Some(&rule("composer:bach by:track"))));
+        // Written another way, the same rule
+        assert!(kept.holds(Some(&rule("  composer:bach   by:track "))));
+        // Another rule, one with a limit, and no smart playlist
+        assert!(!kept.holds(Some(&rule("composer:handel by:track"))));
+        assert!(!kept.holds(Some(&rule("composer:bach limit:10 by:track"))));
+        assert!(!kept.holds(None));
+    }
+
+    #[test]
+    fn only_a_rule_without_a_limit_is_followed() {
+        let tracks = library::RuleTracks {
+            library_id: "0123".to_string(),
+            last_arrival: 7,
+            ..Default::default()
+        };
+        let played = |rule: &str| {
+            Following::of_played("Bach", rule, &Query::parse(rule, Mode::Rule), &tracks)
+        };
+        assert_eq!(
+            played("composer:bach by:track"),
+            Some(following("Bach", "composer:bach by:track"))
+        );
+        assert_eq!(played("composer:bach limit:2h by:track"), None);
+        assert!(played("sort:random by:album").is_some_and(|f| f.random_order));
+    }
+
+    #[test]
+    fn new_tracks_are_mixed_into_a_shuffled_order() {
+        let ordered = following("Bach", "composer:bach by:track");
+        assert_eq!(ordered.mixes_in(false), None);
+        // A shuffle weighs them by the play stats
+        assert_eq!(ordered.mixes_in(true), Some(false));
+        let random = Following {
+            random_order: true,
+            ..following("Bach", "sort:random by:track")
+        };
+        assert_eq!(random.mixes_in(false), Some(true));
+        assert_eq!(random.mixes_in(true), Some(false));
+        let shuffled = Following {
+            random_order: true,
+            ..following("Bach", "sort:shuffle by:track")
+        };
+        assert_eq!(shuffled.mixes_in(false), Some(false));
+        // Once a sort ended the rule's order
+        let sorted = Following {
+            random_order: false,
+            ..shuffled
+        };
+        assert_eq!(sorted.mixes_in(false), None);
+    }
+
+    #[test]
+    fn the_same_smart_playlist_whatever_the_numbers() {
+        let kept = following("Bach", "composer:bach by:track");
+        let later = Following {
+            last_arrival: 9,
+            ..following("Bach", "composer:bach  by:track")
+        };
+        assert!(kept.same_as(&later));
+        assert!(!kept.same_as(&following("Handel", "composer:bach by:track")));
+        assert!(!kept.same_as(&following("Bach", "composer:handel by:track")));
+    }
+
+    // The tracks that came in are those the queue lacks, in their order:
+    // those it has, as from a smart playlist played in the middle of a
+    // scan, aren't counted as new
+    #[test]
+    fn the_tracks_the_queue_has_are_not_new_to_it() {
+        let path = |name: &str| PathBuf::from(format!("/music/{name}"));
+        let queue: Vec<gio::File> = ["b.opus", "Album.cue/track02"]
+            .iter()
+            .map(|name| gio::File::for_path(path(name)))
+            .collect();
+        let came_in = vec![
+            path("c.opus"),
+            path("b.opus"),
+            path("Album.cue/track01"),
+            path("Album.cue/track02"),
+            path("a #1.opus"),
+        ];
+        assert_eq!(
+            lacked(came_in.clone(), &queue),
+            [path("c.opus"), path("Album.cue/track01"), path("a #1.opus")]
+        );
+        // A queue that was never saved lacks them all
+        assert_eq!(lacked(came_in.clone(), &[]), came_in);
+        assert!(lacked(Vec::new(), &queue).is_empty());
+    }
+
+    // The files read for the tracks that wait go with their numbers and the
+    // rule, through a rename, as more come into the queue, and in an Undo
+    // that puts the following back
+    #[test]
+    fn the_tracks_that_wait_are_kept_through_a_rename() {
+        let waiting = Following {
+            offered: Some((7, 400)),
+            ..following("Bach", "composer:bach by:track")
+        };
+        let offer = Offer {
+            following: waiting.clone(),
+            files: Vec::new(),
+            whole: true,
+        };
+        assert!(offer.is_for(&waiting));
+        assert!(offer.is_for(&Following {
+            name: "JS Bach".to_string(),
+            last_arrival: 410,
+            ..waiting.clone()
+        }));
+        // More came in, another rule, another library
+        assert!(!offer.is_for(&Following {
+            offered: Some((7, 900)),
+            ..waiting.clone()
+        }));
+        assert!(!offer.is_for(&Following {
+            rule: "composer:handel by:track".to_string(),
+            ..waiting.clone()
+        }));
+        assert!(!offer.is_for(&Following {
+            library_id: "4567".to_string(),
+            ..waiting
+        }));
+    }
+
+    // The tracks that wait are all read while every music folder is there.
+    // One that's away, as a drive that isn't plugged in, or empty, as its
+    // mount point, leaves the tracks on it waiting; a folder left out of
+    // the library on purpose is hidden too, but doesn't
+    #[test]
+    fn only_a_music_folder_that_is_away_leaves_tracks_waiting() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-hidden-XXXXXX")).unwrap();
+        let there = dir.join("there");
+        std::fs::create_dir_all(there.join("Left out")).unwrap();
+        let empty = dir.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let left_out = library::MusicFolder {
+            excluded: vec![PathBuf::from("Left out")],
+            ..library::MusicFolder::new(there.clone())
+        };
+
+        assert_eq!(
+            hidden_folders(std::slice::from_ref(&left_out)),
+            (vec![there.join("Left out")], true)
+        );
+        let away = library::MusicFolder::new(dir.join("away"));
+        assert_eq!(
+            hidden_folders(&[left_out.clone(), away]),
+            (vec![dir.join("away"), there.join("Left out")], false)
+        );
+        let (_, whole) = hidden_folders(&[left_out, library::MusicFolder::new(empty)]);
+        assert!(!whole);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -32,7 +32,8 @@ impl Window {
     ) -> Result<Vec<gio::File>, String> {
         self.player().save_listen();
         let files: Vec<gio::File> = if let Some(rule) = kind.rule() {
-            self.rule_files(Query::parse(rule, Mode::Rule)).await?
+            let tracks = self.rule_tracks(Query::parse(rule, Mode::Rule)).await?;
+            files_of(tracks.paths)
         } else {
             let uris = gio::spawn_blocking(play_stats::most_played)
                 .await
@@ -47,7 +48,7 @@ impl Window {
 
     // The tracks a rule picks from the library now, in a separate thread;
     // none when the library can't be read, with why
-    async fn rule_files(&self, query: Query) -> Result<Vec<gio::File>, String> {
+    async fn rule_tracks(&self, query: Query) -> Result<library::RuleTracks, String> {
         let (sources, hidden) = self.rule_library();
         let tracks = gio::spawn_blocking(move || {
             library::rule_tracks(&query, Some(&sources), &hidden, None)
@@ -55,10 +56,7 @@ impl Window {
         .await
         .ok()
         .flatten();
-        let Some(tracks) = tracks else {
-            return Err(i18n("Unable to open the smart playlist"));
-        };
-        Ok(tracks.paths.into_iter().map(gio::File::for_path).collect())
+        tracks.ok_or_else(|| i18n("Unable to open the smart playlist"))
     }
 
     // Where a rule finds its tracks, see `library::rule_tracks()`: the
@@ -74,14 +72,10 @@ impl Window {
     }
 
     // The tracks that a smart playlist made by the user picks from the
-    // library now, in a separate thread, with the text of its rule; with
-    // none, why, as for the built-in ones. As for them too, what was heard
-    // of the track playing is saved first, when the rule goes by the play
-    // stats
-    pub(super) async fn user_smart_playlist_files(
-        &self,
-        name: &str,
-    ) -> Result<(String, Vec<gio::File>), String> {
+    // library now, in a separate thread, see `UserPicked`; with none, why,
+    // as for the built-in ones. As for them too, what was heard of the track
+    // playing is saved first, when the rule goes by the play stats
+    pub(super) async fn user_smart_playlist_files(&self, name: &str) -> Result<UserPicked, String> {
         let rule = rule_files::load(name)
             .ok()
             .and_then(|rule| Some((rule.query().ok()?, rule.text().to_string())));
@@ -91,11 +85,16 @@ impl Window {
         if query.rule_needs().stats {
             self.player().save_listen();
         }
-        let files = self.rule_files(query).await?;
-        if files.is_empty() {
+        let tracks = self.rule_tracks(query.clone()).await?;
+        if tracks.paths.is_empty() {
             return Err(i18n("No tracks found"));
         }
-        Ok((text, files))
+        let following = Following::of_played(name, &text, &query, &tracks);
+        Ok(UserPicked {
+            rule: text,
+            files: files_of(tracks.paths),
+            following,
+        })
     }
 
     // The tracks picked for a smart playlist, or none once a toast says why
@@ -109,25 +108,30 @@ impl Window {
     // Plays the tracks a built-in smart playlist picks now in place of the
     // queue, from its row's menu on the Playlists page, see `play_picked()`
     pub(super) fn play_smart_playlist(&self, kind: SmartPlaylist) {
-        self.play_picked(async move |win| win.smart_playlist_files(kind).await);
+        self.play_picked(async move |win| {
+            let picked = win.smart_playlist_files(kind).await;
+            picked.map(|files| (files, None))
+        });
     }
 
-    // The same for a smart playlist made by the user
+    // The same for a smart playlist made by the user, which the queue
+    // follows then, when its rule has no limit
     pub(super) fn play_user_smart_playlist(&self, name: &str) {
         let name = name.to_string();
         self.play_picked(async move |win| {
             let picked = win.user_smart_playlist_files(&name).await;
-            picked.map(|(_, files)| files)
+            picked.map(|picked| (picked.files, picked.following))
         });
     }
 
     // Plays the tracks a smart playlist picks in place of the queue, as its
     // Play button on the tracks page does, from its row's menu on the
     // Playlists page, which goes once they're found; unless other tracks
-    // were asked to play meanwhile, see `request_play()`
+    // were asked to play meanwhile, see `request_play()`. The queue follows
+    // what `pick` says, if anything, once they're in it
     fn play_picked(
         &self,
-        pick: impl AsyncFnOnce(&Self) -> Result<Vec<gio::File>, String> + 'static,
+        pick: impl AsyncFnOnce(&Self) -> Result<(Vec<gio::File>, Option<Following>), String> + 'static,
     ) {
         let request = self.request_play();
         glib::spawn_future_local(clone!(
@@ -138,9 +142,9 @@ impl Window {
                 if win.imp().play_request.get() != request {
                     return;
                 }
-                if let Some(files) = win.ok_or_toast(picked) {
+                if let Some((files, following)) = win.ok_or_toast(picked) {
                     win.set_playlists_visible(false);
-                    win.play_shown_tracks(files, 0);
+                    win.play_shown_tracks(files, 0, following);
                 }
             }
         ));
@@ -163,7 +167,8 @@ impl Window {
     // asking where to save nothing
     pub(super) async fn export_user_smart_playlist(&self, name: &str) {
         let picked = self.user_smart_playlist_files(name).await;
-        if let Some((_, files)) = self.ok_or_toast(picked) {
+        if let Some(picked) = self.ok_or_toast(picked) {
+            let files = picked.files;
             self.export_tracks(name, move || files).await;
         }
     }
@@ -190,6 +195,13 @@ impl Window {
         }
         self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
         self.update_user_smart_playlists();
+        // The queue no longer takes in its new tracks
+        if self
+            .following()
+            .is_some_and(|following| following.name == name)
+        {
+            self.stop_following();
+        }
     }
 
     // New Smart Playlist, on the Playlists page
@@ -279,6 +291,7 @@ impl Window {
             }
             dialog.renamed(&name);
             self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
+            self.following_renamed(old_name, &name);
         }
         if let Some(rule) = &rule {
             let written = match old_name {
@@ -298,6 +311,9 @@ impl Window {
             }
             if old_name.is_some() {
                 self.shown_user_smart_playlist_changed(&name);
+                // The queue no longer takes in the new tracks of a rule
+                // that's another now
+                self.check_following();
             }
         }
         dialog.force_close();
@@ -418,6 +434,19 @@ impl Window {
             }
         }
     }
+}
+
+// What a smart playlist made by the user picks now: the text of its rule,
+// the files of the tracks it picks, and what the queue follows once they
+// play in its place, if they do
+pub(super) struct UserPicked {
+    pub(super) rule: String,
+    pub(super) files: Vec<gio::File>,
+    pub(super) following: Option<Following>,
+}
+
+fn files_of(paths: Vec<PathBuf>) -> Vec<gio::File> {
+    paths.into_iter().map(gio::File::for_path).collect()
 }
 
 // The built-in smart playlists, made of the tracks they pick by the play

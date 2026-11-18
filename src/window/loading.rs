@@ -39,7 +39,7 @@ impl Window {
     // track clicked meanwhile, so that they all run in the order they were
     // asked for, once startup has ended; the end of a load runs without
     // yielding, so what waits for startup alone is older than all of those
-    fn after_startup(&self, f: impl FnOnce(&Self) + 'static) {
+    pub(super) fn after_startup(&self, f: impl FnOnce(&Self) + 'static) {
         let imp = self.imp();
         if !imp.starting.get() {
             f(self);
@@ -89,10 +89,9 @@ impl Window {
 
         if !self.imp().settings.boolean("restore-playlist") {
             // The queue of the last session is gone, rather than coming
-            // back when switching to the queue
+            // back when switching to the queue, and with it what it followed
             playlists::save("", &[]);
-            playlists::drop_unshuffled("");
-            self.sync_queue_shuffled();
+            self.queue_started_over();
             if self.selected_playlist().is_empty() {
                 self.end_startup();
                 return;
@@ -220,6 +219,7 @@ impl Window {
             replaced,
             place,
             announce,
+            following,
         } = options;
         let play = matches!(mode, QueueMode::Play(_));
         // The file to start playing from; its place among the tracks read
@@ -365,6 +365,11 @@ impl Window {
                     if play_next {
                         queue.mark_played_next(&tracks);
                     }
+                    // The tracks of a smart playlist made by the user are
+                    // in the queue now, which takes in its new ones
+                    if let Some(following) = &following {
+                        win.start_following(following);
+                    }
                     match mode {
                         // Show where the album went, even if the
                         // queue was closed while adding it
@@ -423,6 +428,11 @@ impl Window {
 
                 if switch_to.is_some() && win.imp().pending_playlist.take().is_some() {
                     win.update_library_for_queue();
+                }
+                // The new tracks that a shuffled queue left waiting while it
+                // wasn't loaded, and those that came while it was read
+                if mode == QueueMode::Restore && win.selected_playlist().is_empty() {
+                    win.take_arrivals();
                 }
 
                 win.end_startup();
@@ -508,20 +518,23 @@ impl Window {
         self.request_play();
         self.after_loads(move |win| {
             let replaced = win.replaced_queue();
-            win.replace_queue_with(files, 0, Some(replaced), announce);
+            win.replace_queue_with(files, 0, Some(replaced), announce, None);
         });
     }
 
     // Empties the queue for the tracks, selecting it if a saved playlist
     // was, and plays them from the one at `start`. With `replaced`, the
-    // toast that follows has an Undo that puts it back. It's called once no
-    // tracks are read, see `after_loads()`
+    // toast that follows has an Undo that puts it back. The queue stops
+    // following what it followed, and follows `following` once they're in
+    // it, if anything. It's called once no tracks are read, see
+    // `after_loads()`
     pub(super) fn replace_queue_with(
         &self,
         files: Vec<gio::File>,
         start: u32,
         replaced: Option<ReplacedQueue>,
         announce: Option<String>,
+        following: Option<Following>,
     ) {
         self.select_queue_to_play();
         self.clear_queue();
@@ -532,6 +545,7 @@ impl Window {
             LoadOptions {
                 replaced,
                 announce,
+                following,
                 ..Default::default()
             },
         );
@@ -754,11 +768,11 @@ impl Window {
         }
 
         // At startup, the selected playlist isn't loaded, and the files
-        // take the place of the queue instead, which isn't shuffled anymore
+        // take the place of the queue instead, which isn't shuffled anymore,
+        // nor follows a smart playlist
         if imp.starting.get() {
             self.select_queue_to_play();
-            playlists::drop_unshuffled("");
-            self.sync_queue_shuffled();
+            self.queue_started_over();
         }
 
         self.add_files_to_queue(files.to_vec(), QueueMode::Show, None);

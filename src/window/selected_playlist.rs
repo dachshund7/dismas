@@ -48,6 +48,8 @@ impl Window {
             self.update_playlists_page();
         }
         self.sync_queue_shuffled();
+        // Add New Tracks goes by where the queue's tracks are
+        self.show_following();
     }
 
     pub(super) fn update_playlists_page(&self) {
@@ -290,12 +292,16 @@ impl Window {
             playlists::drop_unshuffled(&name);
             self.sync_queue_shuffled();
         }
+        // New tracks of the smart playlist the queue follows go at the end
+        // of the order sorted, rather than mixed in
+        let random_order = name.is_empty() && self.end_random_order();
 
         let undo = SortUndo {
             generation: queue.generation(),
             order,
             unshuffled,
             current,
+            random_order,
         };
         let toast = self.add_undo_toast(sorted_message(key), move |win| win.undo_sort(&undo));
         self.imp().sort_toast.set(Some(&toast));
@@ -336,6 +342,9 @@ impl Window {
         }
         self.store_queue();
         self.sync_queue_shuffled();
+        if undo.random_order {
+            self.put_back_random_order();
+        }
         self.show_queue_after_reorder();
     }
 
@@ -365,6 +374,7 @@ impl Window {
             queue,
             queue_unshuffled: playlists::load_unshuffled(""),
             queue_point: ResumePoint::load(&self.imp().settings, ""),
+            following: self.following(),
         }
     }
 
@@ -406,6 +416,10 @@ impl Window {
             Some(point) => points.set("", point.clone()),
             None => points.remove(""),
         });
+        // What it followed, which takes in what came while the toast was
+        // up, once the queue is loaded again, or into its file
+        self.stop_following();
+        self.put_back_following(replaced.following.as_ref());
         self.load_playlist(selected, false, None);
     }
 
@@ -465,6 +479,12 @@ impl Window {
         if files.is_empty() {
             self.replace_selected_playlist(name);
             self.end_pending_playlist();
+            // The new tracks that an empty queue in a shuffled order left
+            // waiting while it wasn't selected, as the end of a load takes
+            // them in, see `start_load()`
+            if name.is_empty() {
+                self.take_arrivals();
+            }
         } else {
             self.imp().pending_playlist.replace(Some(name.to_string()));
             let resume = start.or_else(|| ResumePoint::load(&self.imp().settings, name));
@@ -878,13 +898,16 @@ impl Window {
 
 // What the Undo of a sort puts back: the tracks in the order they had,
 // the order they had before they were shuffled, if they were, and, if the
-// sort made another track current, the one that was and the one it made
+// sort made another track current, the one that was and the one it made;
+// and whether the queue kept the random order of the smart playlist it
+// follows, see `Following::random_order`
 struct SortUndo {
     // The generation of the queue they were sorted in
     generation: u64,
     order: Vec<Track>,
     unshuffled: Option<Vec<gio::File>>,
     current: Option<(Track, Track)>,
+    random_order: bool,
 }
 
 // What the toast of a sort says, a whole sentence for each, so that
@@ -957,6 +980,8 @@ pub(super) struct ReplacedQueue {
     // The order the queue had before it was shuffled, if it was
     queue_unshuffled: Option<Vec<gio::File>>,
     queue_point: Option<ResumePoint>,
+    // The smart playlist the queue followed, if any
+    following: Option<Following>,
 }
 
 impl ReplacedQueue {
@@ -1003,6 +1028,7 @@ mod tests {
             queue: files(queue),
             queue_unshuffled: None,
             queue_point: None,
+            following: None,
         }
     }
 

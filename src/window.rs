@@ -8,6 +8,7 @@ mod booklets;
 mod favorites;
 mod find;
 mod find_missing;
+mod following;
 mod fullscreen;
 mod kept_copies;
 mod loading;
@@ -34,6 +35,7 @@ use std::{
 };
 
 use adw::subclass::prelude::*;
+use following::Following;
 use glib::clone;
 use gtk::{CompositeTemplate, gdk, gio, glib, graphene, prelude::*};
 use log::debug;
@@ -118,6 +120,9 @@ struct LoadOptions {
     // What the toast of tracks that replaced those of the queue says,
     // rather than how many there are
     announce: Option<String>,
+    // The smart playlist the queue follows once they're in it, in place of
+    // its tracks, see `following`
+    following: Option<Following>,
 }
 
 // Where tracks go in the queue, worked out once they're read, as the
@@ -276,6 +281,10 @@ mod imp {
         // smart playlist made by the user whose tracks are being picked for
         // it, which can have the name of a playlist
         pub(crate) shown_reading: RefCell<Option<(playlists::Kind, String)>>,
+        // What the queue would follow if the tracks the tracks page shows of
+        // a smart playlist made by the user were played, as they were picked
+        // up to a moment of the library, see `following`
+        pub(super) shown_following: RefCell<Option<Following>>,
         // The files the Playlists page's rows of the smart playlists made
         // by the user were made from, see `update_user_smart_playlists()`
         pub(crate) user_smart_stamps: RefCell<Option<rule_files::Stamps>>,
@@ -360,6 +369,27 @@ mod imp {
         // The toast whose Undo puts back the order from before a sort,
         // which goes when the order changes otherwise, see `sort_queue()`
         pub(crate) sort_toast: glib::WeakRef<adw::Toast>,
+        // Whether the new tracks of the smart playlist the queue follows
+        // are being taken in, and whether they were asked for again
+        // meanwhile, see `take_arrivals()`
+        pub(super) taking_arrivals: Cell<bool>,
+        pub(super) arrivals_asked: Cell<bool>,
+        // The toast about them that's up, and the one that waits for the
+        // window to show
+        pub(super) arrivals_toast: glib::WeakRef<adw::Toast>,
+        pub(super) waiting_arrivals_toast: RefCell<Option<adw::Toast>>,
+        // The files of those that came in too many at once and wait to be
+        // added, see `following::Offer`, and whether they're being read
+        // for their numbers, and asked for again meanwhile, see
+        // `read_offer()`
+        pub(super) offered_arrivals: RefCell<Option<following::Offer>>,
+        pub(super) reading_offer: Cell<bool>,
+        pub(super) offer_asked: Cell<bool>,
+        // Whether the toast about them waits for them to be read, see
+        // `offer_arrivals()`, and how many adds of them are going, see
+        // `following::OfferAdding`
+        pub(super) offer_toast_asked: Cell<bool>,
+        pub(super) adding_offer: Cell<u32>,
 
         // The handlers connected to objects that outlive the window, the
         // player's and the style manager, which are disconnected when it
@@ -572,6 +602,15 @@ mod imp {
                     }
                 },
             );
+            // The Queue row's menu, while the queue follows a smart playlist
+            klass.install_action("win.stop-adding-new-tracks", None, move |win, _, _| {
+                debug!("Window::win.stop-adding-new-tracks()");
+                win.stop_following();
+            });
+            klass.install_action("win.add-new-tracks", None, move |win, _, _| {
+                debug!("Window::win.add-new-tracks()");
+                win.add_offered_arrivals();
+            });
             // On the class, so that other programs can't write files. The
             // editor reads the file again, as it is now
             klass.install_action("win.new-smart-playlist", None, move |win, _, _| {
@@ -802,6 +841,7 @@ mod imp {
                 shown_request: Cell::default(),
                 play_request: Cell::default(),
                 shown_reading: RefCell::default(),
+                shown_following: RefCell::default(),
                 user_smart_stamps: RefCell::default(),
                 queue_scroll_tick: RefCell::default(),
                 queue_time_after_current: Cell::new(0),
@@ -834,6 +874,15 @@ mod imp {
                 undo_toast: glib::WeakRef::new(),
                 queue_undo: RefCell::default(),
                 sort_toast: glib::WeakRef::new(),
+                taking_arrivals: Cell::new(false),
+                arrivals_asked: Cell::new(false),
+                arrivals_toast: glib::WeakRef::new(),
+                waiting_arrivals_toast: RefCell::default(),
+                offered_arrivals: RefCell::default(),
+                reading_offer: Cell::new(false),
+                offer_asked: Cell::new(false),
+                offer_toast_asked: Cell::new(false),
+                adding_offer: Cell::new(0),
                 handlers: RefCell::default(),
             }
         }
@@ -1287,6 +1336,7 @@ impl Window {
         win.setup_more_button();
         win.setup_library();
         win.setup_playlists();
+        win.setup_following();
         win.setup_kept_copies();
         win.setup_lyrics();
         win.setup_provider();
@@ -1679,6 +1729,9 @@ impl Window {
         if let Some(toast) = self.imp().undo_toast.upgrade() {
             toast.dismiss();
         }
+        // Nor behind the one about new tracks of the smart playlist the
+        // queue follows
+        self.dismiss_arrivals_toast();
         let toast = self.add_toast_with_button(msg, i18n("Undo"), undo);
         toast.connect_dismissed(clone!(
             #[weak(rename_to = win)]

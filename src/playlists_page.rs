@@ -15,7 +15,7 @@
 // `refocus()`
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
 };
 
@@ -23,7 +23,7 @@ use adw::{prelude::*, subclass::prelude::*};
 use gtk::{CompositeTemplate, gdk, gio, glib};
 
 use crate::{
-    i18n::{i18n, i18n_k},
+    i18n::{i18n, i18n_k, ni18n_k},
     rule_files::{self, LoadError},
     window::SmartPlaylist,
 };
@@ -46,6 +46,14 @@ mod imp {
         // The rows of the queue and the saved playlists, by their names,
         // empty for the queue
         pub(crate) playlist_rows: RefCell<Vec<(String, adw::ActionRow)>>,
+        // Whether the queue is the selected playlist, and the line its row
+        // has while it follows a smart playlist, see `set_queue_following()`
+        pub(crate) queue_selected: Cell<bool>,
+        pub(crate) queue_following: RefCell<Option<String>>,
+        // The menu of the Queue's row, and how many new tracks its Add New
+        // Tracks adds, see `set_queue_offer()`
+        pub(crate) queue_menu: RefCell<Option<gio::Menu>>,
+        pub(crate) queue_offer: Cell<Option<usize>>,
         // A playlist renamed since the rows were made, by its name then and
         // now, so that the focus follows its row, see `playlist_renamed()`
         pub(crate) renamed: RefCell<Option<(String, String)>>,
@@ -139,11 +147,19 @@ impl PlaylistsPage {
         // Radio buttons, since exactly one playlist is selected
         let group = gtk::CheckButton::new();
         let queue_row = playlist_row(&i18n("Queue"), "", selected.is_empty(), &group);
-        queue_row.add_suffix(&playlist_menu_button(
-            &i18n("Queue"),
-            "",
+        let queue_button = playlist_menu_button(&i18n("Queue"), "", selected.is_empty());
+        let queue_menu = queue_button.menu_model().and_downcast::<gio::Menu>();
+        if let Some(menu) = &queue_menu {
+            show_queue_offer(menu, imp.queue_offer.get());
+        }
+        imp.queue_menu.replace(queue_menu);
+        queue_row.add_suffix(&queue_button);
+        imp.queue_selected.set(selected.is_empty());
+        show_queue_following(
+            &queue_row,
             selected.is_empty(),
-        ));
+            imp.queue_following.borrow().as_deref(),
+        );
         list.append(&queue_row);
         rows.push((String::new(), queue_row));
         for name in names {
@@ -168,6 +184,39 @@ impl PlaylistsPage {
         self.imp()
             .renamed
             .replace(Some((name.to_string(), new_name.to_string())));
+    }
+
+    // Says on the Queue's row that the queue takes in the new tracks of the
+    // smart playlist `name`, or that it doesn't, in place, as
+    // `set_kept_playlists()` changes the rows
+    pub(crate) fn set_queue_following(&self, name: Option<&str>) {
+        let imp = self.imp();
+        let line = name.map(|name| {
+            // Translators: `{playlist}` must be left unmodified; it is
+            // expanded to the name of a smart playlist, whose rule picks
+            // the new tracks of the library that are added to the queue
+            i18n_k(
+                "New tracks from “{playlist}” are added",
+                &[("playlist", name)],
+            )
+        });
+        if let Some((_, row)) = imp.playlist_rows.borrow().first() {
+            show_queue_following(row, imp.queue_selected.get(), line.as_deref());
+        }
+        imp.queue_following.replace(line);
+    }
+
+    // The Queue row's menu has Add New Tracks while `n_tracks` new tracks
+    // came in too many at once to add them without asking, and wait to be
+    // added; in place, as the rows' menus are changed
+    pub(crate) fn set_queue_offer(&self, n_tracks: Option<usize>) {
+        let imp = self.imp();
+        if imp.queue_offer.replace(n_tracks) == n_tracks {
+            return;
+        }
+        if let Some(menu) = &*imp.queue_menu.borrow() {
+            show_queue_offer(menu, n_tracks);
+        }
     }
 
     // Shows which playlists' copies are kept, in place, without the rows
@@ -373,26 +422,32 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
     if name.is_empty() {
         menu.append(Some(&i18n("Save _as Playlist…")), Some("win.save-queue"));
     } else {
-        let rename = gio::MenuItem::new(Some(&i18n("_Rename…")), None);
-        rename.set_action_and_target_value(Some("win.rename-playlist"), Some(&target));
-        menu.append_item(&rename);
+        menu_item(&menu, &i18n("_Rename…"), "win.rename-playlist", &target);
     }
-    let export = gio::MenuItem::new(Some(&i18n("_Export…")), None);
-    export.set_action_and_target_value(Some("win.export-playlist"), Some(&target));
-    menu.append_item(&export);
+    menu_item(&menu, &i18n("_Export…"), "win.export-playlist", &target);
     if !name.is_empty() {
         menu.append(
             Some(&i18n("_Keep a Copy in the Export Folder")),
             Some("playlist.keep-copy"),
         );
     }
-    let find_missing = gio::MenuItem::new(Some(&i18n("Find _Missing Tracks")), None);
-    find_missing.set_action_and_target_value(Some("win.find-missing-tracks"), Some(&target));
-    menu.append_item(&find_missing);
-    if !name.is_empty() {
-        let delete = gio::MenuItem::new(Some(&i18n("_Delete…")), None);
-        delete.set_action_and_target_value(Some("win.delete-playlist"), Some(&target));
-        menu.append_item(&delete);
+    menu_item(
+        &menu,
+        &i18n("Find _Missing Tracks"),
+        "win.find-missing-tracks",
+        &target,
+    );
+    if name.is_empty() {
+        // Only there while the queue follows a smart playlist, which the
+        // action is on for. The last item, see `show_queue_offer()`
+        let stop = gio::MenuItem::new(
+            Some(&i18n("Stop Adding _New Tracks")),
+            Some("win.stop-adding-new-tracks"),
+        );
+        stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+        menu.append_item(&stop);
+    } else {
+        menu_item(&menu, &i18n("_Delete…"), "win.delete-playlist", &target);
     }
 
     menu_button(title, &menu)
@@ -452,6 +507,53 @@ fn keep_copy_action(row: &adw::ActionRow, name: &str, kept: bool) -> gio::Simple
     group.add_action(&action);
     row.insert_action_group("playlist", Some(&group));
     action
+}
+
+// The item of the Queue row's menu that adds the new tracks that wait, if
+// some do, before Stop Adding New Tracks, the last item
+fn show_queue_offer(menu: &gio::Menu, n_tracks: Option<usize>) {
+    let action = |i: i32| {
+        menu.item_attribute_value(i, "action", Some(glib::VariantTy::STRING))
+            .and_then(|action| action.get::<String>())
+    };
+    if let Some(i) =
+        (0..menu.n_items()).find(|&i| action(i).as_deref() == Some("win.add-new-tracks"))
+    {
+        menu.remove(i);
+    }
+    if let Some(n_tracks) = n_tracks {
+        let label = ni18n_k(
+            // Translators: `{n}` must be left unmodified; it is expanded to
+            // the number of new tracks of the library that a smart playlist
+            // the queue follows picked, too many to add them without asking
+            "A_dd One New Track",
+            "A_dd {n} New Tracks",
+            n_tracks as u32,
+            &[("n", &n_tracks.to_string())],
+        );
+        let item = gio::MenuItem::new(Some(&label), Some("win.add-new-tracks"));
+        menu.insert_item((menu.n_items() - 1).max(0), &item);
+    }
+}
+
+// The line of the Queue's row while the queue follows a smart playlist, if
+// it does, which the row is described by. The row of the selected playlist
+// is described by hand, see `playlist_row()`, so the line goes into that
+fn show_queue_following(row: &adw::ActionRow, selected: bool, line: Option<&str>) {
+    row.set_subtitle(line.unwrap_or_default());
+    if selected {
+        let description = match line {
+            // Translators: said by screen readers of the queue, while it's
+            // the playlist whose tracks are in the player and it takes in
+            // the new tracks of a smart playlist; `{line}` must be left
+            // unmodified, it is expanded to the line under its name, such as
+            // “New tracks from “Bach” are added”
+            Some(line) => i18n_k("Selected. {line}", &[("line", line)]),
+            None => i18n("Selected"),
+        };
+        row.upcast_ref::<gtk::Widget>()
+            .update_property(&[gtk::accessible::Property::Description(&description)]);
+    }
 }
 
 fn playlist_row(

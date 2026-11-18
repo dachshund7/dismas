@@ -12,7 +12,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -387,6 +387,57 @@ fn append_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Er
     let mut tracks = load_in(dir, name).ok_or_else(|| unreadable_error(name))?;
     tracks.extend_from_slice(files);
     write_path(&path, &tracks)
+}
+
+// Adds the tracks a playlist that isn't selected lacks at its end, as
+// `append()` adds tracks, in their order and once each: the new tracks of a
+// smart playlist that the queue follows, while a saved playlist is
+// selected. A queue that was never saved has none, and a file that can't be
+// read is left as it is. Gives the tracks added
+pub(crate) fn append_missing(
+    name: &str,
+    files: &[gio::File],
+) -> Result<Vec<gio::File>, glib::Error> {
+    append_missing_in(&data_dir(), name, files)
+}
+
+// The same for the order a shuffled playlist had before it was shuffled,
+// which Unshuffle puts the tracks added since after; nothing for one that
+// isn't shuffled, which a file there would make it
+pub(crate) fn append_missing_unshuffled(
+    name: &str,
+    files: &[gio::File],
+) -> Result<Vec<gio::File>, glib::Error> {
+    if !is_shuffled(name) {
+        return Ok(Vec::new());
+    }
+    append_missing_in(&data_dir().join("unshuffled"), name, files)
+}
+
+fn append_missing_in(
+    dir: &Path,
+    name: &str,
+    files: &[gio::File],
+) -> Result<Vec<gio::File>, glib::Error> {
+    let path = path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
+    let mut tracks = load_in(dir, name).ok_or_else(|| unreadable_error(name))?;
+    let added = missing_files(&tracks, files);
+    if !added.is_empty() {
+        tracks.extend_from_slice(&added);
+        write_path(&path, &tracks)?;
+    }
+    Ok(added)
+}
+
+// The files that a playlist of `tracks` lacks, by their URIs, in their
+// order, once each
+pub(crate) fn missing_files(tracks: &[gio::File], files: &[gio::File]) -> Vec<gio::File> {
+    let mut had: HashSet<glib::GString> = tracks.iter().map(FileExt::uri).collect();
+    files
+        .iter()
+        .filter(|file| had.insert(file.uri()))
+        .cloned()
+        .collect()
 }
 
 // Where the missing tracks of a playlist of Dismas's own moved, by their
@@ -1997,6 +2048,62 @@ mod tests {
         assert!(append_in(&dir, "Gone", &[file("d.opus")]).is_err());
         assert!(!path_in(&dir, "Gone").unwrap().exists());
         assert!(append_in(&dir, "../x", &[file("d.opus")]).is_err());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_tracks_a_playlist_lacks_are_added() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        let file = |name: &str| gio::File::for_path(format!("/music/{name}"));
+        let names = |files: &[gio::File]| -> Vec<String> {
+            files
+                .iter()
+                .map(|f| f.basename().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let load = |name: &str| names(&load_in(&dir, name).unwrap());
+
+        // A queue that was never saved is empty
+        let added = append_missing_in(&dir, "", &[file("a.opus"), file("b.opus")]).unwrap();
+        assert_eq!(names(&added), ["a.opus", "b.opus"]);
+        // In their order, once each, without those it has
+        let added = append_missing_in(
+            &dir,
+            "",
+            &[
+                file("c.opus"),
+                file("a.opus"),
+                file("d.opus"),
+                file("c.opus"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(names(&added), ["c.opus", "d.opus"]);
+        assert_eq!(load(""), ["a.opus", "b.opus", "c.opus", "d.opus"]);
+        // Nothing to add writes nothing
+        let path = path_in(&dir, "").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(
+            append_missing_in(&dir, "", &[file("b.opus")])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+
+        // A file that can't be read is left as it is
+        std::fs::write(&path, [0xff, 0xfe, 0]).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
+        if std::fs::read(&path).is_err() {
+            assert!(append_missing_in(&dir, "", &[file("e.opus")]).is_err());
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0]);
+        }
 
         std::fs::remove_dir_all(dir).unwrap();
     }

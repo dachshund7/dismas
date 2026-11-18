@@ -445,6 +445,9 @@ pub(super) fn scan_with(
     let mut updated = Vec::new();
     let mut n_changed = 0;
 
+    // Until the scan returns, a rule carried out goes by the number from
+    // before its chunks, see `seen::settled_arrival()`
+    let _numbering = seen::Numbering::start(conn)?;
     let total = changed.len();
     for (i, chunk) in changed.chunks(200).enumerate() {
         let tx = conn.transaction()?;

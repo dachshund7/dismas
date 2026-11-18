@@ -85,6 +85,35 @@ fn a_damaged_database_is_made_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// The id goes with the numbers the library gives the files that come in,
+// which a queue that follows a smart playlist keeps: a new version of the
+// schema keeps both, and a database made again starts its numbers over
+#[test]
+fn the_library_keeps_its_id_until_it_is_made_again() {
+    let dir = test_dir("library-id");
+    let path = dir.join("library.db");
+    let id = |conn: &rusqlite::Connection| -> String {
+        conn.query_row("SELECT library_id FROM library_state", [], |row| row.get(0))
+            .unwrap()
+    };
+    let conn = super::open_at(&path).unwrap();
+    let first = id(&conn);
+    assert_eq!(first.len(), 32);
+    conn.pragma_update(None, "user_version", super::SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(conn);
+    assert_eq!(id(&super::open_at(&path).unwrap()), first);
+
+    std::fs::write(&path, vec![0xa5; 8192]).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("library.db{suffix}")));
+    }
+    let made_again = id(&super::open_or_recreate(&path).unwrap());
+    assert_ne!(made_again, first);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // E.g. names from old Latin-1 rips
 #[cfg(unix)]
 #[test]

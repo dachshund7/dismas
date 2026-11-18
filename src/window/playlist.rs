@@ -317,13 +317,24 @@ impl Window {
     }
 
     // Empties the selected playlist, e.g. for tracks to play in place of
-    // those of the queue; the order it had before it was shuffled goes too
-    pub(super) fn clear_queue(&self) {
+    // those of the queue; the order it had before it was shuffled goes too,
+    // and the smart playlist the queue followed, which it gives
+    pub(super) fn clear_queue(&self) -> Option<Following> {
         self.player().clear_queue();
 
         // So that the queue isn't restored at the next startup
         self.store_queue();
         playlists::drop_unshuffled(&self.selected_playlist());
+        self.sync_queue_shuffled();
+        self.queue_cleared()
+    }
+
+    // The queue's file was emptied or replaced at startup, without
+    // `clear_queue()`, as its tracks aren't loaded: the order from before a
+    // shuffle goes, and the smart playlist it followed
+    pub(super) fn queue_started_over(&self) {
+        playlists::drop_unshuffled("");
+        self.stop_following();
         self.sync_queue_shuffled();
     }
 
@@ -837,12 +848,13 @@ impl Window {
         let mut undo = self.take_queue_undo();
         let tracks = queue.tracks();
         let unshuffled = playlists::load_unshuffled(&self.selected_playlist());
-        self.clear_queue();
+        let following = self.clear_queue();
         // Emptying it is what goes up, and this is still the playlist that
         // the tracks go back to
         undo.generation = queue.generation();
         undo.runs.push(RemovedRun::all(tracks));
         undo.unshuffled = undo.unshuffled.or(unshuffled);
+        undo.following = undo.following.or(following);
         self.add_removed_toast(undo);
     }
 
@@ -958,6 +970,10 @@ impl Window {
         }
         self.store_queue();
         self.update_selected_count();
+        // Not over a following started since
+        if self.following().is_none() {
+            self.put_back_following(undo.following.as_ref());
+        }
 
         if !had_current {
             let resume = undo
@@ -1008,8 +1024,9 @@ pub(super) struct QueueUndo {
     // The track that was playing, and where
     resume: Option<(Track, u64)>,
     // The order the tracks had before they were shuffled, which Remove All
-    // drops
+    // drops, and the smart playlist the queue followed, which it stops
     unshuffled: Option<Vec<gio::File>>,
+    following: Option<Following>,
 }
 
 // The tracks of a list of results that can play, leaving out those whose

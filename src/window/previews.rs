@@ -31,6 +31,7 @@ impl Window {
     pub(super) fn set_shown(&self, shown: Option<(playlists::Kind, String)>) {
         let old_playlist = self.shown_playlist();
         self.imp().shown.replace(shown);
+        self.imp().shown_following.take();
         let playlist = self.shown_playlist();
         if playlist != old_playlist {
             // The Add button's menu leaves out the playlist shown
@@ -157,7 +158,7 @@ impl Window {
                     return;
                 }
                 win.imp().shown_reading.take();
-                let Some((rule, files)) = win.ok_or_toast(picked) else {
+                let Some(picked) = win.ok_or_toast(picked) else {
                     // The tracks shown were picked by its rule as it was, or
                     // when the library had others, so they go
                     if win.is_shown(&name, playlists::Kind::SmartPlaylist) {
@@ -166,9 +167,12 @@ impl Window {
                     return;
                 };
                 win.set_shown(Some((playlists::Kind::SmartPlaylist, name.clone())));
+                // Playing them follows the library from when they were
+                // picked, so that a file that came in since is taken in
+                win.imp().shown_following.replace(picked.following);
                 win.imp()
                     .album_tracks
-                    .show_files(&name, &rule, files, false);
+                    .show_files(&name, &picked.rule, picked.files, false);
                 win.open_pane_page(pane::PanePage::Tracks);
             }
         ));
@@ -178,7 +182,8 @@ impl Window {
     // an album and a smart playlist play the tracks shown in place of the
     // queue; a saved playlist is switched to and plays, from where it was,
     // or from the track clicked. The Playlists page can be over the player
-    // in either case
+    // in either case. All the tracks of a smart playlist made by the user,
+    // not those selected, make the queue follow it, see `following`
     pub(super) fn play_shown(&self, pos: u32, clicked: bool) {
         let album_tracks = self.imp().album_tracks.get();
         self.set_playlists_visible(false);
@@ -192,7 +197,10 @@ impl Window {
                     .flatten()
                     .and_then(|track| files.iter().position(|f| f.equal(&track.file())))
                     .unwrap_or(0);
-                self.play_shown_tracks(files, start as u32);
+                let following = (!album_tracks.selection_mode())
+                    .then(|| self.imp().shown_following.borrow().clone())
+                    .flatten();
+                self.play_shown_tracks(files, start as u32, following);
             }
             Some(name) => {
                 // A track clicked is where it goes on from. Its place is its
@@ -247,7 +255,14 @@ impl Window {
         if !self.is_shown(name, kind) {
             return;
         }
+        let following = self.imp().shown_following.take();
         self.set_shown(Some((kind, new_name.to_string())));
+        self.imp()
+            .shown_following
+            .replace(following.map(|following| Following {
+                name: new_name.to_string(),
+                ..following
+            }));
         self.imp().album_tracks.set_title(new_name);
     }
 

@@ -46,12 +46,26 @@ pub(crate) struct RuleTracks {
     pub(crate) length: u64,
     // The id of the library and the last arrival number it had given when
     // the tracks were read, see `seen`: a file of the library numbered past
-    // it came in since. The numbers are on the files, so the tracks of a CUE
-    // sheet go by the sheet's
-    #[allow(dead_code, reason = "the queue will take in new arrivals")]
+    // it came in since. In the middle of a scan, the number it had when the
+    // scan started, see `seen::settled_arrival()`. The numbers are on the
+    // files, so the tracks of a CUE sheet go by the sheet's
     pub(crate) library_id: String,
-    #[allow(dead_code, reason = "the queue will take in new arrivals")]
     pub(crate) last_arrival: i64,
+}
+
+// Which tracks a rule is carried out over
+#[derive(Clone, Copy)]
+enum Among<'a> {
+    // All the library's
+    All,
+    // Those of the files that came into the library numbered past `after`,
+    // and up to `up_to` if it's given, when it's the library of
+    // `library_id`, see `rule_arrivals()`
+    ArrivedAfter {
+        library_id: &'a str,
+        after: i64,
+        up_to: Option<i64>,
+    },
 }
 
 // The tracks a rule gives now, with `sources` for what its search needs
@@ -96,7 +110,105 @@ pub(super) fn query_rule_tracks<R: Rng + ?Sized>(
     context: Context,
     rng: &mut R,
 ) -> rusqlite::Result<RuleTracks> {
-    carry_out(conn, query, sources, hidden, context, rng, Units::select)
+    let run = RuleRun {
+        query,
+        sources,
+        hidden,
+        among: Among::All,
+        context,
+    };
+    carry_out(conn, run, rng, Units::select)
+}
+
+// What a rule gives among the tracks that came into the library since a
+// queue that follows it took the last of them in, see `rule_arrivals()`
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Arrivals {
+    // In the rule's order among themselves
+    pub(crate) paths: Vec<PathBuf>,
+    // As in `RuleTracks`: the library's id and its last arrival number,
+    // which the queue's become
+    pub(crate) library_id: String,
+    pub(crate) last_arrival: i64,
+}
+
+// The tracks a rule gives among those of the files that came into the
+// library numbered past `after`, see `seen`, in the rule's order among
+// themselves, for a queue that follows a smart playlist and has taken in
+// the files up to that number; with `up_to`, only those numbered up to it,
+// for the tracks that wait to be added. In the middle of a scan, only those
+// numbered before it, as the number given is the one from before it, see
+// `seen::settled_arrival()`. A unit gives only its tracks that came in,
+// but they come in as part of a unit the rule gives, so a new track of an
+// album that `by:whole-album` gives comes in even if it doesn't match
+// itself. Nothing comes in from a library other than that of `library_id`,
+// such as one made again, nor from one whose numbers are behind `after`,
+// such as one put back from a backup, as their numbers don't go with the
+// queue's; nor for a rule with a limit, as a newcomer would have to push
+// another track out. None when the library can't be read. This blocks
+pub(crate) fn rule_arrivals(
+    query: &Query,
+    sources: Option<&SearchSources>,
+    hidden: &[PathBuf],
+    library_id: &str,
+    after: i64,
+    up_to: Option<i64>,
+) -> Option<Arrivals> {
+    with_connection(|conn| {
+        let among = Among::ArrivedAfter {
+            library_id,
+            after,
+            up_to,
+        };
+        query_rule_arrivals(
+            conn,
+            RuleRun {
+                query,
+                sources,
+                hidden,
+                among,
+                context: Context::now(),
+            },
+            &mut rand::rng(),
+        )
+    })
+    .inspect_err(|e| warn!("Unable to find the new tracks of a smart playlist: {e}"))
+    .ok()
+}
+
+fn query_rule_arrivals<R: Rng + ?Sized>(
+    conn: &mut Connection,
+    run: RuleRun,
+    rng: &mut R,
+) -> rusqlite::Result<Arrivals> {
+    // A rule without a limit gives every unit it finds
+    let tracks = carry_out(conn, run, rng, |_, _, _| Selection::All)?;
+    Ok(Arrivals {
+        paths: tracks.paths,
+        library_id: tracks.library_id,
+        last_arrival: tracks.last_arrival,
+    })
+}
+
+// The random order a rule plays its tracks in, when that's all its order
+// is: `shuffle` or `random`, alone, in `sort:`, or in `pick:` when `sort:` is
+// left out. A queue that keeps that order mixes the new tracks in, see
+// `shuffle::mixed_in_order()`
+pub(crate) fn random_order(query: &Query) -> Option<SortBy> {
+    match pick_and_sort(query.directives()) {
+        (_, [key]) if key.by.is_random() => Some(key.by),
+        _ => None,
+    }
+}
+
+// A rule to carry out, with what it reads, see `read_rule()`
+#[derive(Clone, Copy)]
+struct RuleRun<'a> {
+    query: &'a Query,
+    sources: Option<&'a SearchSources>,
+    hidden: &'a [PathBuf],
+    among: Among<'a>,
+    context: Context,
 }
 
 // The tracks a rule gives when the first tracks of all the units it finds
@@ -109,32 +221,37 @@ pub(super) fn query_rule_tracks_among_all<R: Rng + ?Sized>(
     context: Context,
     rng: &mut R,
 ) -> rusqlite::Result<RuleTracks> {
-    carry_out(conn, query, None, &[], context, rng, |_, _, _| {
-        Selection::All
-    })
+    let run = RuleRun {
+        query,
+        sources: None,
+        hidden: &[],
+        among: Among::All,
+        context,
+    };
+    carry_out(conn, run, rng, |_, _, _| Selection::All)
 }
 
 // Carries out a rule, with `select` for the units whose first tracks are
 // read, see `Units::select()`
 fn carry_out<R: Rng + ?Sized>(
     conn: &mut Connection,
-    query: &Query,
-    sources: Option<&SearchSources>,
-    hidden: &[PathBuf],
-    context: Context,
+    run: RuleRun,
     rng: &mut R,
     select: impl FnOnce(&Units, &Directives, &mut R) -> Selection,
 ) -> rusqlite::Result<RuleTracks> {
     // One read, so that the tracks go with the last arrival number: a
     // chunk of the scan committed between the two would move the number
-    // past files that aren't among the tracks. It ends before the units
-    // are put in order by their first tracks, which takes a while for many,
-    // as a read holds up the scan's writes where the database can't keep
-    // its log (WAL); before it ends, they're only told apart by what's
-    // known of them without those
+    // past files that aren't among the tracks. In the middle of a scan, the
+    // number is the one from before it, see `seen::settled_arrival()`,
+    // which is read first. It ends before the units are put in order by
+    // their first tracks, which takes a while for many, as a read holds up
+    // the scan's writes where the database can't keep its log (WAL); before
+    // it ends, they're only told apart by what's known of them without
+    // those
+    let settled = seen::settled_arrival(conn)?;
     let tx = conn.transaction()?;
-    let mut units = read_rule(&tx, query, sources, hidden, context)?;
-    let directives = query.directives();
+    let mut units = read_rule(&tx, run, &settled)?;
+    let directives = run.query.directives();
     let selection = select(&units, directives, rng);
     units.keep(selection);
     let first_paths: Vec<&Path> = units
@@ -149,22 +266,62 @@ fn carry_out<R: Rng + ?Sized>(
 
 // What carrying out a rule reads from the library, through `conn`, which
 // a transaction holds, so that it's all of one moment, but the first
-// tracks of the units, see `First`
+// tracks of the units, see `First`. Among the tracks that came in, see
+// `rule_arrivals()`, only the units with one of them are kept, before
+// they're put in order: a rule a queue follows has no limit, and would
+// otherwise put the whole library in order after each scan. `settled` is
+// the library's id and the last arrival number that no scan is in the
+// middle of giving, see `seen::settled_arrival()`: the last number is that
+// one, and the tracks that came in are those numbered up to it, so that
+// the files a scan is numbering, half of an album among them, come in once
+// it's over, and aren't past the number the queue then has
 fn read_rule(
     conn: &Connection,
-    query: &Query,
-    sources: Option<&SearchSources>,
-    hidden: &[PathBuf],
-    context: Context,
+    run: RuleRun,
+    (settled_id, settled): &(String, i64),
 ) -> rusqlite::Result<Units> {
-    let (library_id, last_arrival) = conn.query_row(
+    let RuleRun {
+        query,
+        sources,
+        hidden,
+        among,
+        context,
+    } = run;
+    let (library_id, last_arrival): (String, i64) = conn.query_row(
         "SELECT library_id, last_arrival FROM library_state",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    let last_arrival = if library_id == *settled_id {
+        last_arrival.min(*settled)
+    } else {
+        last_arrival
+    };
+    let arriving = match among {
+        Among::All => None,
+        // Nothing came in, or the numbers aren't the queue's
+        Among::ArrivedAfter {
+            library_id: kept,
+            after,
+            ..
+        } if kept != library_id || after >= last_arrival || query.directives().limit.is_some() => {
+            Some(HashSet::new())
+        }
+        Among::ArrivedAfter { after, up_to, .. } => {
+            let up_to = up_to.map_or(last_arrival, |up_to| up_to.min(last_arrival));
+            Some(arriving_tracks(conn, after, up_to)?)
+        }
+    };
+    // It finds nothing: the play stats aren't read, as the queue that
+    // follows a rule looks for new tracks after every scan
+    let finds_nothing = query.has_errors() || arriving.as_ref().is_some_and(HashSet::is_empty);
     let reading = Reading {
         context,
-        stats: search_stats(&query.rule_needs()),
+        stats: if finds_nothing {
+            Arc::default()
+        } else {
+            search_stats(&query.rule_needs())
+        },
     };
     let mut units = Units {
         found: Vec::new(),
@@ -178,9 +335,9 @@ fn read_rule(
         now: context.now,
         library_id,
         last_arrival,
+        arriving: None,
     };
-    // It finds nothing
-    if query.has_errors() {
+    if finds_nothing {
         return Ok(units);
     }
 
@@ -193,7 +350,11 @@ fn read_rule(
         ..Default::default()
     };
     let directives = query.directives();
-    let paths = unit_paths(conn, &filter, directives.by, hidden)?;
+    let mut paths = unit_paths(conn, &filter, directives.by, hidden)?;
+    if let Some(arriving) = &arriving {
+        paths.retain(|unit| unit.paths.iter().any(|path| arriving.contains(path)));
+    }
+    units.arriving = arriving;
     units.found = found_units(paths, &units.stats);
     units.matched_units = units.found.len();
     units.matched_works = units.found.iter().filter(|unit| unit.work).count();
@@ -212,6 +373,26 @@ fn read_rule(
     };
     units.lengths = unit_lengths(&units.found);
     Ok(units)
+}
+
+// The tracks of the files that came into the library numbered past
+// `after` and up to `up_to`, see `seen`. The numbers are on the files, and
+// the path of a track of a CUE sheet is under its sheet, so they're found
+// through the files the tracks come from. The rule's tracks are kept to
+// them in Rust, as a statement takes a limited number of values. A file
+// that came in with tags that couldn't be read yet waits with a number
+// below them all, see `seen::WAITING`
+fn arriving_tracks(
+    conn: &Connection,
+    after: i64,
+    up_to: i64,
+) -> rusqlite::Result<HashSet<PathBuf>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.path FROM seen_files s JOIN tracks t ON t.file = s.path
+         WHERE s.arrival > MAX(?1, 0) AND s.arrival <= ?2",
+    )?;
+    stmt.query_map([after, up_to], |row| Ok(path_from_bytes(row.get(0)?)))?
+        .collect()
 }
 
 // The paths a rule gives on a library whose tracks are at `paths`, each on
@@ -760,6 +941,9 @@ struct Units {
     // See `RuleTracks`
     library_id: String,
     last_arrival: i64,
+    // The tracks that came in, when the rule is carried out among them, see
+    // `rule_arrivals()`: the units only give those
+    arriving: Option<HashSet<PathBuf>>,
 }
 
 impl Units {
@@ -841,7 +1025,13 @@ impl Units {
             paths: Vec::new(),
         };
         for unit in order {
-            tracks.paths.append(&mut self.found[unit].paths);
+            let paths = std::mem::take(&mut self.found[unit].paths);
+            match &self.arriving {
+                Some(arriving) => tracks
+                    .paths
+                    .extend(paths.into_iter().filter(|path| arriving.contains(path))),
+                None => tracks.paths.extend(paths),
+            }
         }
         tracks
     }

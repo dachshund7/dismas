@@ -125,24 +125,284 @@ pub(super) fn work_units(continues_work: impl IntoIterator<Item = bool>) -> Vec<
 // The units of the tracks, each with the artist of its first track and the
 // weight of all its tracks
 fn units(entries: &[Entry], now: i64) -> Vec<Unit> {
-    let mut artists: HashMap<String, usize> = HashMap::new();
+    units_with(entries, &mut Artists::default(), Some(now))
+}
+
+// The ids of the artists, the same for the same artist in any case
+#[derive(Default)]
+struct Artists(HashMap<String, usize>);
+
+impl Artists {
+    fn id(&mut self, artist: &str) -> usize {
+        let next = self.0.len();
+        *self.0.entry(artist.to_lowercase()).or_insert(next)
+    }
+}
+
+// The same, with the ids of `artists`, and weighed by what was heard of them
+// at `now`, or else all with the same weight
+fn units_with(entries: &[Entry], artists: &mut Artists, now: Option<i64>) -> Vec<Unit> {
     work_units(entries.iter().map(|entry| entry.continues_work))
         .into_iter()
         .map(|tracks| {
-            let artist = entries[tracks.start].artist.as_ref().map(|artist| {
-                let next = artists.len();
-                *artists.entry(artist.to_lowercase()).or_insert(next)
-            });
+            let artist = entries[tracks.start]
+                .artist
+                .as_deref()
+                .map(|artist| artists.id(artist));
             let stats = entries[tracks.clone()]
                 .iter()
                 .filter_map(|entry| entry.stats);
             Unit {
-                weight: weight(stats, now),
+                weight: now.map_or(1.0, |now| weight(stats, now)),
                 tracks,
                 artist,
             }
         })
         .collect()
+}
+
+// Where a track goes once arriving tracks are mixed in, see
+// `mixed_in_order()`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Mixed {
+    // One of the tracks to come, by its place among them
+    ToCome(usize),
+    // One of the tracks that arrive, by its place among them
+    Arriving(usize),
+}
+
+// The tracks to come of a queue in a shuffled order, with tracks that
+// arrive mixed in among them, as a new track that matches a smart playlist
+// the queue follows. Nothing else moves: the tracks to come keep their
+// order, and each unit that arrives takes the place it would have in a
+// shuffle of them all, given the order the others have, see
+// `drawn_order()`, and is then put off past the units of its artist, see
+// `put_off()`. The weights go by the play stats at `now`, as in the
+// shuffle, or are all the same without it, as in a rule's random order.
+// The places are between units, so a work's movements aren't split, and
+// those that arrive go in together; `before` is the artist of the unit just
+// before the tracks to come, if any. It takes a time in line with the
+// number of units, as a music folder added can bring tens of thousands of
+// tracks into a queue as long, on the main thread
+pub(crate) fn mixed_in_order(
+    before: Option<&str>,
+    to_come: &[Entry],
+    arriving: &[Entry],
+    now: Option<i64>,
+    rng: &mut (impl Rng + ?Sized),
+) -> Vec<Mixed> {
+    let mut artists = Artists::default();
+    let before = before.map(|artist| artists.id(artist));
+    let to_come = units_with(to_come, &mut artists, now);
+    let arriving = units_with(arriving, &mut artists, now);
+    let n_artists = artists.0.len();
+    let order = put_off(drawn_order(to_come, arriving, rng), before, None, n_artists);
+    // Those with no place apart later look for one earlier, the closest
+    let mut order = put_off(order.into_iter().rev().collect(), None, before, n_artists);
+    order.reverse();
+    order
+        .into_iter()
+        .flat_map(|placed| {
+            let arriving = placed.arriving;
+            placed.unit.tracks.map(move |track| {
+                if arriving {
+                    Mixed::Arriving(track)
+                } else {
+                    Mixed::ToCome(track)
+                }
+            })
+        })
+        .collect()
+}
+
+// A unit in the order of `mixed_in_order()`
+struct Placed {
+    unit: Unit,
+    arriving: bool,
+    // Whether it's yet to be put apart from its artist, see `put_off()`
+    moves: bool,
+}
+
+// The units to come, in their order, with those that arrive each where a
+// shuffle of them all would put it, given that order. The weighted order of
+// `shuffled_order()` (Efraimidis and Spirakis's keys, which give a
+// Plackett–Luce order) is that of a race where each unit is out at a time
+// drawn from an exponential law whose rate is its weight. Given the order
+// the units to come are out in, the time from one to the next is drawn from
+// the law whose rate is the sum of the weights of those still in, whichever
+// is next, so their times are drawn that way; those that arrive are out at
+// times drawn by their own weights, and each goes before the first unit to
+// come that's out after it. A unit of weight w that didn't go before an
+// earlier unit then goes before unit k with a chance of w / (S + w), where
+// S is the sum of the weights of unit k and those after it, so a track
+// never heard comes as early as it would in a shuffle of them all; and
+// those that arrive are in a weighted order among themselves too
+fn drawn_order(
+    to_come: Vec<Unit>,
+    arriving: Vec<Unit>,
+    rng: &mut (impl Rng + ?Sized),
+) -> Vec<Placed> {
+    // The sums of the weights from each unit to come to the last
+    let mut sums: Vec<f64> = to_come
+        .iter()
+        .rev()
+        .scan(0.0, |sum, unit| {
+            *sum += unit.weight;
+            Some(*sum)
+        })
+        .collect();
+    sums.reverse();
+    let mut time = 0.0;
+    let times: Vec<f64> = sums
+        .into_iter()
+        .map(|sum| {
+            time += race_time(sum, rng);
+            time
+        })
+        .collect();
+    let mut arriving: Vec<(f64, Unit)> = arriving
+        .into_iter()
+        .map(|unit| (race_time(unit.weight, rng), unit))
+        .collect();
+    arriving.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut order = Vec::with_capacity(to_come.len() + arriving.len());
+    let arrived = |(_, unit)| Placed {
+        unit,
+        arriving: true,
+        moves: true,
+    };
+    let mut arriving = arriving.into_iter().peekable();
+    for (unit, time) in to_come.into_iter().zip(times) {
+        while let Some(unit) = arriving.next_if(|(at, _)| *at < time) {
+            order.push(arrived(unit));
+        }
+        order.push(Placed {
+            unit,
+            arriving: false,
+            moves: false,
+        });
+    }
+    order.extend(arriving.map(arrived));
+    order
+}
+
+// A time drawn from the exponential law of `rate`, see `drawn_order()`
+fn race_time(rate: f64, rng: &mut (impl Rng + ?Sized)) -> f64 {
+    -weighted_key(rate, rng)
+}
+
+// Puts off each unit to be put apart from its artist, `Placed::moves`, to
+// the first place from where it is at which it isn't next to a unit of its
+// artist, keeping the other units in their order; `before` is the artist of
+// the unit before the first place, and `after` that of the unit after the
+// last. A unit without an artist never clashes. The units that move go in
+// the order they came, the first one that can go first, each where its
+// artist is neither that of the unit before nor that of the next unit that
+// stays, so that one is put off a place further than it would need to be
+// when another that moves would have gone in between. Those that find no
+// place stay where they were, still to move: the same done on the order
+// reversed puts them at the closest place earlier, or else they stay, as
+// when they're next to their artist everywhere
+fn put_off(
+    order: Vec<Placed>,
+    before: Option<usize>,
+    after: Option<usize>,
+    n_artists: usize,
+) -> Vec<Placed> {
+    let mut waiting = Waiting::new(n_artists);
+    // With an empty place where each that moves was
+    let mut placed: Vec<Option<Placed>> = Vec::with_capacity(order.len());
+    let mut last = before;
+    let mut order = order.into_iter().peekable();
+    loop {
+        while let Some(unit) = order.next_if(|unit| unit.moves) {
+            waiting.push(unit, placed.len());
+            placed.push(None);
+        }
+        let next = order.next();
+        let next_artist = next.as_ref().map_or(after, |unit| unit.unit.artist);
+        while let Some(unit) = waiting.pop(last, next_artist) {
+            last = unit.unit.artist;
+            placed.push(Some(Placed {
+                moves: false,
+                ..unit
+            }));
+        }
+        let Some(next) = next else {
+            break;
+        };
+        last = next.unit.artist;
+        placed.push(Some(next));
+    }
+    for (unit, at) in waiting.into_left() {
+        placed[at] = Some(unit);
+    }
+    placed.into_iter().flatten().collect()
+}
+
+// The units that wait for a place in `put_off()`, with where each was, by
+// artist, so that the first that can go next is found at once: the units of
+// two artists at most can't
+struct Waiting {
+    // The units of each artist, by its id, and last those without one, in
+    // the order they came, each with its number in that order
+    queues: Vec<VecDeque<(usize, Placed, usize)>>,
+    // The number of the first unit of each queue with units, and the queue
+    firsts: BTreeMap<usize, usize>,
+    n_pushed: usize,
+}
+
+impl Waiting {
+    fn new(n_artists: usize) -> Self {
+        Self {
+            queues: (0..=n_artists).map(|_| VecDeque::new()).collect(),
+            firsts: BTreeMap::new(),
+            n_pushed: 0,
+        }
+    }
+
+    // The queue of the units without an artist
+    fn without_artist(&self) -> usize {
+        self.queues.len() - 1
+    }
+
+    // A unit that waits, which was at `at`
+    fn push(&mut self, unit: Placed, at: usize) {
+        let queue = unit.unit.artist.unwrap_or_else(|| self.without_artist());
+        let number = self.n_pushed;
+        self.n_pushed += 1;
+        if self.queues[queue].is_empty() {
+            self.firsts.insert(number, queue);
+        }
+        self.queues[queue].push_back((number, unit, at));
+    }
+
+    // The first unit that waits whose artist is neither `last` nor `next`
+    fn pop(&mut self, last: Option<usize>, next: Option<usize>) -> Option<Placed> {
+        let without_artist = self.without_artist();
+        let (number, queue) = self
+            .firsts
+            .iter()
+            .map(|(&number, &queue)| (number, queue))
+            .find(|&(_, queue)| {
+                queue == without_artist || (Some(queue) != last && Some(queue) != next)
+            })?;
+        self.firsts.remove(&number);
+        let (_, unit, _) = self.queues[queue].pop_front()?;
+        if let Some(&(next_number, ..)) = self.queues[queue].front() {
+            self.firsts.insert(next_number, queue);
+        }
+        Some(unit)
+    }
+
+    // Those that found no place, with where each was
+    fn into_left(self) -> impl Iterator<Item = (Placed, usize)> {
+        self.queues
+            .into_iter()
+            .flatten()
+            .map(|(_, unit, at)| (unit, at))
+    }
 }
 
 // How likely tracks heard together are to come early, like the movements
@@ -801,6 +1061,223 @@ mod tests {
         let order = shuffled_order(&entries, None, NOW, &mut seeded(1));
         assert!(is_permutation(&order, 10));
         assert_ne!(order, (0..10).collect::<Vec<_>>());
+    }
+
+    // The tracks to come and those that arrive, in the order they're mixed
+    // into, by their places: those that arrive past `n_to_come`
+    fn mixed(
+        before: Option<&str>,
+        to_come: &[Entry],
+        arriving: &[Entry],
+        now: Option<i64>,
+        rng: &mut StdRng,
+    ) -> Vec<usize> {
+        mixed_in_order(before, to_come, arriving, now, rng)
+            .into_iter()
+            .map(|mixed| match mixed {
+                Mixed::ToCome(track) => track,
+                Mixed::Arriving(track) => to_come.len() + track,
+            })
+            .collect()
+    }
+
+    // Without artists, a track that arrives in a queue already shuffled
+    // lands where a shuffle of all of them would have put it: the queue's
+    // order is drawn as a shuffle draws it, then the track is mixed in
+    #[test]
+    fn an_arrival_comes_where_a_shuffle_of_them_all_would_put_it() {
+        // Tracks heard lately, which tend to come last, and others never
+        // heard, as the track that arrives
+        let to_come: Vec<Entry> = (0..8)
+            .map(|i| Entry {
+                stats: (i % 2 == 0).then_some(TrackStats {
+                    plays: i,
+                    last_heard: NOW - i64::from(i) * DAY,
+                }),
+                ..Entry::default()
+            })
+            .collect();
+        let arriving = Entry::default();
+        let all: Vec<Entry> = to_come.iter().cloned().chain([arriving.clone()]).collect();
+        let runs = 4000;
+        let mut sum = 0;
+        let mut whole = 0;
+        for seed in 0..runs {
+            let mut rng = seeded(seed);
+            let order: Vec<Entry> = shuffled_order(&to_come, None, NOW, &mut rng)
+                .into_iter()
+                .map(|track| to_come[track].clone())
+                .collect();
+            let mixed = mixed(
+                None,
+                &order,
+                std::slice::from_ref(&arriving),
+                Some(NOW),
+                &mut rng,
+            );
+            sum += mixed.iter().position(|&track| track == 8).unwrap();
+            let shuffled = shuffled_order(&all, None, NOW, &mut seeded(runs + seed));
+            whole += shuffled.iter().position(|&track| track == 8).unwrap();
+        }
+        let mean = sum as f64 / runs as f64;
+        let in_a_shuffle = whole as f64 / runs as f64;
+        assert!(
+            (mean - in_a_shuffle).abs() < 0.2,
+            "mixed in at {mean}, shuffled at {in_a_shuffle}"
+        );
+        // Earlier than the middle, as most of the others were heard
+        assert!(mean < 3.5, "{mean}");
+    }
+
+    #[test]
+    fn with_equal_weights_every_place_is_as_likely() {
+        let to_come = [
+            heard("a", 9, 0),
+            Entry::default(),
+            heard("b", 0, 1),
+            Entry::default(),
+        ];
+        let mut places = [0; 5];
+        for seed in 0..5000 {
+            let mixed = mixed(None, &to_come, &[Entry::default()], None, &mut seeded(seed));
+            places[mixed.iter().position(|&track| track == 4).unwrap()] += 1;
+        }
+        assert!(
+            places.iter().all(|&count| (880..1120).contains(&count)),
+            "{places:?}"
+        );
+    }
+
+    // The tracks to come keep their order, no work is split, and the
+    // movements of a work that arrives go in together, in their order
+    #[test]
+    fn arrivals_go_between_the_units_to_come() {
+        let mut rng = seeded(5);
+        for _ in 0..300 {
+            let n_to_come = rng.random_range(0..12);
+            let mut to_come: Vec<Entry> = Vec::new();
+            while to_come.len() < n_to_come {
+                if rng.random_bool(0.3) {
+                    to_come.extend(work(rng.random_range(2..4)));
+                } else {
+                    to_come.push(heard(
+                        &rng.random_range(0..3).to_string(),
+                        rng.random_range(0..5),
+                        rng.random_range(0..20),
+                    ));
+                }
+            }
+            let mut arriving: Vec<Entry> = (0..rng.random_range(1..4))
+                .map(|i| track(&i.to_string()))
+                .collect();
+            arriving.extend(work(3));
+            let n = to_come.len();
+            let order = mixed(Some("0"), &to_come, &arriving, Some(NOW), &mut rng);
+            assert!(is_permutation(&order, n + arriving.len()), "{order:?}");
+
+            let kept: Vec<usize> = order.iter().copied().filter(|&t| t < n).collect();
+            assert_eq!(kept, (0..n).collect::<Vec<_>>());
+            let first = order
+                .iter()
+                .position(|&t| t == n + arriving.len() - 3)
+                .unwrap();
+            let last = n + arriving.len();
+            assert_eq!(order[first..first + 3], [last - 3, last - 2, last - 1]);
+            for (place, &t) in order.iter().enumerate() {
+                if t < n && t + 1 < n && to_come[t + 1].continues_work {
+                    assert_eq!(order[place + 1], t + 1, "{order:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arrival_is_kept_apart_from_its_artist() {
+        // Only between the two tracks by B is it next to no track by A
+        let to_come = [track("A"), track("B"), track("B"), track("A")];
+        for seed in 0..200 {
+            let order = mixed(None, &to_come, &[track("a")], Some(NOW), &mut seeded(seed));
+            assert_eq!(order, [0, 1, 4, 2, 3]);
+        }
+        // Nor after the track before those to come, such as the current one
+        for seed in 0..200 {
+            let order = mixed(
+                Some("B"),
+                &[track("C")],
+                &[track("B")],
+                Some(NOW),
+                &mut seeded(seed),
+            );
+            assert_eq!(order, [0, 1]);
+        }
+        // With no place apart, wherever it was drawn
+        let mut places = std::collections::HashSet::new();
+        for seed in 0..200 {
+            let order = mixed(
+                Some("A"),
+                &[track("A")],
+                &[track("A")],
+                Some(NOW),
+                &mut seeded(seed),
+            );
+            places.insert(order.iter().position(|&t| t == 1).unwrap());
+        }
+        assert_eq!(places.len(), 2);
+        // A track without an artist goes anywhere
+        let mut places = std::collections::HashSet::new();
+        for seed in 0..200 {
+            let order = mixed(None, &to_come, &[Entry::default()], None, &mut seeded(seed));
+            places.insert(order.iter().position(|&t| t == 4).unwrap());
+        }
+        assert_eq!(places.len(), 5);
+    }
+
+    // Those that arrive by the thousand, of the artist of most of the
+    // tracks to come, as when a music folder is added, are mixed in at
+    // once, and those with no place apart stay where they were drawn
+    #[test]
+    fn many_arrivals_are_mixed_in_at_once() {
+        let mut rng = seeded(11);
+        let artist = |i: usize| if i.is_multiple_of(10) { "B" } else { "A" };
+        let to_come: Vec<Entry> = (0..20_000).map(|i| track(artist(i))).collect();
+        let arriving: Vec<Entry> = (0..20_000).map(|i| track(artist(i + 5))).collect();
+        let started = std::time::Instant::now();
+        let order = mixed(None, &to_come, &arriving, Some(NOW), &mut rng);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(is_permutation(&order, 40_000));
+        let kept: Vec<usize> = order.iter().copied().filter(|&t| t < 20_000).collect();
+        assert_eq!(kept, (0..20_000).collect::<Vec<_>>());
+        // Every B that arrived found a place between two As
+        let artist_of = |t: usize| {
+            if t < 20_000 {
+                artist(t)
+            } else {
+                artist(t - 20_000 + 5)
+            }
+        };
+        let next_to_b = order
+            .windows(2)
+            .filter(|pair| artist_of(pair[0]) == "B" && artist_of(pair[1]) == "B")
+            .count();
+        assert_eq!(next_to_b, 0);
+    }
+
+    // Each placed counts for those after it, so those that arrive are
+    // shuffled among themselves too, also with nothing to come
+    #[test]
+    fn arrivals_are_shuffled_among_themselves() {
+        let arriving = [track("A"), track("B")];
+        let mut orders = std::collections::HashSet::new();
+        for seed in 0..50 {
+            let order = mixed(None, &[], &arriving, Some(NOW), &mut seeded(seed));
+            assert!(is_permutation(&order, 2));
+            orders.insert(order);
+        }
+        assert_eq!(orders.len(), 2);
     }
 
     #[test]

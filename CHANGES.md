@@ -23,6 +23,20 @@ All notable changes to this project will be documented in this file.
   the composer and the performer picked and the heart, so that it plays
   what the page shows: whole albums, the tracks found with the Tracks
   toggle on, or the recordings of works
+- Once a smart playlist of your own plays in place of the queue, the
+  queue takes in the new tracks of the library that its rule picks, such
+  as an album ripped or downloaded into a music folder, as long as the
+  rule has no limit:. They go at the end of the queue, or, while the queue
+  is shuffled or plays in the rule's own shuffle or random order, they're
+  mixed in after the playing track. Only files new to the library come
+  in: a file tagged again, or renamed or moved within the music folders,
+  stays out, and so do the tracks you took out of the queue. More than
+  300 at once, as when a music folder is added, wait, also over a
+  restart, for Add New Tracks in the menu of the Queue's row on the
+  Playlists page, which says while it lasts that the queue takes in new
+  tracks. Stop Adding New Tracks, in that menu, or Stop in the toast ends
+  it, and so do playing something else, Remove All, deleting the smart
+  playlist and changing its rule
 - Recently Played, Most Played and Not Heard Lately have a menu on the
   Playlists page, with Play. Recently Played and Not Heard Lately also
   have Edit a Copy…, which starts a smart playlist of your own from their

@@ -13,7 +13,7 @@ use rand::Rng;
 use crate::{
     audio::{
         RepeatMode, SortKey, Track,
-        shuffle::{Entry, shuffled_order},
+        shuffle::{Entry, Mixed, mixed_in_order, shuffled_order},
         sort,
     },
     play_stats::TrackStats,
@@ -257,7 +257,6 @@ impl Queue {
     // the order they had; if the other one is moved as well, they go
     // before the next track that isn't
     pub(crate) fn move_tracks(&self, tracks: &[Track], before: Option<&Track>) {
-        let store = &self.imp().store;
         let old = self.tracks();
         let moved: Vec<Track> = old.iter().filter(|t| tracks.contains(t)).cloned().collect();
         if moved.is_empty() {
@@ -273,21 +272,28 @@ impl Queue {
             .and_then(|before| new.iter().position(|t| t == before))
             .unwrap_or(new.len());
         new.splice(to..to, moved);
+        self.splice_changed(&old, &new);
+    }
 
-        // Only the tracks between the first and last ones that changed
-        // places are replaced, in a single change, rather than removing
-        // the tracks and inserting them again, so the list redraws the
-        // headers of the works around them
+    // Puts the `new` tracks in place of the `old` ones the queue has: only
+    // the tracks between the first and last ones that changed are
+    // replaced, in a single change, rather than removing the tracks and
+    // inserting them again, so the list redraws the headers of the works
+    // around them, and the list, the sections of the works and the window
+    // each catch up once. The current track stays current, as it moves
+    fn splice_changed(&self, old: &[Track], new: &[Track]) {
         let (start, removed, added) =
             utils::changed_range(old.len(), new.len(), |o, n| old[o] == new[n]);
-        if removed == 0 {
+        if removed == 0 && added == 0 {
             return;
         }
-
         let current = self.current();
-        store.splice(start as u32, removed as u32, &new[start..start + added]);
-
-        // Moving tracks moves the ones between their old and new places
+        self.imp()
+            .store
+            .splice(start as u32, removed as u32, &new[start..start + added]);
+        if removed != added {
+            self.notify_n_tracks();
+        }
         self.update_current_pos(current);
     }
 
@@ -303,28 +309,69 @@ impl Queue {
         rng: &mut (impl Rng + ?Sized),
     ) {
         let tracks = self.tracks();
-        let entries: Vec<Entry> = tracks
-            .iter()
-            .enumerate()
-            .map(|(pos, track)| {
-                let continues = pos > 0 && continues_work(&tracks[pos - 1], track);
-                Entry {
-                    continues_work: continues,
-                    artist: if continues {
-                        None
-                    } else {
-                        track.shuffle_artist()
-                    },
-                    stats: stats.get(&track.uri()).copied(),
-                }
-            })
-            .collect();
+        let entries = shuffle_entries(&tracks, stats);
         let keep = keep.and_then(|keep| tracks.iter().position(|t| t == keep));
         let shuffled: Vec<Track> = shuffled_order(&entries, keep, now, rng)
             .into_iter()
             .map(|pos| tracks[pos].clone())
             .collect();
         self.replace_order(&shuffled);
+    }
+
+    // Mixes tracks in among those to come, as a shuffle would have put
+    // them, see `mixed_in_order()`, as new tracks of a smart playlist come
+    // into a queue in a shuffled order. They go after the current track,
+    // the other movements of its work and the tracks Play Next put after
+    // them, as Play Next's do, since the tracks before were heard in this
+    // pass, or among all of them with no current track. The tracks to come
+    // keep their order, and the current one stays; the player is told of
+    // the next track again, as for Play Next. `read_stats` gives the play
+    // stats by URI, read at `now`, of the tracks to come and those mixed
+    // in; without `now`, every unit weighs the same, as in a rule's random
+    // order, and no stats are read
+    pub(crate) fn mix_in(
+        &self,
+        tracks: &[Track],
+        read_stats: impl FnOnce(&[String]) -> HashMap<String, TrackStats>,
+        now: Option<i64>,
+        rng: &mut (impl Rng + ?Sized),
+    ) {
+        let queue = self.tracks();
+        let from = self
+            .play_next_before(&[])
+            .and_then(|first| queue.iter().position(|track| *track == first))
+            .unwrap_or(queue.len());
+        let stats = match now {
+            Some(_) => {
+                let uris: Vec<String> =
+                    queue[from..].iter().chain(tracks).map(Track::uri).collect();
+                read_stats(&uris)
+            }
+            None => HashMap::new(),
+        };
+        // The artist of the unit just before the tracks to come, from its
+        // first track
+        let before = from.checked_sub(1).and_then(|mut first| {
+            while first > 0 && continues_work(&queue[first - 1], &queue[first]) {
+                first -= 1;
+            }
+            queue[first].shuffle_artist()
+        });
+        let order = mixed_in_order(
+            before.as_deref(),
+            &shuffle_entries(&queue[from..], &stats),
+            &shuffle_entries(tracks, &stats),
+            now,
+            rng,
+        );
+        let mut mixed: Vec<Track> = queue[..from].to_vec();
+        mixed.extend(order.into_iter().map(|mixed| match mixed {
+            Mixed::ToCome(track) => queue[from + track].clone(),
+            Mixed::Arriving(track) => tracks[track].clone(),
+        }));
+        // In a single change, from the first track that arrives to the
+        // last, rather than one for each run of them
+        self.splice_changed(&queue, &mixed);
     }
 
     // Sorts the tracks, in a single change, see `sorted_order()`; the
@@ -596,6 +643,29 @@ impl RemovedRun {
             before: None,
         }
     }
+}
+
+// What a shuffle weighs each track by: the movements of a work after its
+// first one go with it, and only a unit's first track names its artist.
+// `shuffle()` and `mix_in()` both weigh by these, so that a track mixed in
+// comes where a shuffle of them all would put it
+fn shuffle_entries(tracks: &[Track], stats: &HashMap<String, TrackStats>) -> Vec<Entry> {
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(pos, track)| {
+            let continues = pos > 0 && continues_work(&tracks[pos - 1], track);
+            Entry {
+                continues_work: continues,
+                artist: if continues {
+                    None
+                } else {
+                    track.shuffle_artist()
+                },
+                stats: stats.get(&track.uri()).copied(),
+            }
+        })
+        .collect()
 }
 
 // The runs of the removed tracks among the tracks of the queue, in its
@@ -1384,5 +1454,54 @@ mod tests {
         queue.move_tracks(&t[2..3], None);
         assert_eq!(order(&queue, &t), [0, 1, 3, 4, 5, 2]);
         assert_eq!(queue.play_next_before(&[]), Some(t[3].clone()));
+    }
+
+    // Tracks that arrive in a shuffled queue go among those to come, after
+    // the current track and those Play Next put after it, which stay where
+    // they are, as do those heard before
+    #[test]
+    fn mix_in_goes_after_the_current_track_and_those_played_next() {
+        for seed in 0..50 {
+            let (queue, mut t) = queue_of(6);
+            queue.skip_track(2);
+            queue.mark_played_next(&t[3..4]);
+            let new: Vec<Track> = (0..3).map(|_| Track::new(TrackData::default())).collect();
+            t.extend(new.iter().cloned());
+            queue.mix_in(&new, |_| HashMap::new(), Some(0), &mut seeded(seed));
+            let order = order(&queue, &t);
+            assert!(is_permutation(&order, 9), "{order:?}");
+            assert_eq!(order[..4], [0, 1, 2, 3], "{order:?}");
+            let kept: Vec<usize> = order.iter().copied().filter(|&i| i < 6).collect();
+            assert_eq!(kept, [0, 1, 2, 3, 4, 5]);
+            assert_eq!(queue.current(), Some(t[2].clone()));
+        }
+
+        // With no current track, among all of them
+        let mut first = HashSet::new();
+        for seed in 0..50 {
+            let (queue, mut t) = queue_of(2);
+            let new = Track::new(TrackData::default());
+            t.push(new.clone());
+            queue.mix_in(&[new], |_| HashMap::new(), None, &mut seeded(seed));
+            first.insert(order(&queue, &t)[0]);
+        }
+        assert_eq!(first, HashSet::from([0, 2]));
+    }
+
+    #[test]
+    fn mix_in_is_one_change() {
+        let (queue, _) = queue_of(6);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        queue.model().connect_items_changed({
+            let changes = changes.clone();
+            move |_, position, removed, added| changes.borrow_mut().push((position, removed, added))
+        });
+        let new: Vec<Track> = (0..3).map(|_| Track::new(TrackData::default())).collect();
+        queue.mix_in(&new, |_| HashMap::new(), None, &mut seeded(3));
+        let changes = changes.borrow();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        let (_, removed, added) = changes[0];
+        assert_eq!(added - removed, 3);
+        assert_eq!(queue.n_tracks(), 9);
     }
 }
