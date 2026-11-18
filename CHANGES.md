@@ -17,6 +17,9 @@ All notable changes to this project will be documented in this file.
   made in another window or synced in, which was lost
 - In New Playlist, once a name was typed, Alt+C only moved the focus
   between Cancel and Create, as both had C. Create is now Alt+R
+- On the Playlists page, in the queue's menu while a playlist was
+  selected, S only moved the focus between Switch To and Save as
+  Playlist…, as both had S. Save as Playlist… is now A
 
 ### Removed
 

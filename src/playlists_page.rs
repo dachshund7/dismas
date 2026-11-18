@@ -188,7 +188,7 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
         menu.append_item(&switch);
     }
     if name.is_empty() {
-        menu.append(Some(&i18n("_Save as Playlist…")), Some("win.save-queue"));
+        menu.append(Some(&i18n("Save _as Playlist…")), Some("win.save-queue"));
     } else {
         let rename = gio::MenuItem::new(Some(&i18n("_Rename…")), None);
         rename.set_action_and_target_value(Some("win.rename-playlist"), Some(&target));
