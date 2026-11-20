@@ -3,7 +3,8 @@
 
 //! Splits the text of a search into words, parentheses and operators. Only
 //! ASCII `-`, `"`, `(` and `)` are syntax, and `AND`, `OR` and `NOT` in
-//! capitals
+//! capitals. A `"` only opens a phrase at the start of a word or of a
+//! field's value, see `opens_phrase()`
 
 use std::{iter::Peekable, ops::Range, str::CharIndices};
 
@@ -171,7 +172,7 @@ fn read_word(start: usize, chars: &mut Peekable<CharIndices>) -> (Word, usize) {
         }
         chars.next();
         end = i + c.len_utf8();
-        if c != '"' {
+        if c != '"' || !opens_phrase(&word, &unquoted) {
             unquoted.push(c);
             continue;
         }
@@ -218,6 +219,17 @@ fn read_word(start: usize, chars: &mut Peekable<CharIndices>) -> (Word, usize) {
         });
     }
     (word, end)
+}
+
+// Whether a quote opens a phrase: at the start of a word, or of a field's
+// value, after its colon and its operator, as in `title:"…"` or
+// `composer:="…"`. Anywhere else it's text, so that `12" Single` finds the
+// record, rather than opening a phrase that runs to the end of the search.
+// Only the text before the quote decides, so that typing more never changes
+// what a quote already typed means, and a phrase still being typed is found
+// as it's typed. The printer only puts quotes in these places
+fn opens_phrase(word: &Word, unquoted: &str) -> bool {
+    word.pieces.is_empty() && (unquoted.is_empty() || unquoted.ends_with([':', '=', '<', '>']))
 }
 
 #[cfg(test)]
@@ -286,5 +298,43 @@ mod tests {
         assert!(word.unclosed);
         assert_eq!(word.text(), "ach gott");
         assert_eq!(tokens[1].span, 2..11);
+    }
+
+    #[test]
+    fn a_quote_inside_a_word_is_text() {
+        assert_eq!(kinds(r#"12" single"#), [r#"[12"]"#, "[single]"]);
+        assert_eq!(
+            kinds(r#"12" "extended mix""#),
+            [r#"[12"]"#, "[extended mix]"]
+        );
+        assert_eq!(kinds(r#"(7" mix)"#), ["(", r#"[7"]"#, "[mix]", ")"]);
+        // Nor after a phrase, nor is a backslash before it an escape
+        assert_eq!(kinds(r#""a"b" 12\""#), [r#"[ab"]"#, r#"[12\"]"#]);
+        for text in [r#"12" single"#, r#"title:12""#, r#""a"b""#] {
+            let tokens = tokens(text);
+            let Token::Word(word) = &tokens[0].token else {
+                panic!()
+            };
+            assert!(!word.unclosed, "{text}");
+        }
+        // After a field's colon and its operator, one opens a phrase
+        for text in [
+            r#"title:"a b""#,
+            r#"composer:="a b""#,
+            r#"composer:!="a b""#,
+            r#"composer:<>"a b""#,
+            r#"year:>="a b""#,
+            r#"year:<"a b""#,
+        ] {
+            let tokens = tokens(text);
+            let Token::Word(word) = &tokens[0].token else {
+                panic!()
+            };
+            assert!(word.pieces[1].quoted, "{text}");
+            assert_eq!(word.pieces[1].text, "a b", "{text}");
+        }
+        // And a phrase still being typed is one
+        assert_eq!(kinds(r#""ach go"#), ["[ach go]"]);
+        assert_eq!(kinds(r#"title:"ach go"#), ["[title:ach go]"]);
     }
 }

@@ -957,6 +957,8 @@ pub(crate) enum ProblemKind {
     NotAField(String),
     Incomplete,
     ReservedCharacter(char),
+    // A `"` that doesn't open a phrase, as in `12"`
+    QuoteInWord,
     EqualsEmpty(Field),
     BadDirective(&'static str),
     // `is:missing`, which is never true of the library's tracks, and is
@@ -987,6 +989,7 @@ impl Problem {
             K::NotAField(_)
             | K::Incomplete
             | K::ReservedCharacter(_)
+            | K::QuoteInWord
             | K::EqualsEmpty(_)
             | K::BadDirective(_)
             | K::MissingInRule => true,
@@ -1068,6 +1071,10 @@ impl Problem {
             K::ReservedCharacter(character) => i18n_k(
                 "Put a value with “{character}” in quotes",
                 &[("character", &character.to_string())],
+            ),
+            // Translators: the example is the syntax, and stays as it is
+            K::QuoteInWord => i18n(
+                "Quotes go around a phrase; to search for a quote, put a backslash before it in a phrase, e.g. \"12\\\" single\"",
             ),
             // Translators: `{field}` must be left unmodified; it's expanded
             // to the name of a field of the search, e.g. "composer"

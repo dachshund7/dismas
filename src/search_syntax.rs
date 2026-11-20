@@ -36,6 +36,10 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
         &[
             ("bach cantata", i18n("Both words, anywhere in the tags")),
             ("\"ach gott\"", i18n("A phrase, as it's written")),
+            (
+                "\"12\\\" version\"",
+                i18n("A quote in a phrase, with a backslash before it; inside a word, as in 12\", a quote is searched for as it is"),
+            ),
             ("bach OR handel", i18n("Either word")),
             ("-live", i18n("Leaves out the tracks with a word; NOT live does the same")),
             (

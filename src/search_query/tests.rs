@@ -102,6 +102,41 @@ fn quotes_make_phrases() {
 }
 
 #[test]
+fn a_quote_inside_a_word_is_searched_for() {
+    let candidate = track(
+        "blue monday 12\" version new order",
+        "ti\tblue monday 12\" version\n",
+    );
+    assert_eq!(
+        search("12\" version").root,
+        Node::And(vec![word("12\""), word("version")])
+    );
+    assert!(finds("12\" version", &candidate));
+    assert!(finds("title:12\"", &candidate));
+    assert!(finds("\"12\\\" version\"", &candidate));
+    assert!(finds("title:\"12\\\" version\"", &candidate));
+    // A typographic quote is folded to it
+    assert!(finds("12” version", &candidate));
+    // A phrase after it still is one
+    assert!(finds("12\" \"blue monday\"", &candidate));
+    assert!(!finds("12\" \"monday blue\"", &candidate));
+    assert!(search("12\" version").problems().is_empty());
+    // A rule wants it in a phrase, which is how a rule printed from the
+    // search has it
+    assert_eq!(kinds(&rule("12\" version")), [ProblemKind::QuoteInWord]);
+    assert_eq!(kinds(&rule("title:12\"")), [ProblemKind::QuoteInWord]);
+    assert_eq!(kinds(&rule("composer: 12\"")), [ProblemKind::QuoteInWord]);
+    // An unclosed one is refused wherever it is
+    assert_eq!(kinds(&rule("is:\"live")), [ProblemKind::Incomplete]);
+    assert_eq!(kinds(&rule("sort:\"added")), [ProblemKind::Incomplete]);
+    assert_eq!(kinds(&rule("composer: \"bach")), [ProblemKind::Incomplete]);
+    assert_eq!(
+        search("12\" version").to_text(),
+        "\"12\\\"\" version by:work"
+    );
+}
+
+#[test]
 fn unknown_names_before_a_colon_are_text() {
     assert_eq!(
         search("Re: x").root,
@@ -589,6 +624,12 @@ fn rules_refuse_what_a_search_lets_through() {
         "[x]",
         "composer:",
         "\"unclosed",
+        "title:\"unclosed",
+        "composer: \"unclosed",
+        "is:\"live",
+        "sort:\"added",
+        "12\"",
+        "composer: 12\"",
         "(bach",
         "!",
         ">2000",
@@ -756,9 +797,11 @@ fn every_unit_is_written_out() {
 
 // Every kind of node, as a rule could be written, and every unit; the
 // first has no `by:`
-const CORPUS: [&str; 21] = [
+const CORPUS: [&str; 23] = [
     "bach",
     "\"ach gott\" OR handel",
+    "\"12\\\" version\" \"\\\\\"",
+    "title:\"12\\\"\" composer:=\"a \\\"b\\\"\"",
     "a OR b c",
     "(a OR b) c",
     "-(a b) -c",
@@ -806,7 +849,11 @@ fn print_then_parse_is_identity() {
 }
 
 // Searches that a search box takes as they are, though a rule wouldn't
-const LENIENT: [&str; 25] = [
+const LENIENT: [&str; 29] = [
+    "12\" version",
+    "title:12\"",
+    "(7\" mix)",
+    "12\" \"extended mix\"",
     "Composer: Bach",
     "composer:==Bach",
     "a AND b",

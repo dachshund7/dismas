@@ -81,6 +81,12 @@ All notable changes to this project will be documented in this file.
 - On the Playlists page, in the queue's menu while a playlist was
   selected, S only moved the focus between Switch To and Save as
   Playlist…, as both had S. Save as Playlist… is now A
+- In the searches, a quote inside a word, as in 12" version, opened a
+  phrase that ran to the end of the search, so the tracks with that quote
+  weren't found. Only a quote at the start of a word or of a field's value
+  opens a phrase now, and any other quote is searched for as it is. In a
+  phrase, a quote has a backslash before it, as in "12\" version", which
+  Search Syntax now shows
 
 ### Removed
 

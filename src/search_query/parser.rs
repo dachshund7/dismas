@@ -229,6 +229,7 @@ impl Parser {
             return Node::All;
         };
         self.pos += 1;
+        self.check_quotes(&word, span.clone());
         let start = word.unquoted_start();
 
         // A field's name, before a colon, of letters only
@@ -290,10 +291,7 @@ impl Parser {
         } else if start.starts_with(['<', '>']) {
             self.problem(span.clone(), ProblemKind::NoFieldToCompare);
         }
-        self.check_reserved(word, span.clone());
-        if word.unclosed {
-            self.rule_problem(span, ProblemKind::Incomplete);
-        }
+        self.check_reserved(word, span);
         let folded = normalize_search_text(&text);
         if folded.is_empty() {
             Node::All
@@ -321,6 +319,8 @@ impl Parser {
                     unreachable!()
                 };
                 self.pos += 1;
+                // Not a term of its own, so `term()` didn't check it
+                self.check_quotes(&value, span.clone());
                 self.value_term(field, &value, span)
             }
             _ => {
@@ -350,9 +350,6 @@ impl Parser {
         let negated = start.starts_with("!=") || start.starts_with("<>");
         let value = value.after(op_len);
         self.check_reserved(&value, span.clone());
-        if value.unclosed {
-            self.rule_problem(span.clone(), ProblemKind::Incomplete);
-        }
         let mut raw = value.text();
         if value.is_empty() {
             self.rule_problem(span, ProblemKind::Incomplete);
@@ -485,6 +482,23 @@ impl Parser {
         };
         if !ok {
             self.problem(span, bad());
+        }
+    }
+
+    // The quotes a rule refuses: one that isn't closed, as the phrase would
+    // take in the rest of the rule, its `by:` too; and one inside a word,
+    // which a search reads as text, as in 12" Single, but which in a rule is
+    // more likely a phrase whose opening quote was left out. A rule printed
+    // from a search has neither, as the printer puts such a word in quotes
+    fn check_quotes(&mut self, word: &Word, span: Range<usize>) {
+        if word.unclosed {
+            self.rule_problem(span, ProblemKind::Incomplete);
+        } else if word
+            .pieces
+            .iter()
+            .any(|piece| !piece.quoted && piece.text.contains('"'))
+        {
+            self.rule_problem(span, ProblemKind::QuoteInWord);
         }
     }
 
