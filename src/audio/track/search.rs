@@ -8,9 +8,9 @@ use super::*;
 use crate::lyrics;
 
 // Makes searching insensitive to case, accents, the kinds of quotes and
-// dashes, and spacing: "Gemüte" becomes "gemute", "Bach’s" "bach's" and
-// "Kyrie – Christe" "kyrie - christe", so that they can be typed without
-// the accent, on any keyboard. Runs of whitespace become one space, which
+// dashes, and spacing: "Gemüte" becomes "gemute", "Bach’s" "bach's",
+// "Kyrie – Christe" "kyrie - christe" and "12″ Version" "12\" version", so
+// that they can be typed without the accent, on any keyboard. Runs of whitespace become one space, which
 // the search syntax tells phrases and the values of fields apart by. Most
 // tags are ASCII, which only needs lowercasing
 pub(crate) fn normalize_search_text(s: &str) -> String {
@@ -49,6 +49,17 @@ pub(crate) fn normalize_key_text(s: &str) -> String {
 // quotes and dashes made one, and runs of whitespace one space, without
 // any at the ends
 fn fold_into(s: &str, folded: &mut String, search: bool) {
+    // A double prime, as in 12″ for inches, is a `"` to a search, and a
+    // prime a `'`, as a tag may have either for the inch or the foot. The
+    // decomposition below would split the double prime into two primes, so
+    // it's replaced first
+    let replaced;
+    let s = if search && s.contains('\u{2033}') {
+        replaced = s.replace('\u{2033}', "\"");
+        &replaced
+    } else {
+        s
+    };
     // The compatibility decomposition splits accented letters into the
     // letter and a combining mark, which we drop
     let decomposed = glib::normalize(s, glib::NormalizeMode::All);
@@ -78,7 +89,9 @@ fn fold_into(s: &str, folded: &mut String, search: bool) {
             'œ' => folded.push_str("oe"),
             'ø' => folded.push('o'),
             'ł' => folded.push('l'),
-            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{02bc}' if search => {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{02bc}' | '\u{2032}'
+                if search =>
+            {
                 folded.push('\'');
             }
             '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' if search => folded.push('"'),
@@ -300,15 +313,18 @@ mod tests {
 
     // The folds as they were before they were made in one pass, which the
     // library and plays.db keep values made with, so the new ones must
-    // give exactly the same
+    // give exactly the same. The primes have been folded since, with a new
+    // version of the library's schema; the keys of plays.db stay the same
     fn old_normalize_search_text(s: &str) -> String {
         let folded = if s.is_ascii() {
             s.to_ascii_lowercase()
         } else {
-            old_fold_letters(s)
+            old_fold_letters(&s.replace('\u{2033}', "\""))
                 .chars()
                 .map(|c| match c {
-                    '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{02bc}' => '\'',
+                    '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{02bc}' | '\u{2032}' => {
+                        '\''
+                    }
                     '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' => '"',
                     '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
                     _ => c,
@@ -347,7 +363,7 @@ mod tests {
         'Ø', 'Ł', 'ł', 'İ', 'ı', 'Σ', 'ς', 'ﬁ', 'é', 'Ü', '½', '²', '\u{2018}', '\u{2019}',
         '\u{201a}', '\u{201b}', '\u{02bc}', '\u{201c}', '\u{201d}', '\u{201e}', '\u{201f}',
         '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\'', '"', '-',
-        'A', 'z', '7', 'Ж', '日',
+        '\u{2032}', '\u{2033}', '\u{2034}', 'A', 'z', '7', 'Ж', '日',
     ];
 
     #[test]
@@ -518,6 +534,14 @@ mod tests {
             "kyrie - christe - kyrie"
         );
         assert_eq!(normalize_search_text("−5 dB"), "-5 db");
+        // Primes, as for inches and feet
+        assert_eq!(
+            normalize_search_text("Blue Monday (12″ Version)"),
+            "blue monday (12\" version)"
+        );
+        assert_eq!(normalize_search_text("7′ 6″"), "7' 6\"");
+        // But not in the keys, which plays.db keeps
+        assert_eq!(normalize_key_text("12″"), "12\u{2032}\u{2032}");
         assert_eq!(
             normalize_search_text("  Ach\tGott,\n  vom   Himmel "),
             "ach gott, vom himmel"

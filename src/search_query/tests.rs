@@ -117,6 +117,10 @@ fn a_quote_inside_a_word_is_searched_for() {
     assert!(finds("title:\"12\\\" version\"", &candidate));
     // A typographic quote is folded to it
     assert!(finds("12” version", &candidate));
+    // And so is a double prime, in the search and in the tags
+    assert!(finds("12″ version", &candidate));
+    let key = crate::audio::normalize_search_text("Blue Monday 12″ Version");
+    assert!(finds("12\" version", &track(&key, "")));
     // A phrase after it still is one
     assert!(finds("12\" \"blue monday\"", &candidate));
     assert!(!finds("12\" \"monday blue\"", &candidate));

@@ -87,6 +87,9 @@ All notable changes to this project will be documented in this file.
   opens a phrase now, and any other quote is searched for as it is. In a
   phrase, a quote has a backslash before it, as in "12\" version", which
   Search Syntax now shows
+- A search for 12" didn't find the tracks whose tags have a double prime
+  in place of the quote, as in 12″ Version. The searches now take a double
+  prime as a quote, and a prime, as in 7′, as an apostrophe
 
 ### Removed
 
