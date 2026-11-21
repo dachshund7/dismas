@@ -1195,7 +1195,7 @@ fn extinf_line(info: &ExportInfo) -> String {
             .trim()
             .to_string()
     };
-    let title = info.title.as_deref().map(clean).unwrap_or_default();
+    let title = info.title.as_deref().map_or_default(clean);
     let text = match info
         .artist
         .as_deref()

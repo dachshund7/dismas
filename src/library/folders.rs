@@ -157,7 +157,7 @@ pub(crate) fn folder_from_entry((uri, host): (String, String)) -> Option<MusicFo
 }
 
 pub(crate) fn folder_entry(folder: &MusicFolder) -> (String, String) {
-    let host = folder.host.as_deref().map(path_uri).unwrap_or_default();
+    let host = folder.host.as_deref().map_or_default(path_uri);
     (path_uri(&folder.path), host)
 }
 

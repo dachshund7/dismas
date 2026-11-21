@@ -883,8 +883,7 @@ impl LibraryView {
             .works_filter
             .borrow()
             .as_ref()
-            .map(|(filter, _)| filter.clone())
-            .unwrap_or_default()
+            .map_or_default(|(filter, _)| filter.clone())
     }
 
     // Reads the works the search finds again, if they're shown and it

@@ -740,7 +740,7 @@ fn read_sheet_tags(
                 let file = read_tags_only(audio);
                 let album_tag =
                     cue_sheet::album_tag(file.as_ref().map(|file| &file.tag), &sheet.sheet);
-                (album_tag, file.as_ref().map(Audio::of).unwrap_or_default())
+                (album_tag, file.as_ref().map_or_default(Audio::of))
             });
             cue_track_tags(sheet, album_tag, track, file)
         })

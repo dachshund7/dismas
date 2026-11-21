@@ -527,8 +527,7 @@ impl SplitSheet {
 fn cmp_names(a: &Path, b: &Path) -> Ordering {
     let name = |path: &Path| {
         path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     };
     utils::cmp_file_names(&name(a), &name(b))
 }

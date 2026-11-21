@@ -339,8 +339,7 @@ impl Window {
         match outcome {
             Outcome::Written if first => {
                 let folder = copies::export_folder(&self.imp().settings)
-                    .map(|folder| utils::home_path(folder.shown_path()))
-                    .unwrap_or_default();
+                    .map_or_default(|folder| utils::home_path(folder.shown_path()));
                 self.add_toast(i18n_k(
                     // Translators: `{playlist}` and `{folder}` must be left
                     // unmodified; they are expanded to the name of a

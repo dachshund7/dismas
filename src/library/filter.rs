@@ -196,9 +196,7 @@ impl Matcher {
                 || search_stats(&query.needs()),
                 |reading| Arc::clone(&reading.stats),
             ),
-            shown_folders: sources
-                .map(|sources| sources.shown_folders.clone())
-                .unwrap_or_default(),
+            shown_folders: sources.map_or_default(|sources| sources.shown_folders.clone()),
         }
     }
 }

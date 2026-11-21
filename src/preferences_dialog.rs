@@ -693,11 +693,10 @@ impl PreferencesDialog {
         };
         let (name, path) = item
             .downcast_ref::<glib::BoxedAnyObject>()
-            .map(|item| {
+            .map_or_default(|item| {
                 let folder = item.borrow::<MusicFolder>();
                 (folder_name(folder.shown_path()), folder.path.clone())
-            })
-            .unwrap_or_default();
+            });
         store.remove(pos);
         self.store_folders();
 

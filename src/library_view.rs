@@ -1330,10 +1330,7 @@ impl LibraryView {
             None
         };
         let query = TrackFilter::query(&imp.search_entry.text());
-        let needs = query
-            .as_ref()
-            .map(|query| query.needs())
-            .unwrap_or_default();
+        let needs = query.as_ref().map_or_default(|query| query.needs());
         // A folder that came through the document portal is read at a path
         // inside the sandbox, which `path:` doesn't look into
         let sources = needs

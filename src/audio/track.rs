@@ -432,8 +432,7 @@ impl TrackData {
             } else {
                 let stem = path
                     .file_stem()
-                    .map(|stem| stem.to_string_lossy())
-                    .unwrap_or_default();
+                    .map_or_default(|stem| stem.to_string_lossy());
                 // The folder isn't there to compare the names with
                 (title_from_name(&stem, |_| false), fallback_album(&path))
             };

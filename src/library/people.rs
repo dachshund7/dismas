@@ -217,7 +217,7 @@ pub(super) fn query_composers(
 // Of the values counted, the most common, and of those the first in
 // alphabetical order
 pub(super) fn most_common<S: Ord + Into<String>>(counts: HashMap<S, usize>) -> String {
-    most_counted(counts).map(Into::into).unwrap_or_default()
+    most_counted(counts).map_or_default(Into::into)
 }
 
 // The same, if anything was counted

@@ -519,8 +519,7 @@ impl AlbumTracks {
             .tracks
             .borrow()
             .as_ref()
-            .map(|t| t.iter::<Track>().flatten().collect())
-            .unwrap_or_default()
+            .map_or_default(|t| t.iter::<Track>().flatten().collect())
     }
 
     // The track at `pos` among them

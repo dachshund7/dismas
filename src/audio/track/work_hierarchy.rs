@@ -356,8 +356,7 @@ impl WorkHierarchy {
             .rev()
             .filter_map(|work| work.composers.as_ref())
             .find(|composers| !composers.is_empty())
-            .map(|composers| composers.iter().map(ToString::to_string).collect())
-            .unwrap_or_default();
+            .map_or_default(|composers| composers.iter().map(ToString::to_string).collect());
         let collection = depth
             .checked_sub(1)
             .map(|parent| first[parent].title)

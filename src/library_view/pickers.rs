@@ -527,7 +527,7 @@ fn performer_section_factory() -> gtk::SignalListItemFactory {
                     .map(|performer| performer.kind)
             });
         label.set_visible(kind.is_some());
-        label.set_label(&kind.map(section_name).unwrap_or_default());
+        label.set_label(&kind.map_or_default(section_name));
         update_section_line(header);
     });
     factory

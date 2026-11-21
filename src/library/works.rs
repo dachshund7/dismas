@@ -346,9 +346,7 @@ pub(super) fn listed_works(rows: &[WorkRow], dates: &mut RecordingDates) -> Vec<
     let mut works: HashMap<&str, WorkInfo> = seen
         .into_iter()
         .map(|(key, seen)| {
-            let composers = most(seen.composers)
-                .map(|entries| work_composers(&entries))
-                .unwrap_or_default();
+            let composers = most(seen.composers).map_or_default(|entries| work_composers(&entries));
             let work = WorkInfo {
                 key: key.to_owned(),
                 name: most(seen.names).unwrap_or_default(),
@@ -667,9 +665,7 @@ pub(super) fn query_work_recordings(
     let listed: HashMap<&str, &str> = arrangements
         .into_iter()
         .flatten()
-        .zip(std::iter::repeat(
-            work.map(String::as_str).unwrap_or_default(),
-        ))
+        .zip(std::iter::repeat(work.map_or_default(String::as_str)))
         .map(|(key, work)| (key.as_str(), work))
         .collect();
     let mut dates = RecordingDates::new(conn);
@@ -782,8 +778,7 @@ pub(super) fn query_work_rows(
             arrangement_of_id: row.get(19)?,
             part_ids: row
                 .get::<_, Option<String>>(20)?
-                .map(|ids| ids.lines().map(ToString::to_string).collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.lines().map(ToString::to_string).collect()),
             length: row
                 .get::<_, Option<i64>>(21)?
                 .and_then(|length| u64::try_from(length).ok()),

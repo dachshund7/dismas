@@ -29,8 +29,7 @@ pub(crate) fn cue_track_title(number: u32) -> String {
 pub(crate) fn title_from_file_name(path: &Path) -> String {
     let stem = path
         .file_stem()
-        .map(|stem| stem.to_string_lossy())
-        .unwrap_or_default();
+        .map_or_default(|stem| stem.to_string_lossy());
     title_from_name(&stem, |width| has_padded_numbers(path, width))
 }
 

@@ -407,8 +407,7 @@ fn folder_sort_name(base: Option<&gio::File>, file: &gio::File) -> String {
     };
     base.and_then(|base| base.relative_path(&parent))
         .or_else(|| parent.basename())
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|path| path.to_string_lossy().into_owned())
 }
 
 // Files that aren't paths, like some GVFS locations, have no basename

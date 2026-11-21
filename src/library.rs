@@ -372,9 +372,8 @@ pub(crate) struct TrackOrder {
 
 impl TrackOrder {
     pub(crate) fn new(path: &Path, disc: Option<i64>, track: Option<i64>) -> Self {
-        let name = |path: Option<&Path>| {
-            utils::file_name_key(&path.map(Path::to_string_lossy).unwrap_or_default())
-        };
+        let name =
+            |path: Option<&Path>| utils::file_name_key(&path.map_or_default(Path::to_string_lossy));
         Self {
             disc: disc.unwrap_or(0),
             folder: disc.is_none().then(|| name(path.parent())),

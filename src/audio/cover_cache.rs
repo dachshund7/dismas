@@ -210,7 +210,7 @@ impl CoverCache {
     ) -> impl Iterator<Item = PathBuf> {
         let album = crate::library::disc_album_folder(dir);
         let (named, only) = list(dir);
-        let (album_named, album_only) = album.map(&mut list).unwrap_or_default();
+        let (album_named, album_only) = album.map_or_default(&mut list);
         named
             .into_iter()
             .chain(album_named)

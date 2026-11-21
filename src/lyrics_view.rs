@@ -381,7 +381,7 @@ impl LyricsView {
         // hidden, see `follow_start()` for while it shows
         if *imp.track.borrow() != track || imp.start.get() != start {
             imp.window_title
-                .set_subtitle(&track.as_ref().map(Track::title).unwrap_or_default());
+                .set_subtitle(&track.as_ref().map_or_default(Track::title));
             // Without a transition, which would show the lyrics of the
             // track before fading out
             imp.stack
