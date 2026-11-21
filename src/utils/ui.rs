@@ -531,6 +531,140 @@ pub(crate) fn focus_on_clear(entry: &gtk::SearchEntry) {
     entry.add_controller(click);
 }
 
+// Gives a text field the focus without selecting all of its text, as
+// `grab_focus()` does
+pub(crate) fn focus_without_selecting(widget: &gtk::Widget) {
+    match widget.downcast_ref::<gtk::Text>() {
+        Some(text) => text.grab_focus_without_selecting(),
+        None => widget.grab_focus(),
+    };
+}
+
+// Where a field's cursor is, and the other end of its selection, which is
+// after the cursor in a selection made backwards
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Selection {
+    cursor: i32,
+    bound: i32,
+}
+
+impl Selection {
+    pub(crate) fn of(editable: &gtk::Editable) -> Self {
+        let cursor = editable.position();
+        let bound = match editable.selection_bounds() {
+            Some((start, end)) if start == cursor => end,
+            Some((start, _)) => start,
+            None => cursor,
+        };
+        Self { cursor, bound }
+    }
+
+    // `select_region()` leaves the cursor at its second position
+    pub(crate) fn restore(self, editable: &gtk::Editable) {
+        editable.select_region(self.bound, self.cursor);
+    }
+}
+
+// Keeps the focus, the cursor and the selection of a text field in a dialog
+// when the window gets narrow enough, or short enough, to cross one of the
+// breakpoints of libadwaita's dialogs, or wide or tall enough again. In
+// libadwaita 1.9, they're lost on the way:
+// - The `AdwBreakpointBin` that holds a dialog's content hides it for a
+//   frame as its breakpoint changes. GTK moves the focus off the hidden
+//   field, by grabbing the focus to the bin, which waits for its frame and
+//   forgets the field it was to give the focus back to. The grab goes on
+//   to the dialog, which gives the focus to the field with
+//   `gtk_widget_grab_focus()`, which selects all of its text. Then, as the
+//   bin shows its content again, it gives the focus to the first widget in
+//   it that takes it: in an alert dialog, the sheet, and the next time,
+//   the first response's button (adw-breakpoint-bin.c).
+// - A dialog that becomes a bottom sheet, or floats again, moves its
+//   content into a new sheet, which unrealizes the field and loses its
+//   selection, and gives it the focus back with `gtk_widget_grab_focus()`
+//   (`update_presentation()` in adw-dialog.c).
+// The cursor and the selection are kept from the first time the field is
+// unmapped while it has the focus. They're put back in an idle that its
+// next map starts: it runs after libadwaita has given the focus back, and
+// before the field is drawn, as a bottom sheet maps it once more as it's
+// laid out. If the focus went to another widget of the same dialog by
+// then, it comes back to the field, as the user would hardly have moved it
+// in the frame or two that takes.
+//
+// A field that has the focus also keeps the tick of its cursor's blinking
+// while it's unmapped, and selecting all then doesn't stop it, so GTK
+// warns "unexpected blinking selection" at the next tick. A `has-focus`
+// notification has it look again at whether its cursor blinks
+// (`gtk_text_notify()` in GTK 4.22), which it doesn't while unmapped
+pub(crate) fn keep_field_across_breakpoints(field: &impl IsA<gtk::Editable>) {
+    let text = innermost_text(field.upcast_ref());
+    let kept = std::rc::Rc::new(Cell::new(None::<Selection>));
+    let restoring = std::rc::Rc::new(Cell::new(false));
+    text.connect_unmap(glib::clone!(
+        #[strong]
+        kept,
+        move |text| {
+            if !text.is_focus() {
+                return;
+            }
+            if kept.get().is_none() {
+                kept.set(Some(Selection::of(text)));
+            }
+            text.notify("has-focus");
+        }
+    ));
+    text.connect_map(move |text| {
+        if kept.get().is_none() || restoring.replace(true) {
+            return;
+        }
+        glib::idle_add_local_full(
+            glib::Priority::HIGH_IDLE,
+            glib::clone!(
+                #[weak]
+                text,
+                #[strong]
+                kept,
+                #[strong]
+                restoring,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    restoring.set(false);
+                    let Some(selection) = kept.take() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if !text.is_focus() && focus_is_in_dialog_of(text.upcast_ref()) {
+                        focus_without_selecting(text.upcast_ref());
+                    }
+                    if text.is_focus() {
+                        selection.restore(&text);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
+    });
+}
+
+// The text of a field, which is what has the focus: an entry's and an entry
+// row's are their delegates, and a spin row's is its spin button's, so the
+// last in the line of them
+fn innermost_text(field: &gtk::Editable) -> gtk::Editable {
+    let mut text = field.clone();
+    while let Some(delegate) = text.delegate() {
+        text = delegate;
+    }
+    text
+}
+
+// Whether the focus is in the dialog that `widget` is in, or nowhere
+fn focus_is_in_dialog_of(widget: &gtk::Widget) -> bool {
+    let Some(dialog) = widget.ancestor(adw::Dialog::static_type()) else {
+        return false;
+    };
+    let focus = widget.root().and_then(|root| root.focus());
+    focus.is_none_or(|focus| focus.is_ancestor(&dialog))
+}
+
 // The position of a track in a list of tracks
 pub(crate) fn track_position(model: &gio::ListModel, track: &Track) -> Option<u32> {
     (0..model.n_items()).find(|&i| model.item(i).and_downcast_ref::<Track>() == Some(track))

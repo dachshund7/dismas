@@ -283,6 +283,7 @@ impl SmartPlaylistDialog {
         imp.examples_button.set_menu_model(Some(&menu));
 
         let name_text = text_of(&imp.name_row);
+        utils::keep_field_across_breakpoints(&name_text);
         // A smart playlist can't be saved without one
         name_text.update_property(&[gtk::accessible::Property::Required(true)]);
         let line = ProblemLine::new(
@@ -302,6 +303,7 @@ impl SmartPlaylistDialog {
         let _ = imp.name_line.set(line);
 
         let rule_text = text_of(&imp.rule_row);
+        utils::keep_field_across_breakpoints(&rule_text);
         let line = ProblemLine::new(
             &*imp.rule_row,
             &rule_text,
@@ -550,7 +552,7 @@ impl SmartPlaylistDialog {
             self,
             move || {
                 let row = &*dialog.imp().rule_row;
-                focus_without_selecting(text_of(row).upcast_ref());
+                utils::focus_without_selecting(text_of(row).upcast_ref());
                 row.set_position(-1);
             }
         ));
@@ -608,11 +610,7 @@ impl SmartPlaylistDialog {
         let selection = focus
             .as_ref()
             .and_then(|focus| focus.downcast_ref::<gtk::Editable>())
-            .map(|editable| {
-                editable
-                    .selection_bounds()
-                    .unwrap_or((editable.position(), editable.position()))
-            });
+            .map(utils::Selection::of);
         let alert = adw::AlertDialog::builder()
             .heading(i18n("Discard the Changes?"))
             .body(i18n("The changes to the rule will be lost."))
@@ -630,11 +628,11 @@ impl SmartPlaylistDialog {
                     if response == "discard" {
                         dialog.force_close();
                     } else if let Some(focus) = &focus {
-                        focus_without_selecting(focus);
-                        if let (Some(editable), Some((start, end))) =
+                        utils::focus_without_selecting(focus);
+                        if let (Some(editable), Some(selection)) =
                             (focus.downcast_ref::<gtk::Editable>(), selection)
                         {
-                            editable.select_region(start, end);
+                            selection.restore(editable);
                         }
                     }
                 }
@@ -648,15 +646,6 @@ impl SmartPlaylistDialog {
 // go to
 fn text_of(row: &adw::EntryRow) -> gtk::Editable {
     row.delegate().unwrap_or_else(|| row.clone().upcast())
-}
-
-// Gives a text field the focus without selecting all of its text, as
-// `grab_focus()` does
-fn focus_without_selecting(widget: &gtk::Widget) {
-    match widget.downcast_ref::<gtk::Text>() {
-        Some(text) => text.grab_focus_without_selecting(),
-        None => widget.grab_focus(),
-    };
 }
 
 // The rules Examples has to start from, each with what it picks; the rules

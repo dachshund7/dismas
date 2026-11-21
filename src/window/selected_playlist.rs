@@ -556,6 +556,10 @@ impl Window {
             .placeholder_text(i18n("Name"))
             .text(name)
             .build();
+        // Screen readers are only given the placeholder while the entry is
+        // empty, as a hint
+        entry.update_property(&[gtk::accessible::Property::Label(&i18n("Name"))]);
+        utils::keep_field_across_breakpoints(&entry);
         let error_label = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)

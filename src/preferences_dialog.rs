@@ -116,6 +116,7 @@ mod imp {
                 .get_only()
                 .mapping(|mode, _| Some((mode.str() != Some("off")).to_value()))
                 .build();
+            utils::keep_field_across_breakpoints(&*self.replaygain_preamp_row);
 
             obj.setup_folders();
             obj.setup_export_folder();
@@ -321,6 +322,7 @@ impl PreferencesDialog {
             row,
             move |mapping| dialog.set_export_mapping(&item, &row, mapping)
         ));
+        utils::keep_field_across_breakpoints(&mapping);
         row.add_row(&mapping);
 
         let leave_out = adw::ButtonRow::builder()

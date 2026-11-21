@@ -90,6 +90,13 @@ All notable changes to this project will be documented in this file.
 - A search for 12" didn't find the tracks whose tags have a double prime
   in place of the quote, as in 12″ Version. The searches now take a double
   prime as a quote, and a prime, as in 7′, as an apostrophe
+- In New Playlist, Save as Playlist… and Rename…, when the window got
+  narrower or wider while the name was being typed, the whole name was
+  selected and the keyboard focus left it, for Cancel once the window was
+  wide again, so Enter cancelled. The name now keeps the focus, the
+  cursor and the selection, and screen readers name it. In Preferences,
+  Pre-amp and Path in Exported Playlists had all of their text selected
+  the same way, and now keep the cursor and the selection too
 
 ### Removed
 
