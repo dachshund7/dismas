@@ -80,10 +80,25 @@ Features
   when you switch back to it and when Dismas starts, and tracks whose files
   are missing stay in their places, greyed out, until they're back, or until
   Find Missing Tracks finds where they moved in the music folders.
-- **Smart playlists and favorites:** Recently Played, Most Played and Not
-  Heard Lately pick tracks from what you've listened to. Mark tracks, albums,
-  works and recordings as favorites, and play a random album, track or work,
-  more likely one you haven't heard lately.
+- **Smart playlists:** Recently Played, Most Played and Not Heard Lately pick
+  tracks from what you've listened to, and you can make your own. A smart
+  playlist's rule is a search of the library, with words that choose the
+  tracks and their order:
+  - `added:-1m sort:-added by:whole-album` plays the albums added in the last
+    month, the newest first
+  - `composer:bach pick:shuffle limit:2h by:whole-work` plays two hours of
+    Bach's works, each whole and in order, more likely ones you haven't heard
+    lately
+
+  The editor says what a rule finds as you type it, and Save Search as Smart
+  Playlist… starts one from what the Albums or Works page shows. Once one
+  without a `limit:` plays, the queue takes in the new tracks its rule picks,
+  such as an album you rip. The
+  [wiki](https://github.com/dachshund7/dismas/wiki/Search-syntax-examples#smart-playlists)
+  explains the rules, with more examples.
+- **Favorites:** mark tracks, albums, works and recordings as favorites, and
+  play a random album, track or work, more likely one you haven't heard
+  lately.
 - **Queue:** drag tracks to reorder them, or use Alt+Up and Alt+Down. Play
   Next puts a track after the playing one, or after the last movement of the
   work that's playing. Sort the playlist once by album, artist, composer,

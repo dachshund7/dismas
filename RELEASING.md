@@ -55,6 +55,13 @@ QA Plan
   - Restore the queue at startup, resuming paused at the same track and
     position
   - Smart playlists; Play a Random Album, Track or Work; favorites
+  - New Smart Playlist: a rule from Examples, one with a mistake, which
+    can't be saved; Edit…, Export… and Delete… in its menu; Edit a Copy… of
+    Not Heard Lately; Save Search as Smart Playlist… on the Albums and Works
+    pages
+  - Play a smart playlist without a limit, then copy an album that its
+    rule picks into a music folder: the queue takes it in, and Stop Adding
+    New Tracks, in the Queue row's menu, ends it
 6. Desktop
   - Media keys and the media controls of the desktop (MPRIS), with the
     volume, Shuffle and seeking
