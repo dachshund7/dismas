@@ -748,7 +748,7 @@ mod tests {
             pixels,
         };
 
-        let dir = glib::mkdtemp("dismas-cover-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-XXXXXX")).unwrap();
         let path = dir.join("cover.png");
         image.save_png(&path).unwrap();
         let data = glib::Bytes::from_owned(std::fs::read(&path).unwrap());
@@ -780,7 +780,7 @@ mod tests {
             pixels: pixels.clone(),
         };
 
-        let dir = glib::mkdtemp("dismas-cover-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-XXXXXX")).unwrap();
         let path = dir.join("cover.jpg");
         image.save_jpeg(&path).unwrap();
         let texture = gdk::Texture::from_filename(&path);
@@ -816,7 +816,7 @@ mod tests {
                 .flat_map(|i| [(i % 256) as u8, 128, 64])
                 .collect(),
         };
-        let dir = glib::mkdtemp("dismas-thumbnail-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-thumbnail-XXXXXX")).unwrap();
         let path = dir.join("album-240.jpg");
         image.save_jpeg(&path).unwrap();
 
@@ -839,7 +839,7 @@ mod tests {
     // was where it's half transparent, rather than darkening
     #[test]
     fn transparent_thumbnails_keep_their_color() {
-        let dir = glib::mkdtemp("dismas-thumbnail-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-thumbnail-XXXXXX")).unwrap();
         let path = dir.join("album-240-alpha.png");
         // Red and transparent columns, one after the other
         let image = image::RgbaImage::from_fn(240, 240, |x, _| {

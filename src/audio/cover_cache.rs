@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn changed_covers_get_a_new_file() {
-        let dir = glib::mkdtemp("dismas-covers-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-covers-XXXXXX")).unwrap();
         let files = || {
             let mut names: Vec<String> = std::fs::read_dir(&dir)
                 .unwrap()
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn cover_files_match_any_case_and_image_type() {
-        let dir = glib::mkdtemp("dismas-cover-files-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-files-XXXXXX")).unwrap();
         for name in [
             "Folder.JPEG",
             "COVER.png",
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn cover_files_have_other_names_and_places() {
-        let dir = glib::mkdtemp("dismas-cover-files-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-files-XXXXXX")).unwrap();
         let names = |folder: &str| -> Vec<String> {
             CoverCache::cover_files_for(&dir.join(folder))
                 .map(|path| {
@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn undecodable_cover_files_fall_through() {
-        let dir = glib::mkdtemp("dismas-cover-files-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-files-XXXXXX")).unwrap();
         std::fs::write(dir.join("cover.bmp"), b"not an image").unwrap();
         image::RgbImage::from_pixel(8, 4, image::Rgb([255, 0, 0]))
             .save(dir.join("folder.png"))

@@ -685,7 +685,7 @@ fn thumbnails_follow_the_zoom() {
 // PNG for one with transparency
 #[test]
 fn thumbnails_are_made_smaller_from_larger_ones() {
-    let dir = gtk::glib::mkdtemp("dismas-shrink-XXXXXX").unwrap();
+    let dir = gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-shrink-XXXXXX")).unwrap();
     let jpeg = dir.join("album-640.jpg");
     image::RgbImage::from_pixel(640, 320, image::Rgb([200, 100, 50]))
         .save(&jpeg)

@@ -132,8 +132,8 @@ mod tests {
 
     #[test]
     fn copies_only_the_data_files() {
-        let from = glib::mkdtemp("dismas-amberol-XXXXXX").unwrap();
-        let root = glib::mkdtemp("dismas-data-XXXXXX").unwrap();
+        let from = glib::mkdtemp(std::env::temp_dir().join("dismas-amberol-XXXXXX")).unwrap();
+        let root = glib::mkdtemp(std::env::temp_dir().join("dismas-data-XXXXXX")).unwrap();
         let to = root.join("dismas");
         fs::write(from.join("library.db"), "db").unwrap();
         fs::write(from.join("queue.m3u8"), "#EXTM3U\n").unwrap();
