@@ -38,10 +38,12 @@ All notable changes to this project will be documented in this file.
   it, and so do playing something else, Remove All, deleting the smart
   playlist and changing its rule
 - Recently Played, Most Played and Not Heard Lately have a menu on the
-  Playlists page, with Play. Recently Played and Not Heard Lately also
-  have Edit a Copy…, which starts a smart playlist of your own from their
-  rule, to change as you like, such as Not Heard Lately with a longer
-  wait or for whole albums
+  Playlists page, with Play and Edit a Copy…, which starts a smart
+  playlist of your own from their rule, to change as you like, such as
+  Not Heard Lately with a longer wait or for whole albums
+- plays@-26w: counts the plays of the last 26 weeks, or of another time
+  back from now up to a year, such as plays@-1m:>=3, and sort:-plays@-26w
+  and pick:-plays@-26w order the tracks by them
 
 ### Changed
 
@@ -54,12 +56,13 @@ All notable changes to this project will be documented in this file.
   mounted there, has its files added when they're found, while a folder
   added as a music folder keeps the times its files were made. The
   library is read again once
-- Recently Played and Not Heard Lately pick their tracks from the library
-  by a rule, as your own smart playlists do. They leave out the tracks
-  played from outside the music folders, and those in folders that are
-  left out or not there.
-  Recently Played can have tracks last heard more than a year ago, when
-  fewer than 100 were heard since
+- Recently Played, Most Played and Not Heard Lately pick their tracks from
+  the library by a rule, as your own smart playlists do. They leave out
+  the tracks played from outside the music folders, and those in folders
+  that are left out or not there. Recently Played can have tracks last
+  heard more than a year ago, when fewer than 100 were heard since, and
+  Most Played puts the tracks played as often in the order they were last
+  heard in, even for less than a play
 
 ### Fixed
 

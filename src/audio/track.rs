@@ -1010,7 +1010,7 @@ impl Track {
         sources: Option<&crate::search::QueueSources>,
     ) -> bool {
         let needs = query.needs();
-        let uri = (needs.favorites || needs.stats).then(|| self.uri());
+        let uri = (needs.favorites || needs.stats || needs.listens).then(|| self.uri());
         let stats = sources.map(|sources| &sources.stats);
         let favorited = stats
             .zip(uri.as_ref())
@@ -1018,6 +1018,9 @@ impl Track {
         let heard = stats
             .zip(uri.as_ref())
             .and_then(|(stats, uri)| stats.heard.get(uri));
+        let listens = stats
+            .zip(uri.as_ref())
+            .and_then(|(stats, uri)| stats.listens.get(uri));
         self.with_search_key(|search_key| {
             let data = self.imp().data.borrow();
             let path = (needs.path || needs.library_entry())
@@ -1042,6 +1045,7 @@ impl Track {
                     plays: needs
                         .stats
                         .then(|| heard.map_or(0, |heard| i64::from(heard.plays))),
+                    listens: listens.map_or(&[], Vec::as_slice),
                     favorite_album: entry.and_then(|entry| entry.album_id.as_ref()).is_some_and(
                         |id| stats.is_some_and(|stats| stats.favorite_albums.contains(id)),
                     ),

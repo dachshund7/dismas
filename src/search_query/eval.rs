@@ -29,6 +29,9 @@ pub(crate) struct Candidate<'a> {
     pub(crate) favorited: Option<i64>,
     // How many times it was played, 0 for a track never heard
     pub(crate) plays: Option<i64>,
+    // When each listen that counted as a play ended, from the first, for
+    // `plays@-26w:`
+    pub(crate) listens: &'a [i64],
     pub(crate) favorite_album: bool,
     pub(crate) favorite_work: bool,
 }
@@ -119,6 +122,13 @@ fn number(source: Source, candidate: &Candidate) -> Option<i64> {
     }
 }
 
+// How many of the `listens`, in the order they ended, ended at `since` or
+// after it
+pub(crate) fn plays_since(listens: &[i64], since: i64) -> i64 {
+    let plays = listens.len() - listens.partition_point(|&ended| ended < since);
+    i64::try_from(plays).unwrap_or(i64::MAX)
+}
+
 fn eval_term(term: &Term, track: &Track) -> bool {
     let codes = match term.field.source() {
         Source::Tags(codes) => codes,
@@ -129,7 +139,14 @@ fn eval_term(term: &Term, track: &Track) -> bool {
             };
         }
         source => {
-            return match (&term.test, number(source, track.candidate)) {
+            let number = match term.period {
+                Some(period) => Some(plays_since(
+                    track.candidate.listens,
+                    period.since(track.now),
+                )),
+                None => number(source, track.candidate),
+            };
+            return match (&term.test, number) {
                 (Test::Numbers(range), Some(n)) => range.contains(n),
                 // A moment, rather than a period
                 (Test::Dates(range), Some(time)) => range.overlaps(time, time + 1, track.now),

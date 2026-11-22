@@ -310,14 +310,12 @@ fn builtin_smart_row(kind: SmartPlaylist) -> adw::ActionRow {
         .build();
     let menu = gio::Menu::new();
     menu_item(&menu, &i18n("_Play"), "win.play-smart-playlist", &target);
-    if kind.rule().is_some() {
-        menu_item(
-            &menu,
-            &i18n("Edit a _Copy…"),
-            "win.copy-smart-playlist",
-            &target,
-        );
-    }
+    menu_item(
+        &menu,
+        &i18n("Edit a _Copy…"),
+        "win.copy-smart-playlist",
+        &target,
+    );
     row.add_suffix(&menu_button(&title, &menu));
     row
 }

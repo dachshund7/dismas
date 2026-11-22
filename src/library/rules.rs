@@ -811,14 +811,14 @@ fn split_random(keys: &[SortKey]) -> (&[SortKey], Option<SortBy>) {
     }
 }
 
-// The field a key goes by, when the units can be put in order by it
-// without their first tracks, see `known_value()`
-fn known_field(key: &SortKey) -> Option<Field> {
+// Whether the units can be put in order by a key without their first
+// tracks: by the play stats, when one was added, and their lengths, see
+// `known_value()`
+fn is_known(key: &SortKey) -> bool {
     match key.by {
-        SortBy::Field(field) if known_value(&Found::default(), None, field).is_some() => {
-            Some(field)
-        }
-        _ => None,
+        SortBy::Field(field) => known_value(&Found::default(), None, field).is_some(),
+        SortBy::PlaysSince(_) => true,
+        _ => false,
     }
 }
 
@@ -962,18 +962,14 @@ impl Units {
         };
         let (pick, _) = pick_and_sort(directives);
         let (ranked, random) = split_random(pick);
-        let fields: Option<Vec<(Field, bool)>> = ranked
-            .iter()
-            .map(|key| Some((known_field(key)?, key.descending)))
-            .collect();
         // The shuffle goes by the artists of the first tracks
-        let Some(fields) = fields.filter(|_| random != Some(SortBy::Shuffle)) else {
+        if !ranked.iter().all(is_known) || random == Some(SortBy::Shuffle) {
             return Selection::All;
-        };
+        }
         let all: Vec<usize> = (0..self.found.len()).collect();
-        let ranks: Vec<Vec<Rank>> = fields
-            .into_iter()
-            .map(|(field, descending)| self.field_ranks(&all, field, descending))
+        let ranks: Vec<Vec<Rank>> = ranked
+            .iter()
+            .map(|key| self.value_ranks(&all, key.by, key.descending))
             .collect();
         // A plain random order, which reads no first track
         if let Some(random) = random {
@@ -1112,16 +1108,42 @@ impl Units {
             SortBy::Title => queue(QueueSort::Title),
             SortBy::Date(kind) => queue(QueueSort::Date(kind)),
             SortBy::FileName => queue(QueueSort::FileName),
-            SortBy::Field(field) => self.field_ranks(among, field, key.descending),
+            SortBy::Field(_) | SortBy::PlaysSince(_) => {
+                self.value_ranks(among, key.by, key.descending)
+            }
             // Only last, and taken apart from the others, see `order()`
             SortBy::Random | SortBy::Shuffle => vec![Some(0); among.len()],
         }
     }
 
-    // The ranks of the units `among` by a field, see `value()`
-    fn field_ranks(&self, among: &[usize], field: Field, descending: bool) -> Vec<Rank> {
-        let values: Vec<Option<i64>> = among.iter().map(|&unit| self.value(unit, field)).collect();
+    // The ranks of the units `among` by a field, see `value()`, or by their
+    // plays of a time back from now, see `plays_since()`
+    fn value_ranks(&self, among: &[usize], by: SortBy, descending: bool) -> Vec<Rank> {
+        let values: Vec<Option<i64>> = match by {
+            SortBy::Field(field) => among.iter().map(|&unit| self.value(unit, field)).collect(),
+            SortBy::PlaysSince(span) => {
+                // Worked out once, as a month back takes the local time zone
+                let since = span.since(self.now);
+                among
+                    .iter()
+                    .map(|&unit| Some(self.plays_since(unit, since)))
+                    .collect()
+            }
+            _ => vec![None; among.len()],
+        };
         sort::ranks_by(&values, descending)
+    }
+
+    // The plays since `since` of the unit's most played track, as for
+    // `plays`
+    fn plays_since(&self, unit: usize, since: i64) -> i64 {
+        self.found[unit]
+            .paths
+            .iter()
+            .filter_map(|path| self.stats.listens.get(path))
+            .map(|listens| search_query::plays_since(listens, since))
+            .max()
+            .unwrap_or(0)
     }
 
     // The value of a field with numbers for a unit, if it has one: for the

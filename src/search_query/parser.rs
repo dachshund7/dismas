@@ -17,8 +17,8 @@
 use std::ops::Range;
 
 use super::{
-    Directive, Directives, Field, IsFlag, Kind, Limit, MAX_DEPTH, Mode, Node, Op, Problem,
-    ProblemKind, Query, SortBy, SortKey, Term, Test, Unit,
+    Directive, Directives, Field, IsFlag, Kind, Limit, MAX_DEPTH, Mode, Node, Op, Period, Problem,
+    ProblemKind, Query, SortBy, SortKey, Span, Term, Test, Unit,
     lexer::{Spanned, Token, Word, tokens},
     values,
 };
@@ -34,6 +34,14 @@ pub(super) enum Name {
     Is,
     Has,
     Directive(Directive),
+}
+
+// A field that values are compared with, and the time `plays@-26w:`
+// counts the plays in, the only field with one
+#[derive(Clone, Copy, Debug)]
+struct TermField {
+    field: Field,
+    period: Option<Period>,
 }
 
 impl Name {
@@ -129,7 +137,7 @@ impl Parser {
 
     // Terms with OR between them; `field` is the field of the parentheses
     // they're in, if any
-    fn or(&mut self, field: Option<Field>) -> Node {
+    fn or(&mut self, field: Option<TermField>) -> Node {
         let start = self.pos;
         let mut nodes = vec![self.and(field)];
         while self.peek() == Some(&Token::Or) {
@@ -149,7 +157,7 @@ impl Parser {
         or(nodes)
     }
 
-    fn and(&mut self, field: Option<Field>) -> Node {
+    fn and(&mut self, field: Option<TermField>) -> Node {
         let mut nodes = Vec::new();
         loop {
             match self.peek() {
@@ -174,7 +182,7 @@ impl Parser {
         and(nodes)
     }
 
-    fn unary(&mut self, field: Option<Field>) -> Node {
+    fn unary(&mut self, field: Option<TermField>) -> Node {
         // Each "-" or NOT turns the term around; they're counted rather than
         // nested, so that a long run of them can't go deep
         let mut negated = false;
@@ -204,7 +212,7 @@ impl Parser {
     }
 
     // Parentheses; past the deepest they can go, they're ignored
-    fn group(&mut self, field: Option<Field>) -> Node {
+    fn group(&mut self, field: Option<TermField>) -> Node {
         let span = self.span();
         self.pos += 1;
         if self.depth >= MAX_DEPTH {
@@ -223,7 +231,7 @@ impl Parser {
         node
     }
 
-    fn term(&mut self, group_field: Option<Field>) -> Node {
+    fn term(&mut self, group_field: Option<TermField>) -> Node {
         let span = self.span();
         let Some(Token::Word(word)) = self.peek().cloned() else {
             return Node::All;
@@ -232,18 +240,22 @@ impl Parser {
         self.check_quotes(&word, span.clone());
         let start = word.unquoted_start();
 
-        // A field's name, before a colon, of letters only
-        let name = start
-            .find(':')
-            .map(|colon| &start[..colon])
-            .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()));
-        let Some(name) = name else {
+        // A field's name, before a colon, of letters only, with the time
+        // after an `@` of `plays@-26w:`
+        let before = start.find(':').map(|colon| &start[..colon]);
+        let (name, at) = match before.and_then(field_at) {
+            Some((name, at)) => (Some(name), Some(at)),
+            None => (before, None),
+        };
+        let name =
+            name.filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()));
+        let (Some(name), Some(before)) = (name, before) else {
             return match group_field {
                 Some(field) => self.value_term(field, &word, span),
                 None => self.word(&word, span),
             };
         };
-        let value = word.after(name.len() + 1);
+        let value = word.after(before.len() + 1);
 
         if let Some(known) = Name::parse(name) {
             if group_field.is_some() {
@@ -251,7 +263,21 @@ impl Parser {
                 return Node::All;
             }
             return match known {
-                Name::Field(field) => self.field_term(field, value, span),
+                Name::Field(field) => {
+                    let period = match at.map(|at| (field, Span::of_plays(at))) {
+                        None => None,
+                        Some((Field::Plays, Some(back))) => Some(Period::new(back)),
+                        Some((Field::Plays, None)) => {
+                            self.problem(span, ProblemKind::BadPeriod);
+                            return Node::All;
+                        }
+                        Some(_) => {
+                            self.problem(span, ProblemKind::PeriodNotTaken(field));
+                            return Node::All;
+                        }
+                    };
+                    self.field_term(TermField { field, period }, value, span)
+                }
                 Name::Is => self.flag_term(true, &word, &value, span),
                 Name::Has => self.flag_term(false, &word, &value, span),
                 Name::Directive(directive) => {
@@ -301,7 +327,7 @@ impl Parser {
     }
 
     // A field and what follows its colon
-    fn field_term(&mut self, field: Field, value: Word, span: Range<usize>) -> Node {
+    fn field_term(&mut self, field: TermField, value: Word, span: Range<usize>) -> Node {
         if value.unquoted_start().starts_with(':') {
             self.problem(span, ProblemKind::Reserved);
             return Node::All;
@@ -332,7 +358,8 @@ impl Parser {
     }
 
     // A field's term, from its value with the operator before it
-    fn value_term(&mut self, field: Field, value: &Word, span: Range<usize>) -> Node {
+    fn value_term(&mut self, of: TermField, value: &Word, span: Range<usize>) -> Node {
+        let field = of.field;
         let start = value.unquoted_start();
         let (op, op_len) = [
             ("==", Op::Equals),
@@ -395,6 +422,7 @@ impl Parser {
         };
         let term = Node::Term(Term {
             field,
+            period: of.period,
             op,
             raw,
             test,
@@ -551,7 +579,15 @@ fn has_known_name(word: &Word) -> bool {
     let start = word.unquoted_start();
     start
         .split_once(':')
-        .is_some_and(|(name, _)| Name::parse(name).is_some())
+        .is_some_and(|(name, _)| Name::parse(name).is_some() || field_at(name).is_some())
+}
+
+// The name of a field and the text after its `@`, as in `plays@-26w`. Only
+// a field's, so that other text with an `@` before a colon stays text
+fn field_at(before_colon: &str) -> Option<(&str, &str)> {
+    before_colon
+        .split_once('@')
+        .filter(|(name, _)| Field::from_name(name).is_some())
 }
 
 // The terms together, without the ones that match every track

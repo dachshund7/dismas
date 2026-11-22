@@ -801,7 +801,7 @@ fn every_unit_is_written_out() {
 
 // Every kind of node, as a rule could be written, and every unit; the
 // first has no `by:`
-const CORPUS: [&str; 23] = [
+const CORPUS: [&str; 24] = [
     "bach",
     "\"ach gott\" OR handel",
     "\"12\\\" version\" \"\\\\\"",
@@ -825,6 +825,7 @@ const CORPUS: [&str; 23] = [
     "composer:bach is:favorite-album sort:-added limit:20 by:whole-album",
     "pick:played,shuffle limit:2h by:whole-work",
     "has:played pick:-played limit:100 sort:year,-plays by:track",
+    "plays@-26w:3.. -plays@-1m:0 sort:-plays@-1y,played pick:-plays@-52w limit:5 by:track",
 ];
 
 #[test]
@@ -1108,4 +1109,129 @@ fn fields_from_the_library_and_the_play_stats() {
     let needs = search("plays:3 added:-1y is:favorite-work favorited:2026").needs();
     assert!(needs.stats && needs.added && needs.favorite_works && needs.favorites);
     assert!(!needs.fields && !needs.search_key);
+}
+
+// `plays@-26w:` counts the plays of a time back from now, from the moment
+// it starts, as `plays:` counts them all
+#[test]
+fn plays_are_counted_in_a_time_back_from_now() {
+    const DAY: i64 = 24 * 60 * 60;
+    let listens = [
+        NOW.now - 200 * DAY,
+        NOW.now - 100 * DAY,
+        NOW.now - 10 * DAY,
+        NOW.now - DAY,
+    ];
+    let candidate = Candidate {
+        plays: Some(7),
+        listens: &listens,
+        ..Default::default()
+    };
+    assert!(finds("plays@-26w:3", &candidate));
+    assert!(finds("plays@-1m:2 plays@-2d:1 plays@-1y:4", &candidate));
+    assert!(finds("plays@-1w:<2 plays:7", &candidate));
+    assert!(finds("plays@-15d:2..", &candidate));
+    assert!(finds("plays@-1d:1", &candidate));
+    // A listen that ended as the time starts counts, one before it doesn't
+    let edge = [NOW.now - 7 * DAY];
+    let at_edge = Candidate {
+        listens: &edge,
+        ..Default::default()
+    };
+    assert!(finds("plays@-1w:1", &at_edge));
+    assert!(finds("plays@-6d:0", &at_edge));
+    // Never heard
+    assert!(finds("plays@-1y:0 -plays@-1y:1..", &Candidate::default()));
+    // It needs the listens, not the totals
+    let needs = search("plays@-26w:3").needs();
+    assert!(needs.listens && !needs.stats);
+    let needs = rule("pick:-plays@-26w limit:3").rule_needs();
+    assert!(needs.listens && !needs.stats);
+}
+
+#[test]
+fn only_plays_takes_a_time_of_a_year_at_most() {
+    for text in [
+        "plays@-2y:1",
+        "plays@-53w:1",
+        "plays@-13m:1",
+        "plays@-366d:1",
+        "plays@-0d:1",
+        "plays@abc:1",
+        "plays@:1",
+        "plays@2026:1",
+    ] {
+        assert_eq!(kinds(&search(text)), [ProblemKind::BadPeriod], "{text}");
+        assert_eq!(kinds(&rule(text)), [ProblemKind::BadPeriod], "{text}");
+        assert!(search(text).has_errors(), "{text}");
+    }
+    for text in [
+        "plays@-1y:1",
+        "plays@-12m:1",
+        "plays@-52w:1",
+        "plays@-365d:1",
+    ] {
+        assert!(rule(text).problems().is_empty(), "{text}");
+    }
+    assert_eq!(
+        kinds(&rule("played@-1m:-1w")),
+        [ProblemKind::PeriodNotTaken(Field::Played)]
+    );
+    assert!(search("added@-1m:-1w").has_errors());
+    assert_eq!(
+        kinds(&rule("has:plays@-1m")),
+        [ProblemKind::UnknownField("plays@-1m".to_string())]
+    );
+    // Text with an `@` before a colon that isn't a field's is text, as it
+    // was
+    assert_eq!(search("re@x:y").root, word("re@x:y"));
+    assert_eq!(
+        kinds(&rule("re@x:y")),
+        [ProblemKind::ReservedCharacter('@')]
+    );
+    // Being typed
+    assert_eq!(search("plays@-2").root, word("plays@-2"));
+    assert_eq!(kinds(&rule("plays@-26w:")), [ProblemKind::Incomplete]);
+    // A field before it doesn't take it as its value
+    assert_eq!(
+        kinds(&rule("composer: plays@-1m:3")),
+        [ProblemKind::Incomplete]
+    );
+    assert!(matches!(
+        search("composer: plays@-1m:3").root,
+        Node::Term(_)
+    ));
+}
+
+#[test]
+fn sort_and_pick_take_the_plays_of_a_time() {
+    let query = rule("sort:-plays@-26w,played pick:plays@-1m by:track");
+    assert!(query.problems().is_empty(), "{:?}", query.problems());
+    let directives = query.directives();
+    assert!(matches!(
+        directives.sort[..],
+        [
+            SortKey {
+                by: SortBy::PlaysSince(_),
+                descending: true
+            },
+            SortKey {
+                by: SortBy::Field(Field::Played),
+                descending: false
+            }
+        ]
+    ));
+    assert_eq!(directives.pick[0].by.name(), "plays@-1m");
+    for text in [
+        "sort:plays@-2y",
+        "sort:played@-1m",
+        "sort:-plays@x",
+        "sort:plays@",
+    ] {
+        assert_eq!(
+            kinds(&rule(text)),
+            [ProblemKind::BadDirective("sort")],
+            "{text}"
+        );
+    }
 }

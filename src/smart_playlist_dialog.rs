@@ -654,11 +654,15 @@ fn examples() -> Vec<(String, &'static str)> {
     vec![
         (
             SmartPlaylist::RecentlyPlayed.description(),
-            SmartPlaylist::RecentlyPlayed.rule().unwrap_or_default(),
+            SmartPlaylist::RecentlyPlayed.rule(),
         ),
         (
             i18n("Played often, not heard for two months"),
-            SmartPlaylist::NotHeardLately.rule().unwrap_or_default(),
+            SmartPlaylist::NotHeardLately.rule(),
+        ),
+        (
+            i18n("Played the most in the last month"),
+            "plays@-1m:1.. pick:-plays@-1m limit:50 by:track",
         ),
         (
             i18n("Favorite tracks, the newest first"),

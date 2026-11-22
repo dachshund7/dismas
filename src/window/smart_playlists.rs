@@ -31,19 +31,13 @@ impl Window {
         kind: SmartPlaylist,
     ) -> Result<Vec<gio::File>, String> {
         self.player().save_listen();
-        let files: Vec<gio::File> = if let Some(rule) = kind.rule() {
-            let tracks = self.rule_tracks(Query::parse(rule, Mode::Rule)).await?;
-            files_of(tracks.paths)
-        } else {
-            let uris = gio::spawn_blocking(play_stats::most_played)
-                .await
-                .map_err(|_| i18n("Unable to open the smart playlist"))?;
-            uris.iter().map(|uri| gio::File::for_uri(uri)).collect()
-        };
-        if files.is_empty() {
+        let tracks = self
+            .rule_tracks(Query::parse(kind.rule(), Mode::Rule))
+            .await?;
+        if tracks.paths.is_empty() {
             return Err(kind.empty_message());
         }
-        Ok(files)
+        Ok(files_of(tracks.paths))
     }
 
     // The tracks a rule picks from the library now, in a separate thread;
@@ -217,12 +211,9 @@ impl Window {
     }
 
     // Edit a Copy…, in the menu of a built-in smart playlist: a new smart
-    // playlist with its rule, which the built-in one keeps as it is. Most
-    // Played has no rule, and no Edit a Copy… either
+    // playlist with its rule, which the built-in one keeps as it is
     pub(super) fn show_copy_smart_playlist_dialog(&self, kind: SmartPlaylist) {
-        if let Some(rule) = kind.rule() {
-            self.show_smart_playlist_dialog(SmartPlaylistDialog::with_rule(rule));
-        }
+        self.show_smart_playlist_dialog(SmartPlaylistDialog::with_rule(kind.rule()));
     }
 
     // Edit…, in the menu of a smart playlist made by the user: its file is
@@ -495,17 +486,21 @@ impl SmartPlaylist {
     }
 
     // The rule it picks its tracks by, as a smart playlist made by the user
-    // would, see `library::rule_tracks()`. None for Most Played, as a rule
-    // can't count the plays of a period yet: they're counted in the log of
-    // the play stats, see `play_stats::most_played()`
-    pub(crate) fn rule(self) -> Option<&'static str> {
+    // would, see `library::rule_tracks()`. Each picks what its list did
+    // before it was a rule, see `play_stats`: Most Played the tracks played
+    // the most in 26 weeks, which ties go by the last time they were heard
+    // for, and which play in the order they were last heard in, so that a
+    // work heard through keeps its movements in order
+    pub(crate) fn rule(self) -> &'static str {
         match self {
             SmartPlaylist::RecentlyPlayed => {
-                Some("has:played sort:played pick:-played limit:100 by:track")
+                "has:played sort:played pick:-played limit:100 by:track"
             }
-            SmartPlaylist::MostPlayed => None,
+            SmartPlaylist::MostPlayed => {
+                "plays@-26w:1.. sort:-plays@-26w,played pick:-plays@-26w,-played limit:100 by:track"
+            }
             SmartPlaylist::NotHeardLately => {
-                Some("plays:3.. played:<-61d pick:-plays,played limit:100 by:track")
+                "plays:3.. played:<-61d pick:-plays,played limit:100 by:track"
             }
         }
     }
@@ -521,13 +516,15 @@ impl SmartPlaylist {
         }
     }
 
-    // Why it has no tracks. The two that go by their rules only pick the
-    // tracks the library has, which can be fewer than were heard, while it
-    // reads the music folders again or one isn't there
+    // Why it has no tracks. They only pick the tracks the library has,
+    // which can be fewer than were heard, while it reads the music folders
+    // again or one isn't there
     fn empty_message(self) -> String {
         match self {
             SmartPlaylist::RecentlyPlayed => i18n("No played tracks found in the library"),
-            SmartPlaylist::MostPlayed => i18n("No tracks played yet"),
+            SmartPlaylist::MostPlayed => {
+                i18n("No tracks in the library played in the last 6 months")
+            }
             SmartPlaylist::NotHeardLately => {
                 i18n("No often played tracks in the library have gone 2 months unheard")
             }
@@ -932,9 +929,7 @@ mod tests {
     #[test]
     fn the_rules_of_the_smart_playlists_are_rules_as_they_are_saved() {
         for kind in SmartPlaylist::ALL {
-            let Some(rule) = kind.rule() else {
-                continue;
-            };
+            let rule = kind.rule();
             let query = Query::parse(rule, Mode::Rule);
             assert_eq!(rule_files::problem_of(&query), None, "{rule}");
             assert_eq!(query.to_text(), rule);

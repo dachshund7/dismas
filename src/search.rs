@@ -63,6 +63,7 @@ impl QueueSources {
         let read = &self.needs;
         (!needs.library_entry() || read.library_entry())
             && (!needs.stats || read.stats)
+            && (!needs.listens || read.listens)
             && (!needs.favorites || read.favorites)
             && (!needs.favorite_albums || read.favorite_albums)
             && (!needs.favorite_works || read.favorite_works)

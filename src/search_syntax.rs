@@ -72,6 +72,10 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
             ),
             ("recorded:<1960", i18n("Before a date; > is after it")),
             ("released:2020..2025", i18n("From one date to another")),
+            (
+                "plays@-26w:>=3",
+                i18n("Played 3 times or more in the last 26 weeks; the time goes back a year at most, and sort:-plays@-26w sorts by it"),
+            ),
         ],
     ));
     page.add(&group(

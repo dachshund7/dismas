@@ -71,18 +71,20 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
     );";
 
 const DAY: i64 = 24 * 60 * 60;
-// How long the log keeps the listens
-const KEPT: i64 = 365 * DAY;
-// How far back Most Played looks
+// How long the log keeps the listens: a year, as `plays@-1y` counts the
+// plays of, which is a day longer in a leap year
+const KEPT: i64 = 366 * DAY;
+// As the built-in smart playlists had them before they were rules: how far
+// back Most Played looks; how long the tracks of Not Heard Lately haven't
+// been heard, about 2 months, and the plays they need, all time, to have
+// been played often; and the number of tracks in each
+#[cfg(test)]
 const MOST_PLAYED_SPAN: i64 = 182 * DAY;
-// How long the tracks of Not Heard Lately haven't been heard, about 2
-// months, and the plays they need, all time, to have been played often, as
-// that list had them before it was a rule
 #[cfg(test)]
 const NOT_HEARD_SPAN: i64 = 61 * DAY;
 #[cfg(test)]
 const NOT_HEARD_PLAYS: u32 = 3;
-// The number of tracks in a smart playlist
+#[cfg(test)]
 const SMART_PLAYLIST_SIZE: i64 = 100;
 
 // A listen is logged from 30 s, or half of a shorter track
@@ -429,17 +431,9 @@ fn query_recently_played(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 
 // The URIs of the tracks played the most in the last 6 months. Tracks
 // with the same number of plays are in the order they were last heard,
-// so that a work heard through keeps its movements in order
-pub(crate) fn most_played() -> Vec<String> {
-    match with_connection(|conn| query_most_played(conn, now())) {
-        Ok(uris) => uris,
-        Err(e) => {
-            warn!("Unable to load the most played tracks: {e}");
-            Vec::new()
-        }
-    }
-}
-
+// so that a work heard through keeps its movements in order: Most Played
+// before it was a rule, which the rule is checked against
+#[cfg(test)]
 fn query_most_played(conn: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT uri FROM (
@@ -716,6 +710,9 @@ fn set_recording(
 pub(crate) struct SearchStats {
     // The totals of the tracks heard, for `plays:` and `played:`
     pub(crate) heard: HashMap<String, TrackStats>,
+    // When each listen that counted as a play ended, from the first, for
+    // `plays@-26w:`
+    pub(crate) listens: HashMap<String, Vec<i64>>,
     // When each favorite track was marked, for `is:favorite` and
     // `favorited:`
     pub(crate) favorites: HashMap<String, i64>,
@@ -743,6 +740,18 @@ fn query_search_stats(
     let mut stats = SearchStats::default();
     if needs.stats {
         stats.heard = query_all_track_stats(conn)?;
+    }
+    if needs.listens {
+        let mut stmt =
+            conn.prepare("SELECT uri, ended FROM listens WHERE counted ORDER BY ended")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            stats
+                .listens
+                .entry(row.get(0)?)
+                .or_insert_with(Vec::new)
+                .push(row.get(1)?);
+        }
     }
     if needs.favorites {
         let mut stmt = conn.prepare("SELECT uri, added FROM favorites")?;
@@ -1310,15 +1319,59 @@ mod tests {
 
         let recently = paths_of(query_recently_played(&conn).unwrap());
         assert_eq!(recently.len(), SMART_PLAYLIST_SIZE as usize);
-        assert_eq!(
-            rule(SmartPlaylist::RecentlyPlayed.rule().unwrap()),
-            recently
-        );
+        assert_eq!(rule(SmartPlaylist::RecentlyPlayed.rule()), recently);
         let not_heard = paths_of(query_not_heard_lately(&conn, now).unwrap());
         assert!(not_heard.len() > 20, "{not_heard:?}");
+        assert_eq!(rule(SmartPlaylist::NotHeardLately.rule()), not_heard);
+    }
+
+    // Most Played's rule gives the tracks the list gave before it was a
+    // rule: the plays of 26 weeks counted, not those before them, nor the
+    // listens too short to be plays; on a library that has every track
+    // heard, each last heard at a time of its own
+    #[test]
+    fn most_played_is_a_rule() {
+        use std::path::PathBuf;
+
+        use gtk::gio::{self, prelude::FileExt};
+
+        use crate::window::SmartPlaylist;
+
+        let mut conn = test_db();
+        let now = 1_800_000_000;
+        let paths: Vec<PathBuf> = (0..130)
+            .map(|i| PathBuf::from(format!("/music/{i:03}.flac")))
+            .collect();
+        let uri = |path: &PathBuf| gio::File::for_path(path).uri().to_string();
+        for (i, path) in paths.iter().enumerate() {
+            let i = i as i64;
+            // More plays long ago than lately, which don't count
+            for play in 0..5 {
+                let ended = now - (200 + i) * DAY + play;
+                insert_listen(&mut conn, &played(&uri(path), ended)).unwrap();
+            }
+            if i % 5 == 0 {
+                insert_listen(&mut conn, &listen(&uri(path), now - 190 * DAY, 60)).unwrap();
+            }
+            // Up to 6 plays lately, past 100 tracks played, so that some
+            // are left out
+            for play in 0..i % 7 {
+                let ended = now - (i * 7 + play) * 3600;
+                insert_listen(&mut conn, &played(&uri(path), ended)).unwrap();
+            }
+        }
+        let expected: Vec<PathBuf> = query_most_played(&conn, now)
+            .unwrap()
+            .iter()
+            .map(|uri| gio::File::for_uri(uri).path().unwrap())
+            .collect();
+        assert_eq!(expected.len(), SMART_PLAYLIST_SIZE as usize);
+        let text = SmartPlaylist::MostPlayed.rule();
+        let query = crate::search_query::Query::parse(text, crate::search_query::Mode::Rule);
+        let stats = query_search_stats(&conn, &query.rule_needs()).unwrap();
         assert_eq!(
-            rule(SmartPlaylist::NotHeardLately.rule().unwrap()),
-            not_heard
+            crate::library::test_rule_paths(&paths, stats, text, now),
+            expected
         );
     }
 

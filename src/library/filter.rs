@@ -116,6 +116,8 @@ pub(super) struct Matcher {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct PathStats {
     pub(super) heard: HashMap<PathBuf, play_stats::TrackStats>,
+    // When each listen that counted as a play ended, from the first
+    pub(super) listens: HashMap<PathBuf, Vec<i64>>,
     // When each favorite track was marked
     pub(super) favorites: HashMap<PathBuf, i64>,
     favorite_albums: BTreeSet<String>,
@@ -130,6 +132,11 @@ impl From<play_stats::SearchStats> for PathStats {
                 .heard
                 .into_iter()
                 .filter_map(|(uri, stats)| Some((by_path(&uri)?, stats)))
+                .collect(),
+            listens: stats
+                .listens
+                .into_iter()
+                .filter_map(|(uri, listens)| Some((by_path(&uri)?, listens)))
                 .collect(),
             favorites: stats
                 .favorites
@@ -152,10 +159,11 @@ impl From<play_stats::SearchStats> for PathStats {
 // user's
 #[cfg(not(test))]
 pub(super) fn search_stats(needs: &Needs) -> Arc<PathStats> {
-    type Read = ([bool; 4], u64, Arc<PathStats>);
+    type Read = ([bool; 5], u64, Arc<PathStats>);
     static LAST: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
     let wanted = [
         needs.stats,
+        needs.listens,
         needs.favorites,
         needs.favorite_albums,
         needs.favorite_works,
@@ -281,6 +289,9 @@ pub(super) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
             let heard = path
                 .as_ref()
                 .and_then(|path| matcher.stats.heard.get(path.as_ref()));
+            let listens = path
+                .as_ref()
+                .and_then(|path| matcher.stats.listens.get(path.as_ref()));
             let needs = matcher.query.needs();
             let shown = path.as_ref().map(|path| {
                 matcher
@@ -304,6 +315,7 @@ pub(super) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
                 plays: needs
                     .stats
                     .then(|| heard.map_or(0, |heard| i64::from(heard.plays))),
+                listens: listens.map_or(&[], Vec::as_slice),
                 favorite_album: text(5)
                     .is_some_and(|id| matcher.stats.favorite_albums.contains(id)),
                 favorite_work: text(6)
@@ -402,7 +414,10 @@ impl TrackFilter {
                 " AND dismas_match(?, {}, {}, {}, {}, {}, {})",
                 column(needs.search_key, "search"),
                 column(needs.fields, "fields"),
-                column(needs.path || needs.favorites || needs.stats, "path"),
+                column(
+                    needs.path || needs.favorites || needs.stats || needs.listens,
+                    "path",
+                ),
                 column(needs.added, "added"),
                 column(needs.favorite_albums, "album_id"),
                 column(needs.favorite_works, "work_key"),

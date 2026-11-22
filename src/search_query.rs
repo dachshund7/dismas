@@ -27,11 +27,12 @@ mod parser;
 mod print;
 mod values;
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-pub(crate) use eval::{Candidate, Context};
+pub(crate) use eval::{Candidate, Context, plays_since};
 // The times a date in the tags covers, which the library compares the
 // recording dates of a work's tracks by
+pub(crate) use values::Span;
 pub(crate) use values::tagged_span;
 use values::{CatalogueTest, DateRange, NumberRange, PathTest};
 
@@ -109,6 +110,7 @@ impl Query {
                 // The shuffle goes by what was heard
                 SortBy::Shuffle => needs.stats = true,
                 SortBy::Field(field) => field.add_needs(&mut needs),
+                SortBy::PlaysSince(_) => needs.listens = true,
                 SortBy::Album
                 | SortBy::Artist
                 | SortBy::Composer
@@ -198,6 +200,8 @@ pub(crate) struct Needs {
     pub(crate) favorites: bool,
     // The play stats, for `plays:` and `played:`
     pub(crate) stats: bool,
+    // When each listen that counted as a play ended, for `plays@-26w:`
+    pub(crate) listens: bool,
     // When the track was added to the library
     pub(crate) added: bool,
     pub(crate) favorite_albums: bool,
@@ -243,6 +247,9 @@ impl Node {
         match self {
             Self::All => (),
             Self::Word(_) => needs.search_key = true,
+            Self::Term(Term {
+                period: Some(_), ..
+            }) => needs.listens = true,
             Self::Term(term) => term.field.add_needs(needs),
             Self::Has(field) => field.add_needs(needs),
             Self::Is(IsFlag::Favorite) => needs.favorites = true,
@@ -261,10 +268,14 @@ impl Node {
 
     fn resolve_dates(&mut self, now: i64) {
         match self {
-            Self::Term(Term {
-                test: Test::Dates(range),
-                ..
-            }) => *range = range.at(now),
+            Self::Term(term) => {
+                if let Test::Dates(range) = &mut term.test {
+                    *range = range.at(now);
+                }
+                if let Some(period) = &mut term.period {
+                    period.since = Some(period.span.since(now));
+                }
+            }
             Self::Not(node) => node.resolve_dates(now),
             Self::And(nodes) | Self::Or(nodes) => {
                 for node in nodes {
@@ -280,10 +291,32 @@ impl Node {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Term {
     field: Field,
+    // The time `plays@-26w:` counts the plays in, the only field with one
+    period: Option<Period>,
     op: Op,
     // The value as it was typed, which a rule is written back with
     raw: String,
     test: Test,
+}
+
+// The time back from when a query is matched that `plays@` counts the plays
+// in, see `Span::of_plays()`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Period {
+    span: Span,
+    // When it starts, once it's worked out for a match, see `Query::at()`
+    since: Option<i64>,
+}
+
+impl Period {
+    fn new(span: Span) -> Self {
+        Self { span, since: None }
+    }
+
+    // When it starts, at `now` unless it's worked out
+    fn since(self, now: i64) -> i64 {
+        self.since.unwrap_or_else(|| self.span.since(now))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -662,7 +695,9 @@ impl Field {
             Self::Bitrate => i18n("The bitrate, in kbps"),
             Self::Channels => i18n("The number of channels"),
             Self::Added => i18n("When it was added to the library"),
-            Self::Plays => i18n("How many times it was played, all time"),
+            Self::Plays => i18n(
+                "How many times it was played, all time; plays@-26w: counts the plays of the last 26 weeks, or of another time up to a year",
+            ),
             Self::Played => i18n("When it was last listened to, for 30 seconds or more"),
             Self::Favorited => i18n("When it was marked with the heart"),
         }
@@ -773,6 +808,8 @@ pub(crate) enum SortBy {
     // A field with numbers, lengths or dates, other than those of the
     // albums
     Field(Field),
+    // The plays of a time back from now, as `plays@-26w`
+    PlaysSince(Span),
 }
 
 impl SortBy {
@@ -789,8 +826,8 @@ impl SortBy {
         Self::Shuffle,
     ];
 
-    pub(crate) fn name(self) -> &'static str {
-        match self {
+    pub(crate) fn name(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Album => "album",
             Self::Artist => "artist",
             Self::Composer => "composer",
@@ -802,10 +839,19 @@ impl SortBy {
             Self::Random => "random",
             Self::Shuffle => "shuffle",
             Self::Field(field) => field.name(),
-        }
+            Self::PlaysSince(span) => {
+                return Cow::Owned(format!("{}@{}", Field::Plays.name(), span.text()));
+            }
+        })
     }
 
     fn from_name(name: &str) -> Option<Self> {
+        if let Some((field, span)) = name.split_once('@') {
+            return field
+                .eq_ignore_ascii_case(Field::Plays.name())
+                .then(|| Span::of_plays(span).map(Self::PlaysSince))
+                .flatten();
+        }
         Self::NAMED
             .into_iter()
             .find(|by| by.name().eq_ignore_ascii_case(name))
@@ -964,6 +1010,10 @@ pub(crate) enum ProblemKind {
     // `is:missing`, which is never true of the library's tracks, and is
     // kept free to mean something there later
     MissingInRule,
+    // A time after `plays@` that isn't one, or is longer than a year, and a
+    // time after another field, which only `plays@` takes
+    BadPeriod,
+    PeriodNotTaken(Field),
 }
 
 impl Problem {
@@ -981,7 +1031,9 @@ impl Problem {
             | K::UnknownFlag(_)
             | K::UnknownField(_)
             | K::FieldInGroup
-            | K::Reserved => true,
+            | K::Reserved
+            | K::BadPeriod
+            | K::PeriodNotTaken(_) => true,
             K::LoneBang | K::NoFieldToCompare | K::DidYouMean { .. } | K::TooDeep => {
                 mode == Mode::Rule
             }
@@ -1091,6 +1143,16 @@ impl Problem {
             },
             K::MissingInRule => i18n(
                 "is:missing finds the queue's tracks whose files are gone, and a smart playlist only finds tracks in the library",
+            ),
+            // Translators: the examples are the syntax, and stay as they are
+            K::BadPeriod => i18n(
+                "plays@ takes a time back from now of a year at most, e.g. plays@-26w:>=3 or plays@-1y:1..",
+            ),
+            // Translators: `{field}` must be left unmodified; it's expanded
+            // to the name of a field of the search, e.g. "played"
+            K::PeriodNotTaken(field) => i18n_k(
+                "Only plays@ takes a time, e.g. plays@-26w:>=3; {field}@ doesn't",
+                &[("field", field.name())],
             ),
         }
     }

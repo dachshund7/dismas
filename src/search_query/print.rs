@@ -49,7 +49,10 @@ fn node(node: &Node) -> String {
             } else {
                 term.raw.clone()
             };
-            format!("{}:{}{raw}", term.field.name(), term.op.text())
+            let period = term
+                .period
+                .map_or_default(|period| format!("@{}", period.span.text()));
+            format!("{}{period}:{}{raw}", term.field.name(), term.op.text())
         }
         Node::Has(field) => format!("has:{}", field.name()),
         Node::Is(flag) => format!("is:{}", flag.name()),

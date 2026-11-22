@@ -305,9 +305,41 @@ impl DateValue {
 }
 
 fn date_value(s: &str) -> Option<DateValue> {
-    if let Some(ago) = s.strip_prefix('-') {
-        // The unit is a letter of one byte; the é of "-é" takes two, so
-        // the text isn't cut between them
+    if s.starts_with('-') {
+        let Span { count, unit } = Span::any(s)?;
+        return Some(DateValue::Ago(DatePoint::Ago { count, unit }));
+    }
+    let (start, end) = period(s)?;
+    Some(DateValue::Period(start, end))
+}
+
+// An amount of time back from now, as a search writes it, e.g. `-26w`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
+    count: u32,
+    unit: DateUnit,
+}
+
+impl Span {
+    // The span that `plays@` counts the plays in, e.g. `plays@-26w`: a year
+    // at most, as the log keeps the listens of a year, see `play_stats`,
+    // and at least a day. The bound is on what's written, not on the time
+    // it comes to, so that a rule doesn't stop being one in a leap year
+    pub(crate) fn of_plays(s: &str) -> Option<Self> {
+        let span = Self::any(s)?;
+        let most = match span.unit {
+            DateUnit::Day => 365,
+            DateUnit::Week => 52,
+            DateUnit::Month => 12,
+            DateUnit::Year => 1,
+        };
+        (1..=most).contains(&span.count).then_some(span)
+    }
+
+    fn any(s: &str) -> Option<Self> {
+        let ago = s.strip_prefix('-')?;
+        // The unit is a letter of one byte; the é of "-é" takes two, so the
+        // text isn't cut between them
         let (digits, unit) = ago.split_at_checked(ago.len().checked_sub(1)?)?;
         let count = digits.parse().ok()?;
         let unit = match unit {
@@ -317,10 +349,28 @@ fn date_value(s: &str) -> Option<DateValue> {
             "y" => DateUnit::Year,
             _ => return None,
         };
-        return Some(DateValue::Ago(DatePoint::Ago { count, unit }));
+        Some(Self { count, unit })
     }
-    let (start, end) = period(s)?;
-    Some(DateValue::Period(start, end))
+
+    // As a rule writes it
+    pub(crate) fn text(self) -> String {
+        let unit = match self.unit {
+            DateUnit::Day => 'd',
+            DateUnit::Week => 'w',
+            DateUnit::Month => 'm',
+            DateUnit::Year => 'y',
+        };
+        format!("-{}{unit}", self.count)
+    }
+
+    // When it starts, at `now`
+    pub(crate) fn since(self, now: i64) -> i64 {
+        DatePoint::Ago {
+            count: self.count,
+            unit: self.unit,
+        }
+        .at(now)
+    }
 }
 
 // A year, a month or a day as a search writes it, see `whole_date()`, from

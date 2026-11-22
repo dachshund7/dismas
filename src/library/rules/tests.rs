@@ -148,7 +148,8 @@ fn uri(path: &str) -> String {
 }
 
 // The play stats of the tests: how many times each track was played, and
-// when it was last heard, by its path
+// when it was last heard, by its path; its plays ended 30 days apart, the
+// last as it was last heard
 fn heard(tracks: &[(&Row, u32, i64)]) {
     let stats = SearchStats {
         heard: tracks
@@ -159,6 +160,16 @@ fn heard(tracks: &[(&Row, u32, i64)]) {
                     last_heard: *last_heard,
                 };
                 (uri(&row.path), stats)
+            })
+            .collect(),
+        listens: tracks
+            .iter()
+            .map(|(row, plays, last_heard)| {
+                let listens = (0..i64::from(*plays))
+                    .rev()
+                    .map(|before| last_heard - before * 30 * DAY)
+                    .collect();
+                (uri(&row.path), listens)
             })
             .collect(),
         ..Default::default()
@@ -900,6 +911,9 @@ fn reading_the_units_a_limit_can_keep_gives_what_reading_all_gives() {
     let mut conn = library(&rows);
     let mut rules: Vec<String> = [
         "pick:-plays limit:3",
+        "pick:-plays@-26w limit:3",
+        "pick:-plays@-26w,-played limit:2 sort:-plays,album",
+        "plays@-1y:2.. pick:-plays@-1y,random limit:4",
         "pick:-plays limit:1 sort:title",
         "pick:-plays,played limit:4",
         "pick:plays,-added limit:5 sort:-plays",
@@ -925,8 +939,7 @@ fn reading_the_units_a_limit_can_keep_gives_what_reading_all_gives() {
     rules.extend(
         crate::window::SmartPlaylist::ALL
             .iter()
-            .filter_map(|kind| kind.rule())
-            .map(ToString::to_string),
+            .map(|kind| kind.rule().to_string()),
     );
     for rule in &rules {
         let query = Query::parse(rule, Mode::Rule);
@@ -1049,9 +1062,7 @@ fn time_rules() {
         .collect();
     heard(&stats);
     for kind in crate::window::SmartPlaylist::ALL {
-        if let Some(rule) = kind.rule() {
-            time_rule(&mut conn, rule);
-        }
+        time_rule(&mut conn, kind.rule());
     }
 }
 
