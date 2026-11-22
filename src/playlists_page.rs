@@ -320,7 +320,8 @@ fn builtin_smart_row(kind: SmartPlaylist) -> adw::ActionRow {
     row
 }
 
-// The row of a smart playlist made by the user: its rule, on one line, and
+// The row of a smart playlist made by the user: its description, or else
+// its rule, on one line, and
 // a menu to play it, edit it, export it or delete it. One whose rule can't
 // be carried out says why, and can only be edited, as when its file was
 // changed by hand, or deleted, as when it can't be read
@@ -328,7 +329,11 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     let name = listed.name.as_str();
     let (subtitle, usable, editable) = match &listed.rule {
         Ok(rule) => match rule.problem() {
-            None => (rule.text().to_string(), true, true),
+            None => (
+                rule.description().unwrap_or(rule.text()).to_string(),
+                true,
+                true,
+            ),
             Some(problem) => (problem, false, true),
         },
         Err(LoadError::Newer) => (i18n("Made by a newer version of Dismas"), false, false),

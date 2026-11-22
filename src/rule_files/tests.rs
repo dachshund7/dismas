@@ -84,6 +84,7 @@ fn the_keys_of_a_newer_version_are_kept() {
     );
     let loaded = load_in(&dir, "Bach").unwrap();
     assert_eq!(loaded.text(), "composer:bach by:album");
+    assert_eq!(loaded.description(), Some("For Sundays"));
 
     let edited = loaded
         .with_query(&Query::parse("composer:handel", Mode::Rule))
@@ -110,8 +111,53 @@ fn the_keys_of_a_newer_version_are_kept() {
         SmartRule::new(&Query::parse("composer:handel", Mode::Rule)).unwrap(),
         SmartRule {
             text: "composer:handel by:work".to_string(),
+            description: None,
             others: Map::new(),
         }
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// A description is kept on one line, at most 200 characters, and an empty
+// one is none; a file edited by hand can have anything
+#[test]
+fn a_description_is_kept_on_one_line() {
+    let dir = test_dir();
+    let described = rule("composer:bach by:album").with_description("  For\tlong\n Sundays ");
+    assert_eq!(described.description(), Some("For long Sundays"));
+    save_in(&dir, "Bach", &described).unwrap();
+    assert_eq!(
+        file_text_of(&dir, "Bach"),
+        "{\n  \"syntax\": 1,\n  \"rule\": \"composer:bach by:album\",\n  \"description\": \"For long Sundays\"\n}\n"
+    );
+    assert_eq!(load_in(&dir, "Bach"), Ok(described.clone()));
+    // Kept when the rule changes, and gone once it's emptied
+    let changed = described
+        .with_query(&Query::parse("composer:handel", Mode::Rule))
+        .unwrap();
+    assert_eq!(changed.description(), Some("For long Sundays"));
+    assert_eq!(changed.with_description(" \n ").description(), None);
+    assert!(!file_text_of(&dir, "Bach").is_empty());
+    let long = "é".repeat(MAX_DESCRIPTION_LEN + 10);
+    let cut = rule("").with_description(&long);
+    assert_eq!(
+        cut.description().unwrap().chars().count(),
+        MAX_DESCRIPTION_LEN
+    );
+
+    // One that isn't text is left out, and isn't written twice
+    write_file(
+        &dir,
+        "Odd",
+        r#"{"syntax": 1, "rule": "by:work", "description": ["a"]}"#,
+    );
+    let odd = load_in(&dir, "Odd").unwrap();
+    assert_eq!(odd.description(), None);
+    save_in(&dir, "Odd", &odd.with_description("Mine")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&file_text_of(&dir, "Odd")).unwrap(),
+        json!({"syntax": 1, "rule": "by:work", "description": "Mine"})
     );
 
     std::fs::remove_dir_all(dir).unwrap();
@@ -339,11 +385,13 @@ fn the_editor_is_told_what_keeps_a_rule_from_being_saved() {
     assert!(message.contains("composr"), "{message}");
     let edited = SmartRule {
         text: "composr:bach year:abc".to_string(),
+        description: None,
         others: Map::new(),
     };
     assert_eq!(Some(message), edited.problem());
     let too_long = SmartRule {
         text: rule_of_length(MAX_RULE_LEN + 1).to_text(),
+        description: None,
         others: Map::new(),
     };
     assert!(problem(&too_long.text).is_some());

@@ -142,7 +142,7 @@ impl Window {
     }
 
     // Shows the tracks a smart playlist made by the user picks now, under
-    // its name and its rule, without playing them
+    // its name and its description, or else its rule, without playing them
     pub(super) fn show_user_smart_playlist_preview(&self, name: &str) {
         let request = self.request_shown();
         let name = name.to_string();
@@ -172,7 +172,7 @@ impl Window {
                 win.imp().shown_following.replace(picked.following);
                 win.imp()
                     .album_tracks
-                    .show_files(&name, &picked.rule, picked.files, false);
+                    .show_files(&name, &picked.caption, picked.files, false);
                 win.open_pane_page(pane::PanePage::Tracks);
             }
         ));

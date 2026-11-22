@@ -13,7 +13,8 @@
 //
 // `rule` is the rule as `Query::to_text()` prints it, which reads back as
 // the same query, and `syntax` the version of the search syntax it's
-// written in. The file has no version of its own: the keys this version
+// written in. `description`, when the user gave one, says what the smart
+// playlist is for, in place of the rule on its row. The file has no version of its own: the keys this version
 // doesn't know are kept when it writes the file again, so that an older
 // Dismas saving a rule doesn't lose what a newer one added, and a file in a
 // newer syntax is left alone, as a newer `plays.db` is. Dismas is the only
@@ -26,6 +27,7 @@ use std::{
 };
 
 use gtk::{gio, glib, prelude::*};
+use itertools::Itertools;
 use log::warn;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -46,6 +48,9 @@ const MAX_RULE_LEN: usize = 4 * 1024;
 // keys a later version may add. A file edited by hand can be anything
 const MAX_FILE_SIZE: usize = 64 * 1024;
 
+// The longest description, in characters, which shows on one line
+pub(crate) const MAX_DESCRIPTION_LEN: usize = 200;
+
 // A smart playlist's rule, as its file has it
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SmartRule {
@@ -53,6 +58,9 @@ pub(crate) struct SmartRule {
     // edited by hand can have anything, which then shows in the editor as
     // it is
     text: String,
+    // What the smart playlist is for, in the user's words, see
+    // `description_of()`
+    description: Option<String>,
     // The keys of the file that this version doesn't know, written back as
     // they are
     others: Map<String, Value>,
@@ -84,21 +92,35 @@ impl SmartRule {
     pub(crate) fn new(query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
+            description: None,
             others: Map::new(),
         })
     }
 
-    // The rule changed to another query, keeping the other keys of its file
+    // The rule changed to another query, keeping its description and the
+    // other keys of its file
     pub(crate) fn with_query(&self, query: &Query) -> Result<Self, RuleError> {
         Ok(Self {
             text: rule_text(query)?,
-            others: self.others.clone(),
+            ..self.clone()
         })
+    }
+
+    // With the description typed, see `description_of()`
+    pub(crate) fn with_description(self, text: &str) -> Self {
+        Self {
+            description: description_of(text),
+            ..self
+        }
     }
 
     // The rule as the file has it, to show and to edit
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn description(&self) -> Option<&str> {
+        self.description.as_deref()
     }
 
     // The rule to carry out, or why it can't be, as when its file was
@@ -113,6 +135,20 @@ impl SmartRule {
     pub(crate) fn problem(&self) -> Option<String> {
         problem_of(&Query::parse(&self.text, Mode::Rule))
     }
+}
+
+// A description as it's kept: on one line, without the spaces around it,
+// and at most `MAX_DESCRIPTION_LEN` characters, as a file edited by hand
+// can have anything; none when it's empty
+fn description_of(text: &str) -> Option<String> {
+    let line: String = text
+        .split_whitespace()
+        .join(" ")
+        .chars()
+        .take(MAX_DESCRIPTION_LEN)
+        .collect();
+    let line = line.trim_end();
+    (!line.is_empty()).then(|| line.to_string())
 }
 
 // What's wrong with a query parsed as a rule, which keeps it from being
@@ -231,7 +267,17 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
     let Some(Value::String(text)) = keys.remove("rule") else {
         return Err(LoadError::Unreadable);
     };
-    Ok(SmartRule { text, others: keys })
+    let description = match keys.remove("description") {
+        Some(Value::String(description)) => description_of(&description),
+        // Another kind of value is left out, or it would be written again
+        // beside the description typed in the editor
+        _ => None,
+    };
+    Ok(SmartRule {
+        text,
+        description,
+        others: keys,
+    })
 }
 
 // Writes the file of a new smart playlist, whose name has been checked
@@ -275,6 +321,8 @@ fn file_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<(PathBuf
 struct FileKeys<'a> {
     syntax: u32,
     rule: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
     #[serde(flatten)]
     others: &'a Map<String, Value>,
 }
@@ -283,6 +331,7 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
     let keys = FileKeys {
         syntax: SYNTAX_VERSION,
         rule: &rule.text,
+        description: rule.description(),
         others: &rule.others,
     };
     let mut text = serde_json::to_string_pretty(&keys)?;

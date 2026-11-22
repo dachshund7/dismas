@@ -16,8 +16,9 @@ All notable changes to this project will be documented in this file.
   Search Syntax lists what a rule can have. A smart playlist shows
   the tracks its rule picks at that moment, and Play puts them in place
   of the queue, as with Recently Played. Its menu has Edit…, Export…,
-  which saves the tracks it picks as a playlist file, and Delete…. Each
-  is kept as a file of its own, next to the saved playlists
+  which saves the tracks it picks as a playlist file, and Delete…. A
+  description, if you give one, shows on its row in place of the rule.
+  Each is kept as a file of its own, next to the saved playlists
 - Save Search as Smart Playlist…, in the menu of the Albums and Works
   pages, starts a smart playlist from what the page searches for, with
   the composer and the performer picked and the heart, so that it plays

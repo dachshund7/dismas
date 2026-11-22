@@ -158,6 +158,28 @@ template $DismasSmartPlaylistDialog: Adw.Dialog {
             }
           }
         }
+
+        // After the rule, rather than between the name and the rule, where
+        // a rule was typed in the wrong field
+        Adw.PreferencesGroup {
+          Adw.EntryRow description_row {
+            title: _("Description");
+          }
+
+          // Its text is set in the code, as it's the field's description for
+          // screen readers too
+          Label description_help_label {
+            xalign: 0;
+            wrap: true;
+            wrap-mode: word_char;
+            margin-top: 6;
+
+            styles [
+              "caption",
+              "dim-label",
+            ]
+          }
+        }
       };
     };
   };

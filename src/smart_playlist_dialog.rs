@@ -14,7 +14,8 @@
 // `Query::to_text()` prints it, so a rule edited by hand keeps its text
 // until it's changed. Examples has rules to start from. Closing with a
 // rule changed since the editor opened asks first, as Esc would lose it.
-// The window writes the file, see `connect_save()`
+// A description, if one is given, shows on the smart playlist's row in
+// place of its rule. The window writes the file, see `connect_save()`
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -54,8 +55,8 @@ pub(crate) struct Saved {
     // Without the surrounding spaces, and checked with
     // `playlists::check_name()` unless it's the old name
     pub(crate) name: String,
-    // The rule to write, none when the rule of a smart playlist edited is
-    // as it was, so that its file stays as it is
+    // The rule to write, none when the rule and the description of a smart
+    // playlist edited are as they were, so that its file stays as it is
     pub(crate) rule: Option<SmartRule>,
 }
 
@@ -95,6 +96,10 @@ mod imp {
         pub(crate) found_names_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(crate) examples_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(crate) description_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub(crate) description_help_label: TemplateChild<gtk::Label>,
 
         // The smart playlist edited, by its name and its rule as its file
         // has them; none for a new one
@@ -214,6 +219,8 @@ impl SmartPlaylistDialog {
         // Before the fields are filled in, which checks them against it
         let text = rule.text().to_string();
         imp.opening_rule.replace(text.clone());
+        imp.description_row
+            .set_text(rule.description().unwrap_or_default());
         imp.edited.replace(Some((name.to_string(), rule)));
         imp.name_row.set_text(name);
         imp.rule_row.set_text(&text);
@@ -344,6 +351,19 @@ impl SmartPlaylistDialog {
             }
         ));
         imp.rule_row.connect_entry_activated(clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.save()
+        ));
+        let description_text = text_of(&imp.description_row);
+        utils::keep_field_across_breakpoints(&description_text);
+        let help = i18n("Shown on its row in place of the rule, if you give one");
+        imp.description_help_label.set_label(&help);
+        description_text.update_property(&[gtk::accessible::Property::Description(&help)]);
+        if let Some(text) = description_text.downcast_ref::<gtk::Text>() {
+            text.set_max_length(rule_files::MAX_DESCRIPTION_LEN as i32);
+        }
+        imp.description_row.connect_entry_activated(clone!(
             #[weak(rename_to = dialog)]
             self,
             move |_| dialog.save()
@@ -582,14 +602,18 @@ impl SmartPlaylistDialog {
         };
         let edited = imp.edited.borrow().clone();
         let rule = match &edited {
-            Some(_) if !self.rule_typed() => Ok(None),
-            Some((_, rule)) => rule.with_query(&query).map(Some),
-            None => SmartRule::new(&query).map(Some),
+            // A rule edited by hand keeps its text while it isn't changed
+            Some((_, rule)) if !self.rule_typed() => Ok(rule.clone()),
+            Some((_, rule)) => rule.with_query(&query),
+            None => SmartRule::new(&query),
         };
         // `checked_rule()` found nothing wrong, which is what these check
         let Ok(rule) = rule else {
             return;
         };
+        let rule = rule.with_description(&imp.description_row.text());
+        let unchanged = edited.as_ref().is_some_and(|(_, edited)| *edited == rule);
+        let rule = (!unchanged).then_some(rule);
         let saved = Saved {
             old_name: edited.map(|(old_name, _)| old_name),
             name,

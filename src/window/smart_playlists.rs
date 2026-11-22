@@ -70,10 +70,11 @@ impl Window {
     // as for the built-in ones. As for them too, what was heard of the track
     // playing is saved first, when the rule goes by the play stats
     pub(super) async fn user_smart_playlist_files(&self, name: &str) -> Result<UserPicked, String> {
-        let rule = rule_files::load(name)
-            .ok()
-            .and_then(|rule| Some((rule.query().ok()?, rule.text().to_string())));
-        let Some((query, text)) = rule else {
+        let rule = rule_files::load(name).ok().and_then(|rule| {
+            let caption = rule.description().unwrap_or(rule.text()).to_string();
+            Some((rule.query().ok()?, rule.text().to_string(), caption))
+        });
+        let Some((query, text, caption)) = rule else {
             return Err(i18n("Unable to open the smart playlist"));
         };
         if query.rule_needs().stats {
@@ -85,7 +86,7 @@ impl Window {
         }
         let following = Following::of_played(name, &text, &query, &tracks);
         Ok(UserPicked {
-            rule: text,
+            caption,
             files: files_of(tracks.paths),
             following,
         })
@@ -431,7 +432,8 @@ impl Window {
 // the files of the tracks it picks, and what the queue follows once they
 // play in its place, if they do
 pub(super) struct UserPicked {
-    pub(super) rule: String,
+    // Under the name: the description, or else the rule
+    pub(super) caption: String,
     pub(super) files: Vec<gio::File>,
     pub(super) following: Option<Following>,
 }
