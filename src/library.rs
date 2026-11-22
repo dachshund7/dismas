@@ -53,6 +53,11 @@ pub(crate) use rules::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub(crate) use scan::*;
 pub(crate) use seen::renamed_to;
+#[allow(
+    unused_imports,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) use seen::{Lookup, rename_lookups};
 use sha2::{Digest, Sha256};
 pub(crate) use watch::FolderWatch;
 pub(crate) use works::*;
@@ -569,6 +574,80 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
             Disc::of(number, cue_sheet::real_path(path).parent())
         })
         .all_equal()
+}
+
+// What plays.db's `uris` are to the library, see
+// `play_stats::move_tracks()`: how many aren't files, how many are its
+// tracks, and the lookups of the others, see `renamed_to()`, which decide.
+// Leaving the library's tracks out first only spares looking up the most.
+// Through `conn`, which can be a copy of the library's. This blocks
+#[allow(
+    dead_code,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) struct StatLookups {
+    pub(crate) not_files: usize,
+    pub(crate) library_tracks: usize,
+    pub(crate) lookups: Vec<(String, Lookup)>,
+}
+
+#[allow(
+    dead_code,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) fn stat_lookups(conn: &Connection, uris: &[String]) -> rusqlite::Result<StatLookups> {
+    let tracks: HashSet<PathBuf> = conn
+        .prepare("SELECT path FROM tracks")?
+        .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut not_files = 0;
+    let mut library_tracks = 0;
+    let mut others: Vec<(String, PathBuf)> = Vec::new();
+    for uri in uris {
+        let path = uri
+            .starts_with("file:")
+            .then(|| gio::File::for_uri(uri).path())
+            .flatten();
+        match path {
+            None => not_files += 1,
+            Some(path) if tracks.contains(&path) => library_tracks += 1,
+            Some(path) => others.push((uri.clone(), path)),
+        }
+    }
+    let paths: Vec<PathBuf> = others.iter().map(|(_, path)| path.clone()).collect();
+    let lookups = seen::rename_lookups(conn, &paths)?
+        .into_iter()
+        .zip(others)
+        .map(|((_, lookup), (uri, _))| (uri, lookup))
+        .collect();
+    Ok(StatLookups {
+        not_files,
+        library_tracks,
+        lookups,
+    })
+}
+
+// The moves the lookups give, each with the album id of the new file, for
+// its favorite recordings, see `play_stats::UriMove`
+#[allow(
+    dead_code,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) fn uri_moves(
+    conn: &Connection,
+    lookups: &[(String, Lookup)],
+) -> rusqlite::Result<Vec<crate::play_stats::UriMove>> {
+    let mut moves = Vec::new();
+    for (uri, lookup) in lookups {
+        if let Lookup::Moved(new) = lookup {
+            moves.push(crate::play_stats::UriMove {
+                old: uri.clone(),
+                new: gio::File::for_path(new).uri().to_string(),
+                album_id: query_track_album(conn, new, &[])?,
+            });
+        }
+    }
+    Ok(moves)
 }
 
 // The album of a track, if it's part of the library and not in one of the

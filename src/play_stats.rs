@@ -21,7 +21,16 @@ use gtk::glib;
 use log::{debug, warn};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-const SCHEMA_VERSION: i32 = 4;
+mod moves;
+
+pub(crate) use moves::UriMove;
+#[allow(
+    unused_imports,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) use moves::{move_tracks, stat_uris};
+
+const SCHEMA_VERSION: i32 = 5;
 
 // Tracks are told apart by their URI, as for the resume points; a moved
 // or renamed file starts with no stats
@@ -68,6 +77,28 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
         -- until it's been looked up in the library
         uri TEXT,
         added INTEGER NOT NULL
+    );
+    -- What the moves of the stats of renamed files did, see `moves`: a run
+    -- of moves at a time; what each side had before, NULL where it had
+    -- nothing; the numbers of the listens moved, by commas; and how many
+    -- favorite recordings and albums. Nothing reads it while Dismas runs;
+    -- it keeps a year, as the log does
+    CREATE TABLE IF NOT EXISTS uri_moves (
+        run INTEGER NOT NULL,
+        moved INTEGER NOT NULL,
+        old_uri TEXT NOT NULL,
+        new_uri TEXT NOT NULL,
+        old_plays INTEGER,
+        old_heard INTEGER,
+        old_last_played INTEGER,
+        old_favorited INTEGER,
+        new_plays INTEGER,
+        new_heard INTEGER,
+        new_last_played INTEGER,
+        new_favorited INTEGER,
+        listen_rows TEXT NOT NULL,
+        recordings INTEGER NOT NULL,
+        albums INTEGER NOT NULL
     );";
 
 const DAY: i64 = 24 * 60 * 60;
@@ -104,7 +135,17 @@ pub(crate) struct Listen {
     pub(crate) counted: bool,
     // The row it was saved in while it went on, see
     // `ListenTracker::saved_as()`, which it takes the place of
-    pub(crate) row: Option<i64>,
+    pub(crate) row: Option<SavedRow>,
+}
+
+// A row of the log that a listen that goes on was saved in: by its number,
+// and the end it was saved with, as another listen can take the number of
+// a row that's gone; not by its URI, which a file renamed meanwhile can
+// have changed, see `write_listen()`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SavedRow {
+    pub(crate) id: i64,
+    pub(crate) ended: i64,
 }
 
 // What was heard of a track, from its totals
@@ -143,7 +184,7 @@ pub(crate) struct ListenTracker {
     heard: u64,
     last: Option<u64>,
     // The row the listen so far was saved in, see `saved_as()`
-    row: Option<i64>,
+    row: Option<SavedRow>,
 }
 
 impl ListenTracker {
@@ -183,8 +224,17 @@ impl ListenTracker {
     // The listen so far was saved in `row` while it goes on. When it ends,
     // it takes the place of that row, so that it's still one listen, and
     // counts as a play once
-    pub(crate) fn saved_as(&mut self, row: i64) {
+    pub(crate) fn saved_as(&mut self, row: SavedRow) {
         self.row = Some(row);
+    }
+
+    // The track playing has another file now, as one renamed that the
+    // queue followed: what's heard from now on is a listen to it, with
+    // what was heard before
+    pub(crate) fn follow(&mut self, uri: String) {
+        if let Some((track, _)) = &mut self.track {
+            *track = uri;
+        }
     }
 
     // The listen, if it was heard long enough to log. The track stays, so
@@ -263,9 +313,9 @@ fn open() -> rusqlite::Result<Connection> {
 
 // Unlike the library, the tables are never made again: a later version
 // changes them in place. Version 2 only adds the favorites table,
-// version 3 the favorite works and recordings, and version 4 the favorite
-// albums, as each statement of the schema leaves a table that's already
-// there as it is.
+// version 3 the favorite works and recordings, version 4 the favorite
+// albums, and version 5 the journal of the moves, `uri_moves`, as each
+// statement of the schema leaves a table that's already there as it is.
 // A database from a newer Dismas is left as it is
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -300,7 +350,7 @@ pub(crate) fn history_generation() -> u64 {
 // thread's to write, as clearing it bumps the generation first
 // Writes the listen, and gives the row it's in, which a listen that goes
 // on takes the place of when it ends
-pub(crate) fn record(listen: &Listen, generation: u64) -> Option<i64> {
+pub(crate) fn record(listen: &Listen, generation: u64) -> Option<SavedRow> {
     let result = with_connection(|conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if history_generation() != generation {
@@ -312,7 +362,10 @@ pub(crate) fn record(listen: &Listen, generation: u64) -> Option<i64> {
         }
         let row = write_listen(&tx, listen)?;
         tx.commit()?;
-        Ok(Some(row))
+        Ok(Some(SavedRow {
+            id: row,
+            ended: listen.ended,
+        }))
     });
     result.unwrap_or_else(|e| {
         warn!("Unable to record the listen to {}: {e}", listen.uri);
@@ -330,19 +383,24 @@ fn insert_listen(conn: &mut Connection, listen: &Listen) -> rusqlite::Result<i64
 
 fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result<i64> {
     // What the row it was saved in while it went on has, which the totals
-    // count already. The URI too, in case the row is gone and another
-    // listen took its number
-    let saved: Option<(i64, i64, bool)> = match listen.row {
+    // count already, with its URI, which a file renamed meanwhile can have
+    // changed: the listen goes on at it, so that it's still one listen,
+    // and its totals are that URI's. By its end too, in case the row is
+    // gone and another listen took its number
+    let saved: Option<(i64, String, i64, bool)> = match listen.row {
         Some(row) => tx
             .query_row(
-                "SELECT rowid, heard, counted FROM listens WHERE rowid = ?1 AND uri = ?2",
-                params![row, listen.uri],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT rowid, uri, heard, counted FROM listens WHERE rowid = ?1 AND ended = ?2",
+                params![row.id, row.ended],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?,
         None => None,
     };
-    let row = if let Some((row, _, _)) = saved {
+    let uri = saved
+        .as_ref()
+        .map_or(listen.uri.as_str(), |(_, uri, _, _)| uri.as_str());
+    let row = if let Some((row, _, _, _)) = saved {
         tx.execute(
             "UPDATE listens SET ended = ?2, heard = ?3, counted = ?4 WHERE rowid = ?1",
             params![row, listen.ended, listen.heard as i64, listen.counted],
@@ -360,8 +418,9 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
         )?;
         tx.last_insert_rowid()
     };
-    let (heard_before, counted_before) =
-        saved.map_or((0, false), |(_, heard, counted)| (heard, counted));
+    let (heard_before, counted_before) = saved
+        .as_ref()
+        .map_or((0, false), |&(_, _, heard, counted)| (heard, counted));
     // The listens are written in different threads, and the last of two
     // close together can be written first
     tx.execute(
@@ -371,7 +430,7 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
              heard = heard + excluded.heard,
              last_played = MAX(last_played, excluded.last_played)",
         params![
-            listen.uri,
+            uri,
             i64::from(listen.counted && !counted_before),
             (listen.heard as i64 - heard_before).max(0),
             listen.ended
@@ -385,10 +444,23 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
 }
 
 // Forgets the listens and the totals of the tracks, but not the favorites,
-// which are marked rather than heard
+// which are marked rather than heard; and the journal of the moves of the
+// stats of renamed files, and the copy kept before the first, which have
+// them too, see `moves`
 pub(crate) fn clear_history() -> rusqlite::Result<()> {
     HISTORY_GENERATION.fetch_add(1, Ordering::SeqCst);
-    with_connection(delete_history)
+    with_connection(delete_history)?;
+    for path in moves::copy_files(&data_dir()) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => {
+                warn!("Unable to remove {path:?}: {e}");
+                return Err(rusqlite::Error::InvalidPath(path));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn delete_history(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -399,6 +471,7 @@ fn delete_history(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM listens", [])?;
     tx.execute("DELETE FROM totals", [])?;
+    tx.execute("DELETE FROM uri_moves", [])?;
     tx.commit()?;
     // A checkpoint that another connection holds up doesn't fail: its first
     // column says it was blocked. The next one empties the log then
@@ -1088,7 +1161,8 @@ mod tests {
         play(&mut tracker, 20, 250, true);
         let saved = tracker.so_far(100).unwrap();
         assert_eq!((saved.heard, saved.counted, saved.row), (250, true, None));
-        tracker.saved_as(insert_listen(&mut conn, &saved).unwrap());
+        let id = insert_listen(&mut conn, &saved).unwrap();
+        tracker.saved_as(SavedRow { id, ended: 100 });
 
         play(&mut tracker, 250, 400, true);
         let ended = tracker.finish(200).unwrap();
@@ -1146,7 +1220,10 @@ mod tests {
         let other = insert_listen(&mut conn, &listen("b", 150, 60)).unwrap();
         assert_eq!(other, row);
         let ended = Listen {
-            row: Some(row),
+            row: Some(SavedRow {
+                id: row,
+                ended: 100,
+            }),
             ..listen("a", 200, 90)
         };
         insert_listen(&mut conn, &ended).unwrap();

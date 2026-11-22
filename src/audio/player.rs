@@ -1066,11 +1066,14 @@ impl AudioPlayer {
         }
     }
 
-    // Shows the new tags of the current track, after they were read again
+    // Shows the new tags of the current track, after they were read again,
+    // or its new file, once the queue followed a rename, which what's heard
+    // of it from then on counts for
     pub(crate) fn current_track_changed(&self) {
         let Some(track) = self.state.track() else {
             return;
         };
+        self.listens.borrow_mut().follow(track.uri());
         self.state.track_changed();
         for c in &self.controllers {
             c.update_track(&track);

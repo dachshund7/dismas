@@ -136,28 +136,70 @@ fn inodes_last(_path: &Path) -> bool {
 // tracks are under it, isn't taken for it. None when the library can't be
 // read. This blocks
 pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
-    let identity = |path: &Path| {
-        let identity = file_status(path).ok()?.identity;
-        Some((i64::try_from(identity.inode).ok()?, identity.created?))
-    };
-    with_connection(|conn| query_renamed_to(conn, paths, &identity, &inodes_last)).unwrap_or_else(
+    with_connection(|conn| rename_lookups(conn, paths)).map_or_else(
         |e| {
             warn!("Unable to look up the renamed files: {e}");
             HashMap::new()
         },
+        |lookups| {
+            lookups
+                .into_iter()
+                .filter_map(|(path, lookup)| match lookup {
+                    Lookup::Moved(new) => Some((path, new)),
+                    _ => None,
+                })
+                .collect()
+        },
     )
+}
+
+// What the lookup of a gone path found, see `renamed_to()`, with why it
+// found nothing, which the tests and `print_moves` say
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Moved(PathBuf),
+    // The library has no row at its path, or one without an inode number
+    // and a creation time past 0
+    NeverSeen,
+    NoIdentity,
+    // No track's file has its identity, or several do
+    NoneHasIt,
+    Several(Vec<PathBuf>),
+    // Its sheet's track of its number isn't one of the library's, or the
+    // file now has a sheet in its tags, whose tracks are under it
+    NoTrack(PathBuf),
+    // The old file is still there
+    StillThere,
+    // The new file has another identity now, or isn't there
+    TargetChanged(PathBuf),
+    // On a filesystem whose numbers don't last, see `LASTING_INODES`
+    NotLasting(PathBuf),
+}
+
+// The lookups of `paths`, as `renamed_to()` makes them, through `conn`,
+// which can be a copy of the library's opened as it is. This blocks
+pub(crate) fn rename_lookups(
+    conn: &Connection,
+    paths: &[PathBuf],
+) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
+    let identity = |path: &Path| {
+        let identity = file_status(path).ok()?.identity;
+        Some((i64::try_from(identity.inode).ok()?, identity.created?))
+    };
+    query_renamed_to(conn, paths, &identity, &inodes_last)
 }
 
 // The same, with `identity` giving a file's inode number and creation time
 // now, and `lasting` whether its filesystem's numbers last. The lookups in
-// the library come first, as a playlist can keep many paths that are
-// gone for good, and looking at a file can be slow on a drive that's away
+// the library come first, as a playlist and plays.db can keep many paths
+// that are gone for good, and looking at a file can be slow on a drive
+// that's away
 pub(super) fn query_renamed_to(
     conn: &Connection,
     paths: &[PathBuf],
     identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
     lasting: &dyn Fn(&Path) -> bool,
-) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
+) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
     let mut row_at = conn.prepare("SELECT inode, created FROM seen_files WHERE path = ?1")?;
     let mut same = conn.prepare(
         "SELECT s.path FROM seen_files s
@@ -166,7 +208,7 @@ pub(super) fn query_renamed_to(
          LIMIT 2",
     )?;
     let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
-    let mut moved = HashMap::new();
+    let mut lookups = Vec::new();
     for path in paths {
         let (file, number) = match cue_sheet::missing_location_parts(path) {
             Some((sheet, number)) => (sheet, Some(number)),
@@ -177,33 +219,44 @@ pub(super) fn query_renamed_to(
                 Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
             })
             .optional()?;
-        let Some((Some(inode), Some(created))) = row else {
-            continue;
+        let lookup = match row {
+            None => Lookup::NeverSeen,
+            Some((Some(inode), Some(created))) if inode != 0 && created > 0 => {
+                let mut found: Vec<PathBuf> = same
+                    .query_map(params![inode, created, path_bytes(file)], |row| {
+                        Ok(path_from_bytes(row.get(0)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                match found.len() {
+                    0 => Lookup::NoneHasIt,
+                    1 => {
+                        let new_file = found.remove(0);
+                        let new_path = match number {
+                            Some(number) => cue_sheet::track_location(&new_file, number),
+                            None => new_file.clone(),
+                        };
+                        if !track_at
+                            .query_row([path_bytes(&new_path)], |row| row.get::<_, bool>(0))?
+                        {
+                            Lookup::NoTrack(new_path)
+                        } else if file.exists() {
+                            Lookup::StillThere
+                        } else if identity(&new_file) != Some((inode, created)) {
+                            Lookup::TargetChanged(new_path)
+                        } else if !lasting(&new_file) {
+                            Lookup::NotLasting(new_path)
+                        } else {
+                            Lookup::Moved(new_path)
+                        }
+                    }
+                    _ => Lookup::Several(found),
+                }
+            }
+            Some(_) => Lookup::NoIdentity,
         };
-        if inode == 0 || created <= 0 {
-            continue;
-        }
-        let found: Vec<PathBuf> = same
-            .query_map(params![inode, created, path_bytes(file)], |row| {
-                Ok(path_from_bytes(row.get(0)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let [new_file] = found.as_slice() else {
-            continue;
-        };
-        let new_path = match number {
-            Some(number) => cue_sheet::track_location(new_file, number),
-            None => new_file.clone(),
-        };
-        if !track_at.query_row([path_bytes(&new_path)], |row| row.get::<_, bool>(0))? {
-            continue;
-        }
-        if file.exists() || identity(new_file) != Some((inode, created)) || !lasting(new_file) {
-            continue;
-        }
-        moved.insert(path.clone(), new_path);
+        lookups.push((path.clone(), lookup));
     }
-    Ok(moved)
+    Ok(lookups)
 }
 
 // What the scan reads of a file

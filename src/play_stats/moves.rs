@@ -1,0 +1,366 @@
+// SPDX-FileCopyrightText: 2026  John Hamilton
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The play stats and the favorites of a track whose file was renamed or
+//! moved within the music folders follow it to its new URI, see
+//! `move_tracks()`, by what the library knows of the file, see
+//! `library::renamed_to()`. plays.db can't be read again from anywhere,
+//! so before the first move a copy of it is kept beside it, and each run
+//! of moves is written in a journal, `uri_moves`, with what each side had
+//! before. A move is a rewrite in place: the rows keep their numbers, which
+//! order the listens and the favorites of one second, and which a listen
+//! that goes on holds, see `SavedRow`.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use super::*;
+
+// The copy of plays.db made before its first move, beside it
+const COPY: &str = "plays-before-moves.db";
+
+// A track's stats to move: from the URI plays.db keeps them by, as it has
+// it, to its file's new one, with the album id the library gives the new
+// file, which a favorite recording is kept by too, as it can be made from
+// the album's folder
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UriMove {
+    pub(crate) old: String,
+    pub(crate) new: String,
+    pub(crate) album_id: Option<String>,
+}
+
+// The URIs that plays.db keeps something by: the listens, the totals and
+// the favorite tracks, recordings and albums
+#[allow(
+    dead_code,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) fn stat_uris() -> Vec<String> {
+    with_connection(|conn| query_stat_uris(conn)).unwrap_or_else(|e| {
+        warn!("Unable to read the play stats' tracks: {e}");
+        Vec::new()
+    })
+}
+
+pub(crate) fn query_stat_uris(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT uri FROM listens UNION SELECT uri FROM totals UNION SELECT uri FROM favorites
+         UNION SELECT uri FROM favorite_recordings
+         UNION SELECT uri FROM favorite_albums WHERE uri IS NOT NULL",
+    )?;
+    stmt.query_map([], |row| row.get(0))?.collect()
+}
+
+// Moves the stats of the tracks of `moves`, unless the history was cleared
+// since they were worked out, at `generation`, or the file is of another
+// version, which can keep other tables by URI. Nothing is written when
+// nothing is at the old URIs, as a write empties what searches keep of the
+// stats, see `writes()`. Before the first move, a copy of the file is made
+// beside it, and nothing moves if it can't be. How many moved
+#[allow(
+    dead_code,
+    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
+)]
+pub(crate) fn move_tracks(moves: &[UriMove], generation: u64) -> rusqlite::Result<usize> {
+    if moves.is_empty() {
+        return Ok(0);
+    }
+    with_connection(|conn| move_in(conn, &data_dir(), moves, generation, now()))
+}
+
+fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> rusqlite::Error + '_ {
+    move |e| {
+        warn!("Unable to keep a copy of the play stats in {path:?}: {e}");
+        rusqlite::Error::InvalidPath(path.to_path_buf())
+    }
+}
+
+// The same, with the copy in `dir`, at `now`. The copy is written under a
+// name of its own first, as `VACUUM INTO` refuses a file that's there, and
+// can't run in a transaction: it's given its name in the move's, once the
+// history is known not to have been cleared meanwhile, which would leave a
+// copy of what was cleared
+pub(super) fn move_in(
+    conn: &mut Connection,
+    dir: &Path,
+    moves: &[UriMove],
+    generation: u64,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    if !has_any(conn, moves)? {
+        return Ok(0);
+    }
+    let copy = dir.join(COPY);
+    let journal_empty: bool =
+        !conn.query_row("SELECT EXISTS (SELECT 1 FROM uri_moves)", [], |row| {
+            row.get(0)
+        })?;
+    let fresh = (journal_empty && !copy.exists()).then(|| dir.join(format!("{COPY}.tmp")));
+    if let Some(fresh) = &fresh {
+        let _ = std::fs::remove_file(fresh);
+        conn.execute("VACUUM INTO ?1", [fresh.to_string_lossy()])?;
+        std::fs::File::open(fresh)
+            .and_then(|file| file.sync_all())
+            .map_err(io_error(fresh))?;
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != SCHEMA_VERSION || history_generation() != generation {
+        if let Some(fresh) = &fresh {
+            let _ = std::fs::remove_file(fresh);
+        }
+        return Ok(0);
+    }
+    if let Some(fresh) = &fresh {
+        std::fs::rename(fresh, &copy).map_err(io_error(&copy))?;
+    }
+    let moved = apply_moves(&tx, moves, now)?;
+    tx.commit()?;
+    Ok(moved)
+}
+
+// Whether plays.db has anything at the old URIs
+fn has_any(conn: &Connection, moves: &[UriMove]) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT EXISTS (SELECT 1 FROM listens WHERE uri = ?1)
+             OR EXISTS (SELECT 1 FROM totals WHERE uri = ?1)
+             OR EXISTS (SELECT 1 FROM favorites WHERE uri = ?1)
+             OR EXISTS (SELECT 1 FROM favorite_recordings WHERE uri = ?1)
+             OR EXISTS (SELECT 1 FROM favorite_albums WHERE uri = ?1)",
+    )?;
+    for moved in moves {
+        if stmt.query_row([&moved.old], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// What one side of a move had: its totals, and when it was marked a
+// favorite
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Side {
+    totals: Option<(i64, i64, i64)>,
+    favorited: Option<i64>,
+}
+
+fn side(tx: &rusqlite::Transaction, uri: &str) -> rusqlite::Result<Side> {
+    let totals = tx
+        .query_row(
+            "SELECT plays, heard, last_played FROM totals WHERE uri = ?1",
+            [uri],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let favorited = tx
+        .query_row("SELECT added FROM favorites WHERE uri = ?1", [uri], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(Side { totals, favorited })
+}
+
+// Moves each track's stats to its new URI, in `tx`: its listens; its
+// totals, added to those of the new URI, with the later last play, as
+// writing them at the new URI would have; the heart, keeping the earlier
+// time; and the favorite recordings and albums that go by its URI, a
+// recording taking the album id of the new file too. Two old URIs can go
+// into one. Each move is in the journal, which loses what's older than
+// the listens it keeps. How many moved
+fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusqlite::Result<usize> {
+    let run: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(run), 0) + 1 FROM uri_moves",
+        [],
+        |row| row.get(0),
+    )?;
+    // The listens, in one pass, as nothing finds them by URI faster
+    let old: HashMap<&str, usize> = moves
+        .iter()
+        .enumerate()
+        .map(|(i, moved)| (moved.old.as_str(), i))
+        .collect();
+    let mut rows: Vec<Vec<i64>> = vec![Vec::new(); moves.len()];
+    {
+        let mut stmt = tx.prepare("SELECT rowid, uri FROM listens")?;
+        let mut listens = stmt.query([])?;
+        while let Some(listen) = listens.next()? {
+            let uri: String = listen.get(1)?;
+            if let Some(&i) = old.get(uri.as_str()) {
+                rows[i].push(listen.get(0)?);
+            }
+        }
+    }
+    let mut moved_count = 0;
+    for (moved, rows) in moves.iter().zip(rows) {
+        let (from, to) = (moved.old.as_str(), moved.new.as_str());
+        if from == to {
+            continue;
+        }
+        let before = side(tx, from)?;
+        let after = side(tx, to)?;
+        let recordings: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM favorite_recordings WHERE uri = ?1",
+            [from],
+            |row| row.get(0),
+        )?;
+        let albums: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM favorite_albums WHERE uri = ?1",
+            [from],
+            |row| row.get(0),
+        )?;
+        if before == Side::default() && rows.is_empty() && recordings == 0 && albums == 0 {
+            continue;
+        }
+        for row in &rows {
+            tx.execute(
+                "UPDATE listens SET uri = ?2 WHERE rowid = ?1",
+                params![row, to],
+            )?;
+        }
+        match (before.totals, after.totals) {
+            (Some((plays, heard, last)), Some(_)) => {
+                tx.execute(
+                    "UPDATE totals SET plays = plays + ?2, heard = heard + ?3,
+                         last_played = MAX(last_played, ?4)
+                     WHERE uri = ?1",
+                    params![to, plays, heard, last],
+                )?;
+                tx.execute("DELETE FROM totals WHERE uri = ?1", [from])?;
+            }
+            (Some(_), None) => {
+                tx.execute("UPDATE totals SET uri = ?2 WHERE uri = ?1", [from, to])?;
+            }
+            (None, _) => (),
+        }
+        match (before.favorited, after.favorited) {
+            (Some(added), Some(_)) => {
+                tx.execute(
+                    "UPDATE favorites SET added = MIN(added, ?2) WHERE uri = ?1",
+                    params![to, added],
+                )?;
+                tx.execute("DELETE FROM favorites WHERE uri = ?1", [from])?;
+            }
+            (Some(_), None) => {
+                tx.execute("UPDATE favorites SET uri = ?2 WHERE uri = ?1", [from, to])?;
+            }
+            (None, _) => (),
+        }
+        // A recording kept already at the new URI stays as it is
+        tx.execute(
+            "UPDATE OR IGNORE favorite_recordings SET uri = ?2, album_id = COALESCE(?3, album_id)
+             WHERE uri = ?1",
+            params![from, to, moved.album_id],
+        )?;
+        tx.execute("DELETE FROM favorite_recordings WHERE uri = ?1", [from])?;
+        tx.execute(
+            "UPDATE favorite_albums SET uri = ?2 WHERE uri = ?1",
+            [from, to],
+        )?;
+        let listen_rows = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let part =
+            |side: Side, i: usize| side.totals.map(|totals| [totals.0, totals.1, totals.2][i]);
+        tx.execute(
+            "INSERT INTO uri_moves (run, moved, old_uri, new_uri,
+                 old_plays, old_heard, old_last_played, old_favorited,
+                 new_plays, new_heard, new_last_played, new_favorited,
+                 listen_rows, recordings, albums)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                run,
+                now,
+                from,
+                to,
+                part(before, 0),
+                part(before, 1),
+                part(before, 2),
+                before.favorited,
+                part(after, 0),
+                part(after, 1),
+                part(after, 2),
+                after.favorited,
+                listen_rows,
+                recordings,
+                albums
+            ],
+        )?;
+        moved_count += 1;
+    }
+    if moved_count > 0 {
+        tx.execute("DELETE FROM uri_moves WHERE moved < ?1", [now - KEPT])?;
+    }
+    Ok(moved_count)
+}
+
+// The copy and the files SQLite keeps beside one, which Clear the Play
+// History removes, see `clear_history()`
+pub(super) fn copy_files(dir: &Path) -> Vec<PathBuf> {
+    ["", ".tmp", "-wal", "-shm", ".tmp-wal", ".tmp-shm"]
+        .iter()
+        .map(|end| dir.join(format!("{COPY}{end}")))
+        .collect()
+}
+
+// Puts back what a run of moves changed in the listens, the totals and the
+// favorite tracks, by the journal, which proves it has what it takes; the
+// favorite recordings and albums are only counted there
+#[cfg(test)]
+pub(super) fn take_back(conn: &mut Connection, run: i64) -> rusqlite::Result<()> {
+    type Row = (String, String, [Option<i64>; 4], [Option<i64>; 4], String);
+    let tx = conn.transaction()?;
+    let rows: Vec<Row> = {
+        let mut stmt = tx.prepare(
+            "SELECT old_uri, new_uri, old_plays, old_heard, old_last_played, old_favorited,
+                    new_plays, new_heard, new_last_played, new_favorited, listen_rows
+             FROM uri_moves WHERE run = ?1 ORDER BY rowid DESC",
+        )?;
+        stmt.query_map([run], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                [row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?],
+                [row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?],
+                row.get(10)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let restore = |uri: &str, side: [Option<i64>; 4]| -> rusqlite::Result<()> {
+        tx.execute("DELETE FROM totals WHERE uri = ?1", [uri])?;
+        if let [Some(plays), Some(heard), Some(last), _] = side {
+            tx.execute(
+                "INSERT INTO totals (uri, plays, heard, last_played) VALUES (?1, ?2, ?3, ?4)",
+                params![uri, plays, heard, last],
+            )?;
+        }
+        tx.execute("DELETE FROM favorites WHERE uri = ?1", [uri])?;
+        if let Some(added) = side[3] {
+            tx.execute(
+                "INSERT INTO favorites (uri, added) VALUES (?1, ?2)",
+                params![uri, added],
+            )?;
+        }
+        Ok(())
+    };
+    for (old, new, before, after, listen_rows) in rows {
+        for row in listen_rows.split(',').filter(|row| !row.is_empty()) {
+            tx.execute(
+                "UPDATE listens SET uri = ?2 WHERE rowid = ?1",
+                params![row, old],
+            )?;
+        }
+        restore(&old, before)?;
+        restore(&new, after)?;
+    }
+    tx.execute("DELETE FROM uri_moves WHERE run = ?1", [run])?;
+    tx.commit()
+}
+
+#[cfg(test)]
+mod tests;

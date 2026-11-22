@@ -6129,28 +6129,42 @@ fn a_renamed_file_is_found_by_its_identity() {
             .ok()?;
         Some((inode, *identities.get(&inode)?))
     };
-    let found = super::seen::query_renamed_to(&conn, &paths, &identity, &|_: &Path| true).unwrap();
+    use super::Lookup;
+
+    let lookups = |paths: &[PathBuf],
+                   identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
+                   lasting: bool|
+     -> Vec<Lookup> {
+        super::seen::query_renamed_to(&conn, paths, identity, &|_: &Path| lasting)
+            .unwrap()
+            .into_iter()
+            .map(|(_, lookup)| lookup)
+            .collect()
+    };
     assert_eq!(
-        found,
-        HashMap::from([
-            (old.clone(), new),
-            (
-                cue_sheet::track_location(&sheet, 2),
-                cue_sheet::track_location(&sheet_new, 2)
-            ),
-        ])
+        lookups(&paths, &identity, true),
+        [
+            Lookup::Moved(new.clone()),
+            Lookup::StillThere,
+            Lookup::Several(vec![dir.join("twin1.flac"), dir.join("twin2.flac")]),
+            Lookup::NoIdentity,
+            Lookup::Moved(cue_sheet::track_location(&sheet_new, 2)),
+            Lookup::NoTrack(cue_sheet::track_location(&sheet_new, 3)),
+            Lookup::NeverSeen,
+        ]
     );
     // On a filesystem whose numbers don't last, or with another file at
     // the new path since the scan
-    let found =
-        super::seen::query_renamed_to(&conn, std::slice::from_ref(&old), &identity, &|_: &Path| {
-            false
-        })
-        .unwrap();
-    assert!(found.is_empty());
+    let old_alone = std::slice::from_ref(&old);
+    assert_eq!(
+        lookups(old_alone, &identity, false),
+        [Lookup::NotLasting(new.clone())]
+    );
     let other = |_: &Path| Some((70, 100));
-    let found = super::seen::query_renamed_to(&conn, &[old], &other, &|_: &Path| true).unwrap();
-    assert!(found.is_empty());
+    assert_eq!(
+        lookups(old_alone, &other, true),
+        [Lookup::TargetChanged(new)]
+    );
     // A file that has a sheet in its tags now, whose tracks are under it
     let split = dir.join("split.flac");
     let split_new = file("split-new.flac");
@@ -6158,8 +6172,14 @@ fn a_renamed_file_is_found_by_its_identity() {
     seen(&split_new, Some(12), Some(100));
     track(&cue_sheet::track_location(&split_new, 1), &split_new);
     let twelve = |_: &Path| Some((12, 100));
-    let found = super::seen::query_renamed_to(&conn, &[split], &twelve, &|_: &Path| true).unwrap();
-    assert!(found.is_empty());
+    assert_eq!(
+        lookups(&[split], &twelve, true),
+        [Lookup::NoTrack(split_new)]
+    );
+    // No file has it
+    let lone = dir.join("lone.flac");
+    seen(&lone, Some(13), Some(100));
+    assert_eq!(lookups(&[lone], &twelve, true), [Lookup::NoneHasIt]);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
