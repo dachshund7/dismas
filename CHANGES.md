@@ -44,6 +44,13 @@ All notable changes to this project will be documented in this file.
   Playlists page, with Play and Edit a Copy…, which starts a smart
   playlist of your own from their rule, to change as you like, such as
   Not Heard Lately with a longer wait or for whole albums
+- Keep Going, in the editor of a smart playlist whose rule has a limit,
+  makes it endless: once it plays in place of the queue, the queue takes
+  more of its tracks as it's about to end, which it picks again among
+  those the queue doesn't have, such as two more hours of works with
+  pick:shuffle limit:2h by:whole-work. The Queue's row says so, and Stop
+  Adding New Tracks ends it, as playing something else does. With Repeat
+  All or Repeat Track, the queue never ends, so nothing is added
 - plays@-26w: counts the plays of the last 26 weeks, or of another time
   back from now up to a year, such as plays@-1m:>=3, and sort:-plays@-26w
   and pick:-plays@-26w order the tracks by them

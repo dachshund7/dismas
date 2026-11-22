@@ -15,7 +15,8 @@
 // until it's changed. Examples has rules to start from. Closing with a
 // rule changed since the editor opened asks first, as Esc would lose it.
 // A description, if one is given, shows on the smart playlist's row in
-// place of its rule. The window writes the file, see `connect_save()`
+// place of its rule. Keep Going makes a rule with a limit endless, see
+// `SmartRule::is_endless()`. The window writes the file, see `connect_save()`
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -96,6 +97,8 @@ mod imp {
         pub(crate) found_names_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(crate) examples_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(crate) endless_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub(crate) description_row: TemplateChild<adw::EntryRow>,
         #[template_child]
@@ -221,6 +224,7 @@ impl SmartPlaylistDialog {
         imp.opening_rule.replace(text.clone());
         imp.description_row
             .set_text(rule.description().unwrap_or_default());
+        imp.endless_row.set_active(rule.is_endless());
         imp.edited.replace(Some((name.to_string(), rule)));
         imp.name_row.set_text(name);
         imp.rule_row.set_text(&text);
@@ -427,7 +431,13 @@ impl SmartPlaylistDialog {
 
     fn rule_changed(&self) {
         let imp = self.imp();
-        let problem = self.checked_rule().err();
+        let checked = self.checked_rule();
+        imp.endless_row.set_sensitive(
+            checked
+                .as_ref()
+                .is_ok_and(|query| query.directives().limit.is_some()),
+        );
+        let problem = checked.err();
         imp.rule_usable.set(problem.is_none());
         // What it found goes with the rule it was found for: until the rule
         // typed has its own, see `show_found()`, it's dimmed, and screen
@@ -611,7 +621,10 @@ impl SmartPlaylistDialog {
         let Ok(rule) = rule else {
             return;
         };
-        let rule = rule.with_description(&imp.description_row.text());
+        let endless = &imp.endless_row;
+        let rule = rule
+            .with_description(&imp.description_row.text())
+            .with_endless(endless.is_active() && endless.is_sensitive());
         let unchanged = edited.as_ref().is_some_and(|(_, edited)| *edited == rule);
         let rule = (!unchanged).then_some(rule);
         let saved = Saved {

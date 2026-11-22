@@ -360,6 +360,59 @@ fn a_limit_takes_the_units_in_the_order_they_are_picked() {
     assert_eq!(gives(&mut conn, "limit:40s pick:length by:track"), ["D1"]);
 }
 
+// An endless smart playlist picks again among the units the queue doesn't
+// have, before the limit, which would give the same ones again; a whole
+// unit with one of its tracks in the queue is left out
+#[test]
+fn more_tracks_are_picked_among_those_the_queue_lacks() {
+    let rows = [
+        Row::new("A", 1),
+        Row::new("A", 2),
+        Row::new("B", 1),
+        Row::new("C", 1),
+        Row::new("D", 1),
+    ];
+    let mut conn = library(&rows);
+    let lacking = |conn: &mut rusqlite::Connection, text: &str, had: &[&Row]| {
+        let had: HashSet<PathBuf> = had.iter().map(|row| PathBuf::from(&row.path)).collect();
+        let tracks = query_rule_tracks_lacking(
+            conn,
+            &Query::parse(text, Mode::Rule),
+            None,
+            &[],
+            &had,
+            Context { now: NOW },
+            &mut StdRng::seed_from_u64(0),
+        )
+        .unwrap();
+        names(&tracks)
+    };
+    assert_eq!(
+        gives(&mut conn, "limit:2 by:whole-album"),
+        ["A1", "A2", "B1"]
+    );
+    assert_eq!(
+        lacking(&mut conn, "limit:2 by:whole-album", &[&rows[0], &rows[2]]),
+        ["C1", "D1"]
+    );
+    // One track of A in the queue leaves A out whole
+    assert_eq!(
+        lacking(&mut conn, "limit:1 by:whole-album", &[&rows[1]]),
+        ["B1"]
+    );
+    // By track, the other track of A is still there to pick
+    assert_eq!(lacking(&mut conn, "limit:1 by:track", &[&rows[0]]), ["A2"]);
+    // Nothing left
+    assert!(
+        lacking(
+            &mut conn,
+            "by:whole-album",
+            &rows.iter().collect::<Vec<_>>()
+        )
+        .is_empty()
+    );
+}
+
 #[test]
 fn a_unit_whose_length_is_not_known_counts_as_the_others() {
     // As Play a Random Work counts a recording: a track whose length isn't

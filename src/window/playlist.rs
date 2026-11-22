@@ -388,6 +388,7 @@ impl Window {
             };
             let remaining_time = self.imp().queue_time_after_current.get()
                 + current.duration().saturating_sub(elapsed);
+            self.top_up_when_due(remaining_time);
             // Rounded up, so the last minute isn't "0 minutes remaining"
             let remaining_min = u32::try_from(remaining_time.div_ceil(60)).unwrap_or(u32::MAX);
             let remaining_hrs = remaining_min / 60;

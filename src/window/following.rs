@@ -14,7 +14,11 @@
 // when the queue's tracks are replaced or cleared, with Stop Adding New
 // Tracks, and once the smart playlist is deleted or its rule changed; the
 // Undos of a replaced queue and of Remove All put it back. The Queue's row
-// on the Playlists page says that it follows
+// on the Playlists page says that it follows.
+//
+// An endless smart playlist, whose rule has a limit, is followed too, and
+// takes in no new files, but picks more tracks as the queue is about to
+// end, see `top_up_queue()`
 
 use std::{
     collections::{HashMap, HashSet},
@@ -34,6 +38,14 @@ use crate::{
 // as when a music folder is added; more wait to be added, see
 // `Following::offered`
 const MAX_ARRIVALS: usize = 300;
+
+// How long the tracks left in a queue that an endless smart playlist plays
+// in can last before it picks more, in seconds, see `top_up_queue()`: long
+// enough for the rule to be carried out and the tracks read before the
+// last one ends, as the next track is handed over a few seconds before
+const ENDLESS_AHEAD: u64 = 10 * 60;
+// The most tracks such a queue grows to; past them, it stops taking more
+const MAX_ENDLESS_TRACKS: u32 = 10_000;
 
 // The setting that keeps what the playlists follow, see `Followings`
 const FOLLOWED: &str = "followed-smart-playlists";
@@ -80,14 +92,16 @@ impl Following {
     // For a smart playlist made by the user that plays now, whose rule,
     // `query`, written `rule`, picked its tracks from the library of
     // `tracks.library_id`, up to its arrival number then; none for a rule
-    // with a limit, as a track that came in would have to push another out
+    // with a limit, as a track that came in would have to push another out,
+    // unless it's `endless`, see `SmartRule::is_endless()`
     pub(super) fn of_played(
         name: &str,
         rule: &str,
         query: &Query,
         tracks: &library::RuleTracks,
+        endless: bool,
     ) -> Option<Self> {
-        query.directives().limit.is_none().then(|| Self {
+        (query.directives().limit.is_none() || endless).then(|| Self {
             name: name.to_string(),
             rule: rule.to_string(),
             library_id: tracks.library_id.clone(),
@@ -151,12 +165,20 @@ impl Following {
     }
 
     // Whether it still follows the smart playlist whose rule is now `rule`,
-    // none when it's gone or can't be read: a rule changed from Bach to
-    // Handel mustn't feed Handel into a queue of Bach, nor one given a limit
-    // take in anything. The rules are compared as they're read, not as their
-    // text, so that a change to how rules are written out doesn't end it
-    fn holds(&self, rule: Option<&Query>) -> bool {
-        rule.is_some_and(|rule| rule.directives().limit.is_none() && *rule == self.query())
+    // none when it's gone or can't be read, and which is `endless` or not: a
+    // rule changed from Bach to Handel mustn't feed Handel into a queue of
+    // Bach, nor one given a limit take in anything, unless it's endless. The
+    // rules are compared as they're read, not as their text, so that a
+    // change to how rules are written out doesn't end it
+    fn holds(&self, rule: Option<&Query>, endless: bool) -> bool {
+        rule.is_some_and(|rule| {
+            (rule.directives().limit.is_none() || endless) && *rule == self.query()
+        })
+    }
+
+    // Whether it's an endless smart playlist's, whose rule has a limit
+    pub(super) fn is_endless(&self) -> bool {
+        self.query().directives().limit.is_some()
     }
 
     // Whether it follows the same smart playlist by the same rule as
@@ -357,7 +379,11 @@ impl Window {
         self.action_set_enabled("win.stop-adding-new-tracks", following.is_some());
         self.action_set_enabled("win.add-new-tracks", offered.is_some() && can_add);
         let page = &self.imp().playlists_page;
-        page.set_queue_following(following.as_ref().map(|following| following.name.as_str()));
+        page.set_queue_following(
+            following
+                .as_ref()
+                .map(|following| (following.name.as_str(), following.is_endless())),
+        );
         page.set_queue_offer(offered);
     }
 
@@ -425,10 +451,10 @@ impl Window {
     // stops following it
     pub(super) fn check_following(&self) -> Option<Following> {
         let following = self.following()?;
-        let rule = rule_files::load(&following.name)
-            .ok()
-            .and_then(|rule| rule.query().ok());
-        if following.holds(rule.as_ref()) {
+        let rule = rule_files::load(&following.name).ok();
+        let query = rule.as_ref().and_then(|rule| rule.query().ok());
+        let endless = rule.as_ref().is_some_and(rule_files::SmartRule::is_endless);
+        if following.holds(query.as_ref(), endless) {
             return Some(following);
         }
         debug!(
@@ -521,6 +547,141 @@ impl Window {
                 }
             }
         ));
+    }
+
+    // A queue that an endless smart playlist plays in, about to end, picks
+    // more of its tracks, `remaining` being how long the tracks left last,
+    // in seconds, the current one's rest too: from `ENDLESS_AHEAD` before
+    // the end, or on the last track, once for each track that's current,
+    // while the queue is selected. Not with Repeat All or Repeat Track,
+    // with which it never ends. This is asked at each position, so it
+    // looks at what the window has before what the settings and the rule's
+    // file have
+    pub(super) fn top_up_when_due(&self, remaining: u64) {
+        let imp = self.imp();
+        let player = self.player();
+        let queue = player.queue();
+        if imp.topping_up.get()
+            || (remaining >= ENDLESS_AHEAD && !queue.is_last_track())
+            || queue.repeat_mode() != RepeatMode::Consecutive
+            || !self.selected_playlist().is_empty()
+        {
+            return;
+        }
+        let Some(current) = queue.current() else {
+            return;
+        };
+        let uri = current.uri();
+        if imp.topped_up_for.borrow().as_deref() == Some(uri.as_str()) {
+            return;
+        }
+        if !self
+            .following()
+            .is_some_and(|following| following.is_endless())
+        {
+            return;
+        }
+        imp.topped_up_for.replace(Some(uri));
+        let Some(following) = self.check_following() else {
+            return;
+        };
+        if queue.n_tracks() >= MAX_ENDLESS_TRACKS {
+            self.stop_following();
+            self.add_toast(i18n_k(
+                // Translators: `{playlist}` and `{count}` must be left
+                // unmodified; they're expanded to the name of a smart
+                // playlist and to a number of tracks, e.g. 10000
+                "No more tracks from “{playlist}” are added, as the queue has {count}",
+                &[
+                    ("playlist", &following.name),
+                    ("count", &MAX_ENDLESS_TRACKS.to_string()),
+                ],
+            ));
+            return;
+        }
+        self.top_up_queue(following);
+    }
+
+    // Picks more tracks of the endless smart playlist the queue follows,
+    // among those the queue doesn't have, see `library::rule_tracks_lacking()`,
+    // and puts them at its end, as arrivals are, see `add_arrivals()`, and
+    // never mixed in, as they're the rule's own helping. They play on if
+    // the queue ran out meanwhile, see `AudioPlayer::play_on()`
+    fn top_up_queue(&self, following: Following) {
+        let imp = self.imp();
+        imp.topping_up.set(true);
+        let had: HashSet<PathBuf> = self
+            .player()
+            .queue()
+            .tracks()
+            .iter()
+            .filter_map(|track| track.file().path())
+            .collect();
+        let query = following.query();
+        let (sources, hidden) = self.rule_library();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let found = gio::spawn_blocking(move || {
+                    library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)
+                })
+                .await
+                .ok()
+                .flatten();
+                let files: Vec<gio::File> = found.map_or_default(|found| {
+                    found.paths.into_iter().map(gio::File::for_path).collect()
+                });
+                let mut tracks = Vec::new();
+                if !files.is_empty() {
+                    let receiver = load_tracks(files, true);
+                    while let Ok(data) = receiver.recv().await {
+                        tracks.extend(
+                            data.into_iter()
+                                .filter(|data| data.missing_reason() != Some(Missing::NotFound))
+                                .map(Track::new),
+                        );
+                    }
+                }
+                win.after_startup(move |win| {
+                    win.after_loads(move |win| {
+                        win.imp().topping_up.set(false);
+                        win.put_helping(&following, tracks);
+                    });
+                });
+            }
+        ));
+    }
+
+    // Puts the tracks picked for the queue at its end, if it still plays
+    // the endless smart playlist they were picked for, and is selected
+    fn put_helping(&self, read: &Following, tracks: Vec<Track>) {
+        if !self
+            .following()
+            .is_some_and(|following| following.same_as(read))
+            || !self.selected_playlist().is_empty()
+        {
+            return;
+        }
+        let player = self.player();
+        let queue = player.queue();
+        let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
+        let tracks: Vec<Track> = tracks
+            .into_iter()
+            .filter(|track| had.insert(track.uri()))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        if playlists::is_shuffled("") {
+            let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
+            if let Err(e) = playlists::append_missing_unshuffled("", &files) {
+                log::warn!("Unable to keep the order of the queue: {e}");
+            }
+        }
+        queue.add_tracks(&tracks);
+        self.store_queue();
+        player.play_on();
     }
 
     fn end_taking_arrivals(&self) {
@@ -1155,13 +1316,20 @@ mod tests {
     fn a_following_holds_while_the_rule_is_the_same() {
         let kept = following("Bach", "composer:bach by:track");
         let rule = |text: &str| Query::parse(text, Mode::Rule);
-        assert!(kept.holds(Some(&rule("composer:bach by:track"))));
         // Written another way, the same rule
-        assert!(kept.holds(Some(&rule("  composer:bach   by:track "))));
+        assert!(kept.holds(Some(&rule("  composer:bach   by:track ")), false));
         // Another rule, one with a limit, and no smart playlist
-        assert!(!kept.holds(Some(&rule("composer:handel by:track"))));
-        assert!(!kept.holds(Some(&rule("composer:bach limit:10 by:track"))));
-        assert!(!kept.holds(None));
+        assert!(kept.holds(Some(&rule("composer:bach by:track")), false));
+        assert!(!kept.holds(Some(&rule("composer:handel by:track")), false));
+        assert!(!kept.holds(Some(&rule("composer:bach limit:10 by:track")), false));
+        assert!(!kept.holds(None, false));
+        // An endless smart playlist's, while its rule keeps its limit and
+        // it stays endless
+        let endless = following("Bach", "composer:bach limit:10 by:track");
+        assert!(endless.is_endless() && !kept.is_endless());
+        assert!(endless.holds(Some(&rule("composer:bach  limit:10 by:track")), true));
+        assert!(!endless.holds(Some(&rule("composer:bach limit:10 by:track")), false));
+        assert!(!endless.holds(Some(&rule("composer:bach limit:20 by:track")), true));
     }
 
     #[test]
@@ -1172,13 +1340,24 @@ mod tests {
             ..Default::default()
         };
         let played = |rule: &str| {
-            Following::of_played("Bach", rule, &Query::parse(rule, Mode::Rule), &tracks)
+            Following::of_played(
+                "Bach",
+                rule,
+                &Query::parse(rule, Mode::Rule),
+                &tracks,
+                false,
+            )
         };
         assert_eq!(
             played("composer:bach by:track"),
             Some(following("Bach", "composer:bach by:track"))
         );
         assert_eq!(played("composer:bach limit:2h by:track"), None);
+        // Unless it's endless
+        let rule = "composer:bach limit:2h by:track";
+        let endless =
+            Following::of_played("Bach", rule, &Query::parse(rule, Mode::Rule), &tracks, true);
+        assert!(endless.is_some_and(|following| following.is_endless()));
         assert!(played("sort:random by:album").is_some_and(|f| f.random_order));
     }
 

@@ -14,7 +14,9 @@
 // `rule` is the rule as `Query::to_text()` prints it, which reads back as
 // the same query, and `syntax` the version of the search syntax it's
 // written in. `description`, when the user gave one, says what the smart
-// playlist is for, in place of the rule on its row. The file has no version of its own: the keys this version
+// playlist is for, in place of the rule on its row, and `endless`, when
+// it's true, that a rule with a limit picks more tracks once the queue it
+// plays in is about to end. The file has no version of its own: the keys this version
 // doesn't know are kept when it writes the file again, so that an older
 // Dismas saving a rule doesn't lose what a newer one added, and a file in a
 // newer syntax is left alone, as a newer `plays.db` is. Dismas is the only
@@ -61,6 +63,9 @@ pub(crate) struct SmartRule {
     // What the smart playlist is for, in the user's words, see
     // `description_of()`
     description: Option<String>,
+    // Whether the queue it plays in takes more of its tracks as it ends,
+    // see `is_endless()`
+    endless: bool,
     // The keys of the file that this version doesn't know, written back as
     // they are
     others: Map<String, Value>,
@@ -93,6 +98,7 @@ impl SmartRule {
         Ok(Self {
             text: rule_text(query)?,
             description: None,
+            endless: false,
             others: Map::new(),
         })
     }
@@ -121,6 +127,21 @@ impl SmartRule {
 
     pub(crate) fn description(&self) -> Option<&str> {
         self.description.as_deref()
+    }
+
+    pub(crate) fn with_endless(self, endless: bool) -> Self {
+        Self { endless, ..self }
+    }
+
+    // Whether the queue it plays in takes more of its tracks as it ends,
+    // which only a rule with a limit does, see `Window::top_up_queue()`. A
+    // rule without one put all its tracks in the queue, which Repeat All
+    // plays again
+    pub(crate) fn is_endless(&self) -> bool {
+        self.endless
+            && self
+                .query()
+                .is_ok_and(|query| query.directives().limit.is_some())
     }
 
     // The rule to carry out, or why it can't be, as when its file was
@@ -273,9 +294,11 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
         // beside the description typed in the editor
         _ => None,
     };
+    let endless = keys.remove("endless").and_then(|value| value.as_bool()) == Some(true);
     Ok(SmartRule {
         text,
         description,
+        endless,
         others: keys,
     })
 }
@@ -323,6 +346,8 @@ struct FileKeys<'a> {
     rule: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    endless: bool,
     #[serde(flatten)]
     others: &'a Map<String, Value>,
 }
@@ -332,6 +357,7 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
         syntax: SYNTAX_VERSION,
         rule: &rule.text,
         description: rule.description(),
+        endless: rule.endless,
         others: &rule.others,
     };
     let mut text = serde_json::to_string_pretty(&keys)?;

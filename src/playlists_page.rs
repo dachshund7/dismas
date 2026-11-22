@@ -187,18 +187,29 @@ impl PlaylistsPage {
     }
 
     // Says on the Queue's row that the queue takes in the new tracks of the
-    // smart playlist `name`, or that it doesn't, in place, as
-    // `set_kept_playlists()` changes the rows
-    pub(crate) fn set_queue_following(&self, name: Option<&str>) {
+    // smart playlist `name`, or more of its tracks as it ends when it's
+    // endless, or that it doesn't, in place, as `set_kept_playlists()`
+    // changes the rows
+    pub(crate) fn set_queue_following(&self, following: Option<(&str, bool)>) {
         let imp = self.imp();
-        let line = name.map(|name| {
-            // Translators: `{playlist}` must be left unmodified; it is
-            // expanded to the name of a smart playlist, whose rule picks
-            // the new tracks of the library that are added to the queue
-            i18n_k(
-                "New tracks from “{playlist}” are added",
-                &[("playlist", name)],
-            )
+        let line = following.map(|(name, endless)| {
+            if endless {
+                // Translators: `{playlist}` must be left unmodified; it is
+                // expanded to the name of a smart playlist, whose rule
+                // picks more tracks when the queue is about to end
+                i18n_k(
+                    "More tracks from “{playlist}” are added as the queue ends",
+                    &[("playlist", name)],
+                )
+            } else {
+                // Translators: `{playlist}` must be left unmodified; it is
+                // expanded to the name of a smart playlist, whose rule picks
+                // the new tracks of the library that are added to the queue
+                i18n_k(
+                    "New tracks from “{playlist}” are added",
+                    &[("playlist", name)],
+                )
+            }
         });
         if let Some((_, row)) = imp.playlist_rows.borrow().first() {
             show_queue_following(row, imp.queue_selected.get(), line.as_deref());

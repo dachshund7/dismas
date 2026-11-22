@@ -66,6 +66,9 @@ enum Among<'a> {
         after: i64,
         up_to: Option<i64>,
     },
+    // All the library's, but the units that have one of these, see
+    // `rule_tracks_lacking()`
+    Lacking(&'a HashSet<PathBuf>),
 }
 
 // The tracks a rule gives now, with `sources` for what its search needs
@@ -115,6 +118,51 @@ pub(super) fn query_rule_tracks<R: Rng + ?Sized>(
         sources,
         hidden,
         among: Among::All,
+        context,
+    };
+    carry_out(conn, run, rng, Units::select)
+}
+
+// The tracks a rule gives without the units that have one of `had`: what
+// the queue that an endless smart playlist plays in takes as it's about to
+// end, see `Window::top_up_queue()`. The units are left out before they're
+// picked and limited, as the limit would give the same ones again. None
+// when the library can't be read. This blocks
+pub(crate) fn rule_tracks_lacking(
+    query: &Query,
+    sources: Option<&SearchSources>,
+    hidden: &[PathBuf],
+    had: &HashSet<PathBuf>,
+) -> Option<RuleTracks> {
+    with_connection(|conn| {
+        query_rule_tracks_lacking(
+            conn,
+            query,
+            sources,
+            hidden,
+            had,
+            Context::now(),
+            &mut rand::rng(),
+        )
+    })
+    .inspect_err(|e| warn!("Unable to find more tracks of a smart playlist: {e}"))
+    .ok()
+}
+
+fn query_rule_tracks_lacking<R: Rng + ?Sized>(
+    conn: &mut Connection,
+    query: &Query,
+    sources: Option<&SearchSources>,
+    hidden: &[PathBuf],
+    had: &HashSet<PathBuf>,
+    context: Context,
+    rng: &mut R,
+) -> rusqlite::Result<RuleTracks> {
+    let run = RuleRun {
+        query,
+        sources,
+        hidden,
+        among: Among::Lacking(had),
         context,
     };
     carry_out(conn, run, rng, Units::select)
@@ -298,7 +346,7 @@ fn read_rule(
         last_arrival
     };
     let arriving = match among {
-        Among::All => None,
+        Among::All | Among::Lacking(_) => None,
         // Nothing came in, or the numbers aren't the queue's
         Among::ArrivedAfter {
             library_id: kept,
@@ -353,6 +401,9 @@ fn read_rule(
     let mut paths = unit_paths(conn, &filter, directives.by, hidden)?;
     if let Some(arriving) = &arriving {
         paths.retain(|unit| unit.paths.iter().any(|path| arriving.contains(path)));
+    }
+    if let Among::Lacking(had) = among {
+        paths.retain(|unit| !unit.paths.iter().any(|path| had.contains(path)));
     }
     units.arriving = arriving;
     units.found = found_units(paths, &units.stats);

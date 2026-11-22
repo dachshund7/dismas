@@ -302,8 +302,10 @@ pub(crate) struct AudioPlayer {
     waveform_generator: WaveformGenerator,
     settings: gio::Settings,
     // Whether the last track of the queue played to its end; playing
-    // again then starts over
+    // again then starts over. And whether it went on playing to it, rather
+    // than stopping for the sleep timer, see `play_on()`
     finished: Cell<bool>,
+    ran_out: Cell<bool>,
     // How long the current track has been heard, for the smart playlists
     listens: RefCell<ListenTracker>,
     // The tracks that failed to play one after the other, to stop rather
@@ -380,6 +382,7 @@ impl AudioPlayer {
             waveform_generator,
             settings,
             finished: Cell::new(false),
+            ran_out: Cell::new(false),
             listens: RefCell::default(),
             failed: RefCell::default(),
             kept_volume: Rc::new(kept_volume),
@@ -596,7 +599,8 @@ impl AudioPlayer {
 
     // Called at the end of a track
     fn play_next(&self) {
-        if self.stops_at_track_end() {
+        let timer_ends = self.stops_at_track_end();
+        if timer_ends {
             // Go on to the next track without playing it, so playing
             // again starts there
             self.sleep_timer.cancel();
@@ -610,10 +614,22 @@ impl AudioPlayer {
             self.set_playback_state(PlaybackState::Stopped);
             self.update_position(self.state.length(), true);
             self.finished.set(true);
+            self.ran_out.set(!timer_ends);
             return;
         }
 
         self.skip_next();
+    }
+
+    // Tracks were added after the queue ran out while it played, as an
+    // endless smart playlist adds them: they play on, as if they'd come in
+    // time. Not after the sleep timer stopped the music, nor once playing
+    // started over
+    pub(crate) fn play_on(&self) {
+        if self.finished.get() && self.ran_out.get() && self.queue.peek_next_track().is_some() {
+            debug!("Playing on to the tracks added after the queue ran out");
+            self.play();
+        }
     }
 
     // Goes on after the queue finished: to the track after the last one,

@@ -57,7 +57,7 @@ impl Window {
     // tracks in the music folders that aren't there or are left out aren't
     // picked, as they don't show on the album pages, and `path:` looks into
     // the folders that came through the portal by their paths outside
-    fn rule_library(&self) -> (library::SearchSources, Vec<PathBuf>) {
+    pub(super) fn rule_library(&self) -> (library::SearchSources, Vec<PathBuf>) {
         let imp = self.imp();
         (
             library::SearchSources::of_folders(&imp.settings),
@@ -72,9 +72,15 @@ impl Window {
     pub(super) async fn user_smart_playlist_files(&self, name: &str) -> Result<UserPicked, String> {
         let rule = rule_files::load(name).ok().and_then(|rule| {
             let caption = rule.description().unwrap_or(rule.text()).to_string();
-            Some((rule.query().ok()?, rule.text().to_string(), caption))
+            let endless = rule.is_endless();
+            Some((
+                rule.query().ok()?,
+                rule.text().to_string(),
+                caption,
+                endless,
+            ))
         });
-        let Some((query, text, caption)) = rule else {
+        let Some((query, text, caption, endless)) = rule else {
             return Err(i18n("Unable to open the smart playlist"));
         };
         if query.rule_needs().stats {
@@ -84,7 +90,7 @@ impl Window {
         if tracks.paths.is_empty() {
             return Err(i18n("No tracks found"));
         }
-        let following = Following::of_played(name, &text, &query, &tracks);
+        let following = Following::of_played(name, &text, &query, &tracks, endless);
         Ok(UserPicked {
             caption,
             files: files_of(tracks.paths),

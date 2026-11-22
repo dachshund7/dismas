@@ -374,6 +374,11 @@ mod imp {
         // meanwhile, see `take_arrivals()`
         pub(super) taking_arrivals: Cell<bool>,
         pub(super) arrivals_asked: Cell<bool>,
+        // Whether an endless smart playlist is picking more tracks for the
+        // queue, and the URI of the current track it last picked them for,
+        // see `top_up_queue()`
+        pub(super) topping_up: Cell<bool>,
+        pub(super) topped_up_for: RefCell<Option<String>>,
         // The toast about them that's up, and the one that waits for the
         // window to show
         pub(super) arrivals_toast: glib::WeakRef<adw::Toast>,
@@ -886,6 +891,8 @@ mod imp {
                 sort_toast: glib::WeakRef::new(),
                 taking_arrivals: Cell::new(false),
                 arrivals_asked: Cell::new(false),
+                topping_up: Cell::new(false),
+                topped_up_for: RefCell::default(),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
                 offered_arrivals: RefCell::default(),

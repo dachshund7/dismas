@@ -112,10 +112,40 @@ fn the_keys_of_a_newer_version_are_kept() {
         SmartRule {
             text: "composer:handel by:work".to_string(),
             description: None,
+            endless: false,
             others: Map::new(),
         }
     );
 
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Keep Going is kept as `endless`, only when it's on, and a rule without a
+// limit isn't endless, as it put all its tracks in the queue
+#[test]
+fn an_endless_rule_has_a_limit() {
+    let dir = test_dir();
+    let endless = rule("composer:bach limit:2h by:whole-work").with_endless(true);
+    assert!(endless.is_endless());
+    save_in(&dir, "Bach", &endless).unwrap();
+    assert!(file_text_of(&dir, "Bach").contains("\"endless\": true"));
+    assert_eq!(load_in(&dir, "Bach"), Ok(endless.clone()));
+    let changed = endless
+        .with_query(&Query::parse("composer:bach by:whole-work", Mode::Rule))
+        .unwrap();
+    assert!(!changed.is_endless());
+    save_in(&dir, "Off", &endless.with_endless(false)).unwrap();
+    assert!(!file_text_of(&dir, "Off").contains("endless"));
+    // Not a boolean
+    write_file(
+        &dir,
+        "Odd",
+        r#"{"syntax": 1, "rule": "limit:1 by:work", "endless": "yes"}"#,
+    );
+    let odd = load_in(&dir, "Odd").unwrap();
+    assert!(!odd.is_endless());
+    save_in(&dir, "Odd", &odd).unwrap();
+    assert!(!file_text_of(&dir, "Odd").contains("endless"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -386,12 +416,14 @@ fn the_editor_is_told_what_keeps_a_rule_from_being_saved() {
     let edited = SmartRule {
         text: "composr:bach year:abc".to_string(),
         description: None,
+        endless: false,
         others: Map::new(),
     };
     assert_eq!(Some(message), edited.problem());
     let too_long = SmartRule {
         text: rule_of_length(MAX_RULE_LEN + 1).to_text(),
         description: None,
+        endless: false,
         others: Map::new(),
     };
     assert!(problem(&too_long.text).is_some());
