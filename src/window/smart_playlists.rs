@@ -15,15 +15,15 @@ use crate::{
     library_view::{LibraryItems, RandomPool},
     play_stats::{FavoriteRecording, TrackStats},
     rule_files,
-    search_query::{Mode, Query},
+    search_query::{Mode, Query, Unit},
     smart_playlist_dialog::{Saved, SmartPlaylistDialog},
 };
 
 impl Window {
     // The tracks a built-in smart playlist picks now, by its rule, as the
-    // user's are picked, or for Most Played from the log of the play stats,
-    // in a separate thread; with none, why, for the toast that the caller
-    // shows if they're still wanted, see `ok_or_toast()`. What was heard of
+    // user's are picked, in a separate thread; with none, why, for the
+    // toast that the caller shows if they're still wanted, see
+    // `ok_or_toast()`. What was heard of
     // the track playing isn't saved until it ends, so it's saved now, to be
     // on the list
     pub(super) async fn smart_playlist_files(
@@ -160,6 +160,33 @@ impl Window {
     // playlist, where the user picks, as Export… does a playlist's. They're
     // picked first, so that a rule that finds nothing says so, rather than
     // asking where to save nothing
+    // Open as a Search, in a smart playlist's menu: the album pages search
+    // for the terms of its rule, the page that plays what its `by:` takes:
+    // the Albums page whole albums, with the Tracks toggle on, the tracks
+    // matched, alone or by album, and the Works page the recordings of
+    // works, or the Albums page with the toggle on when the library has no
+    // works. The rule's order and limit aren't searched for, as the grid
+    // has its own order, so a rule with a limit can show more than it plays
+    pub(super) fn search_user_smart_playlist(&self, name: &str) {
+        let Some(query) = rule_files::load(name)
+            .ok()
+            .and_then(|rule| rule.query().ok())
+        else {
+            self.add_toast(i18n("Unable to open the smart playlist"));
+            return;
+        };
+        let view = &self.imp().library_view;
+        let (page, tracks_only) = match query.directives().by {
+            Unit::WholeAlbum => (LibraryPage::Albums, false),
+            Unit::Album | Unit::Track => (LibraryPage::Albums, true),
+            _ if !view.has_works() => (LibraryPage::Albums, true),
+            Unit::Work | Unit::WholeWork => (LibraryPage::Works, false),
+        };
+        // Which closes the Playlists page and puts the focus in the search
+        self.set_page(page.name());
+        view.search_for(&query.terms_text(), tracks_only);
+    }
+
     pub(super) async fn export_user_smart_playlist(&self, name: &str) {
         let picked = self.user_smart_playlist_files(name).await;
         if let Some(picked) = self.ok_or_toast(picked) {

@@ -144,6 +144,12 @@ impl Query {
         print::query(&self.root, &self.directives)
     }
 
+    // Its terms without its directives, as a search box takes them, which
+    // read back as the same terms in a search
+    pub(crate) fn terms_text(&self) -> String {
+        print::terms(&self.root)
+    }
+
     // The term of a rule that a field has a value, e.g.
     // `performer:="Musica Antiqua Köln"`, read from its text, so that it's
     // the term that the text of a rule printed with it reads back as

@@ -591,6 +591,16 @@ mod imp {
                     }
                 },
             );
+            klass.install_action(
+                "win.search-user-smart-playlist",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.search-user-smart-playlist()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.search_user_smart_playlist(&name);
+                    }
+                },
+            );
             // On the class, so that other programs can't write files
             klass.install_action_async(
                 "win.export-user-smart-playlist",

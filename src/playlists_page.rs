@@ -358,6 +358,7 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
         row.set_action_name(Some("win.show-user-smart-playlist"));
         row.set_action_target_value(Some(&target));
         item(&i18n("_Play"), "win.play-user-smart-playlist");
+        item(&i18n("Open as a _Search"), "win.search-user-smart-playlist");
     }
     if editable {
         item(&i18n("Ed_it…"), "win.edit-user-smart-playlist");

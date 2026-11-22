@@ -853,6 +853,28 @@ fn print_then_parse_is_identity() {
     assert_eq!(rule("year:<>1980").to_text(), "-year:=1980 by:work");
 }
 
+// Open as a Search puts a rule's terms in the album search, where they
+// must find what they find in the rule
+#[test]
+fn the_terms_of_a_rule_read_the_same_as_a_search() {
+    for text in CORPUS {
+        let rule = rule(text);
+        let terms = rule.terms_text();
+        let searched = search(&terms);
+        assert!(
+            searched.problems().is_empty(),
+            "{terms}: {:?}",
+            searched.problems()
+        );
+        assert_eq!(searched.root, rule.root, "{text} -> {terms}");
+        assert!(
+            !terms.contains("by:") && !terms.contains("sort:"),
+            "{terms}"
+        );
+    }
+    assert_eq!(rule("by:album").terms_text(), "");
+}
+
 // Searches that a search box takes as they are, though a rule wouldn't
 const LENIENT: [&str; 29] = [
     "12\" version",

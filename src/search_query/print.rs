@@ -33,6 +33,10 @@ pub(super) fn query(root: &Node, directives: &Directives) -> String {
     parts.join(" ")
 }
 
+pub(super) fn terms(root: &Node) -> String {
+    node(root)
+}
+
 fn node(node: &Node) -> String {
     match node {
         Node::All => String::new(),

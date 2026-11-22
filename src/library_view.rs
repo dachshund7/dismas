@@ -1702,6 +1702,21 @@ impl LibraryView {
         }
     }
 
+    // Searches the page shown for `text`, for the tracks it matches with
+    // `tracks_only`, rather than whole albums, with nothing picked, and not
+    // only the favorites, see `Window::search_user_smart_playlist()`
+    pub(crate) fn search_for(&self, text: &str, tracks_only: bool) {
+        let imp = self.imp();
+        self.set_tracks_only(tracks_only);
+        imp.composer.replace(None);
+        imp.performer.replace(None);
+        self.update_picks();
+        // Which searches again with what's typed
+        imp.favorites_button.set_active(false);
+        imp.search_entry.set_text(text);
+        imp.search_entry.set_position(-1);
+    }
+
     pub(crate) fn search_entry(&self) -> gtk::SearchEntry {
         self.imp().search_entry.get()
     }
