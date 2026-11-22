@@ -119,6 +119,10 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
                 i18n("The order tracks are picked in for limit:, when it isn't the order they play in"),
             ),
             (
+                "per:composer=2".to_string(),
+                i18n("At most 2 of what by: takes as one for each composer, as they're picked; per:artist, per:albumartist, per:album and per:work go by those"),
+            ),
+            (
                 "limit:20".to_string(),
                 i18n("At most 20 of what by: takes as one, e.g. 20 albums with by:album; limit:2h is two hours of them"),
             ),

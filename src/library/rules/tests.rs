@@ -413,6 +413,43 @@ fn more_tracks_are_picked_among_those_the_queue_lacks() {
     );
 }
 
+// `per:` keeps at most so many units of each value of its key, in the
+// order they're picked, before the limit counts them; a unit without one
+// isn't counted
+#[test]
+fn per_keeps_at_most_so_many_units_of_each_value() {
+    let by = |album: &str, artist: Option<&str>| {
+        Row::new(album, 1).with(|row| row.artist = artist.map(ToString::to_string))
+    };
+    let rows = [
+        by("A", Some("X")),
+        by("B", Some("x")),
+        by("C", Some("X")),
+        by("D", Some("Y")),
+        by("E", None),
+    ];
+    let mut conn = library(&rows);
+    // The same artist, whatever its case
+    assert_eq!(gives(&mut conn, "per:artist by:track"), ["A1", "D1", "E1"]);
+    assert_eq!(
+        gives(&mut conn, "per:artist=2 by:track"),
+        ["A1", "B1", "D1", "E1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "per:artist=2 limit:2 by:track"),
+        ["A1", "B1"]
+    );
+    // In the order of `pick:`, then of `sort:`
+    assert_eq!(
+        gives(&mut conn, "pick:-album per:artist sort:album by:track"),
+        ["C1", "D1", "E1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "per:album by:track"),
+        ["A1", "B1", "C1", "D1", "E1"]
+    );
+}
+
 #[test]
 fn a_unit_whose_length_is_not_known_counts_as_the_others() {
     // As Play a Random Work counts a recording: a track whose length isn't
@@ -965,6 +1002,8 @@ fn reading_the_units_a_limit_can_keep_gives_what_reading_all_gives() {
     let mut rules: Vec<String> = [
         "pick:-plays limit:3",
         "pick:-plays@-26w limit:3",
+        "pick:-plays per:album=1 limit:3",
+        "pick:random per:album limit:2",
         "pick:-plays@-26w,-played limit:2 sort:-plays,album",
         "plays@-1y:2.. pick:-plays@-1y,random limit:4",
         "pick:-plays limit:1 sort:title",

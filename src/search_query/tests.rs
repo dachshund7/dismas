@@ -801,7 +801,7 @@ fn every_unit_is_written_out() {
 
 // Every kind of node, as a rule could be written, and every unit; the
 // first has no `by:`
-const CORPUS: [&str; 24] = [
+const CORPUS: [&str; 25] = [
     "bach",
     "\"ach gott\" OR handel",
     "\"12\\\" version\" \"\\\\\"",
@@ -826,6 +826,7 @@ const CORPUS: [&str; 24] = [
     "pick:played,shuffle limit:2h by:whole-work",
     "has:played pick:-played limit:100 sort:year,-plays by:track",
     "plays@-26w:3.. -plays@-1m:0 sort:-plays@-1y,played pick:-plays@-52w limit:5 by:track",
+    "pick:shuffle per:composer=2 limit:2h by:whole-work",
 ];
 
 #[test]
@@ -1256,4 +1257,53 @@ fn sort_and_pick_take_the_plays_of_a_time() {
             "{text}"
         );
     }
+}
+
+// `per:` takes a key, and how many of each with `=`; it's printed with the
+// other directives, and makes a rule a limited one
+#[test]
+fn per_takes_a_key_and_how_many_of_each() {
+    let per = |text: &str| rule(text).directives().per;
+    assert_eq!(
+        per("per:composer"),
+        Some(Per {
+            key: PerKey::Composer,
+            count: 1
+        })
+    );
+    assert_eq!(
+        per("per:AlbumArtist=3"),
+        Some(Per {
+            key: PerKey::AlbumArtist,
+            count: 3
+        })
+    );
+    assert_eq!(
+        rule("per:composer=1 by:track").to_text(),
+        "per:composer by:track"
+    );
+    assert_eq!(
+        rule("limit:3 per:work=2 pick:-plays").to_text(),
+        "pick:-plays per:work=2 limit:3 by:work"
+    );
+    for text in [
+        "per:genre",
+        "per:composer=0",
+        "per:composer=x",
+        "per:",
+        "per:album=1001",
+    ] {
+        assert_eq!(
+            kinds(&rule(text)),
+            [ProblemKind::BadDirective("per")],
+            "{text}"
+        );
+    }
+    assert!(rule("per:artist").directives().is_limited());
+    assert!(rule("limit:2").directives().is_limited());
+    assert!(!rule("sort:album").directives().is_limited());
+    assert_eq!(
+        kinds(&search("bach per:composer")),
+        [ProblemKind::DirectiveInSearch]
+    );
 }

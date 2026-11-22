@@ -113,7 +113,7 @@ impl Following {
         tracks: &library::RuleTracks,
         endless: bool,
     ) -> Option<Self> {
-        (query.directives().limit.is_none() || endless).then(|| Self {
+        (!query.directives().is_limited() || endless).then(|| Self {
             name: name.to_string(),
             rule: rule.to_string(),
             library_id: tracks.library_id.clone(),
@@ -184,13 +184,13 @@ impl Following {
     // change to how rules are written out doesn't end it
     fn holds(&self, rule: Option<&Query>, endless: bool) -> bool {
         rule.is_some_and(|rule| {
-            (rule.directives().limit.is_none() || endless) && *rule == self.query()
+            (!rule.directives().is_limited() || endless) && *rule == self.query()
         })
     }
 
     // Whether it's an endless smart playlist's, whose rule has a limit
     pub(super) fn is_endless(&self) -> bool {
-        self.query().directives().limit.is_some()
+        self.query().directives().is_limited()
     }
 
     // What a playlist saved from the queue follows: what the queue does,
@@ -1728,6 +1728,7 @@ mod tests {
             Some(following("Bach", "composer:bach by:track"))
         );
         assert_eq!(played("composer:bach limit:2h by:track"), None);
+        assert_eq!(played("composer:bach per:composer by:track"), None);
         // Unless it's endless
         let rule = "composer:bach limit:2h by:track";
         let endless =

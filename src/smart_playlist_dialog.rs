@@ -435,7 +435,7 @@ impl SmartPlaylistDialog {
         imp.endless_row.set_sensitive(
             checked
                 .as_ref()
-                .is_ok_and(|query| query.directives().limit.is_some()),
+                .is_ok_and(|query| query.directives().is_limited()),
         );
         let problem = checked.err();
         imp.rule_usable.set(problem.is_none());
@@ -718,6 +718,10 @@ fn examples() -> Vec<(String, &'static str)> {
             i18n("A random album"),
             "pick:shuffle limit:1 by:whole-album",
         ),
+        (
+            i18n("Two hours of works, one for each composer"),
+            "pick:shuffle per:composer limit:2h by:whole-work",
+        ),
     ]
 }
 
@@ -861,7 +865,7 @@ fn names_text(found: &RuleTracks) -> String {
 // What the rule field takes, shown under it and said by screen readers
 fn rule_help() -> String {
     i18n(
-        "A search of the library, e.g. composer:bach, with sort:, pick:, limit: and by: to choose and order the tracks it finds; an empty rule picks every track",
+        "A search of the library, e.g. composer:bach, with sort:, pick:, per:, limit: and by: to choose and order the tracks it finds; an empty rule picks every track",
     )
 }
 

@@ -22,6 +22,9 @@ pub(super) fn query(root: &Node, directives: &Directives) -> String {
             parts.push(format!("{name}:{}", keys.iter().map(sort_key).join(",")));
         }
     }
+    if let Some(per) = directives.per {
+        parts.push(format!("per:{}", per.text()));
+    }
     if let Some(limit) = directives.limit {
         let limit = match limit {
             Limit::Count(count) => count.to_string(),

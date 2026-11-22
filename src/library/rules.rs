@@ -17,7 +17,7 @@ use crate::{
         Flag, SortKey as QueueSort, shuffle,
         sort::{self, Rank, SortUnits},
     },
-    search_query::{self, Directives, Field, Kind, Limit, SortBy, SortKey, Unit},
+    search_query::{self, Directives, Field, Kind, Limit, Per, PerKey, SortBy, SortKey, Unit},
 };
 
 // How many units `RuleTracks` names, for the editor to show what a rule
@@ -355,7 +355,7 @@ fn read_rule(
             library_id: kept,
             after,
             ..
-        } if kept != library_id || after >= last_arrival || query.directives().limit.is_some() => {
+        } if kept != library_id || after >= last_arrival || query.directives().is_limited() => {
             Some(HashSet::new())
         }
         Among::ArrivedAfter { after, up_to, .. } => {
@@ -1098,7 +1098,8 @@ impl Units {
     // those it can keep whichever way that order puts the units that tie,
     // see `candidates()`
     fn select<R: Rng + ?Sized>(&self, directives: &Directives, rng: &mut R) -> Selection {
-        let Some(limit) = directives.limit else {
+        // `per:` goes by the first tracks of all the units
+        let Some(limit) = directives.limit.filter(|_| directives.per.is_none()) else {
             return Selection::All;
         };
         let (pick, _) = pick_and_sort(directives);
@@ -1190,19 +1191,66 @@ impl Units {
     fn directed(&self, directives: &Directives, rng: &mut (impl Rng + ?Sized)) -> Vec<usize> {
         let (pick, sort) = pick_and_sort(directives);
         let all: Vec<usize> = (0..self.found.len()).collect();
-        let Some(limit) = directives.limit else {
+        if !directives.is_limited() {
             return self.order(&all, sort, rng);
-        };
+        }
         let picked = if self.picked {
             all
         } else {
-            limited(self.order(&all, pick, rng), limit, &self.lengths)
+            let mut order = self.order(&all, pick, rng);
+            if let Some(per) = directives.per {
+                order = self.per_kept(order, per);
+            }
+            match directives.limit {
+                Some(limit) => limited(order, limit, &self.lengths),
+                None => order,
+            }
         };
         // As they were picked, so that a random order isn't drawn again
         if sort == pick {
             return picked;
         }
         self.order(&picked, sort, rng)
+    }
+
+    // The units of `order`, in that order, but those past `per.count` of
+    // each value of its key, see `per_value()`; a unit without one isn't
+    // counted
+    fn per_kept(&self, order: Vec<usize>, per: Per) -> Vec<usize> {
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        order
+            .into_iter()
+            .filter(|&unit| {
+                let Some(value) = self.per_value(unit, per.key) else {
+                    return true;
+                };
+                let count = counts.entry(value).or_default();
+                *count += 1;
+                *count <= per.count
+            })
+            .collect()
+    }
+
+    // What `per:` counts a unit by: its first track's first artist, album
+    // artist or composer, as the queue's sort tells them apart, and its
+    // album or its work, as the library does
+    fn per_value(&self, unit: usize, key: PerKey) -> Option<String> {
+        let entry = &self.firsts[unit].entry;
+        let name = |name: &Option<String>| {
+            name.as_deref()
+                .map(normalize_key_text)
+                .filter(|name| !name.is_empty())
+        };
+        match key {
+            PerKey::Artist => name(&entry.artist),
+            PerKey::AlbumArtist => name(&entry.album_artist),
+            PerKey::Composer => entry.composers.first().map(|composer| composer.key.clone()),
+            PerKey::Album => Some(self.found[unit].album_id.clone()),
+            PerKey::Work => self.found[unit]
+                .work
+                .then(|| entry.work_key.clone())
+                .filter(|key| !key.is_empty()),
+        }
     }
 
     // The units `among` in the order of the `keys`. A random order, which

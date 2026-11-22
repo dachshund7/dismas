@@ -67,6 +67,10 @@ All notable changes to this project will be documented in this file.
   pick:shuffle limit:2h by:whole-work. The Queue's row says so, and Stop
   Adding New Tracks ends it, as playing something else does. With Repeat
   All or Repeat Track, the queue never ends, so nothing is added
+- per: keeps at most so many of what by: takes for each composer,
+  artist, album artist, album or work, as they're picked, such as
+  pick:shuffle per:composer limit:2h by:whole-work for two hours of works
+  by as many composers
 - plays@-26w: counts the plays of the last 26 weeks, or of another time
   back from now up to a year, such as plays@-1m:>=3, and sort:-plays@-26w
   and pick:-plays@-26w order the tracks by them

@@ -491,6 +491,11 @@ impl Parser {
                     None => false,
                 }
             }
+            Directive::Per => {
+                let per = super::Per::from_text(&text);
+                self.directives.per = per.or(self.directives.per);
+                per.is_some()
+            }
             Directive::Limit => {
                 let limit = match text.parse::<u32>() {
                     Ok(count) => Some(Limit::Count(count)),

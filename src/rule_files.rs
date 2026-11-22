@@ -149,7 +149,7 @@ impl SmartRule {
         self.endless
             && self
                 .query()
-                .is_ok_and(|query| query.directives().limit.is_some())
+                .is_ok_and(|query| query.directives().is_limited())
     }
 
     // The rule to carry out, or why it can't be, as when its file was

@@ -777,6 +777,9 @@ pub(crate) struct Directives {
     pub(crate) sort: Vec<SortKey>,
     // The order to choose tracks in for the limit, if it isn't `sort`
     pub(crate) pick: Vec<SortKey>,
+    // At most so many units for each value of a key, e.g.
+    // `per:composer=2`, as they're picked, before the limit
+    pub(crate) per: Option<Per>,
     pub(crate) limit: Option<Limit>,
     // A saved rule always writes it out, so that the default could change
     // without changing what a saved rule means
@@ -787,6 +790,78 @@ impl Directives {
     // The keys of `sort:` and `pick:`
     pub(crate) fn keys(&self) -> impl Iterator<Item = &SortKey> {
         self.sort.iter().chain(&self.pick)
+    }
+
+    // Whether the rule keeps some of the units it matches, rather than
+    // all, so that a newcomer could push another one out: with `limit:`,
+    // or with `per:`
+    pub(crate) fn is_limited(&self) -> bool {
+        self.limit.is_some() || self.per.is_some()
+    }
+}
+
+// The most units for each value of a key, see `Directives::per`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Per {
+    pub(crate) key: PerKey,
+    pub(crate) count: u32,
+}
+
+// The most a `per:` can keep of each value
+const MAX_PER: u32 = 1000;
+
+impl Per {
+    // As `per:` takes it: a key, and how many with `=`, one without
+    fn from_text(text: &str) -> Option<Self> {
+        let (name, count) = match text.split_once('=') {
+            Some((name, count)) => (name, count.parse().ok()?),
+            None => (text, 1),
+        };
+        let key = PerKey::ALL
+            .into_iter()
+            .find(|key| key.name().eq_ignore_ascii_case(name))?;
+        (1..=MAX_PER)
+            .contains(&count)
+            .then_some(Self { key, count })
+    }
+
+    fn text(self) -> String {
+        match self.count {
+            1 => self.key.name().to_string(),
+            count => format!("{}={count}", self.key.name()),
+        }
+    }
+}
+
+// What `per:` counts the units by: the first artist, album artist or
+// composer of a unit's first track, or its album or its work, as the
+// library tells them apart
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PerKey {
+    Artist,
+    AlbumArtist,
+    Composer,
+    Album,
+    Work,
+}
+
+impl PerKey {
+    const ALL: [Self; 5] = [
+        Self::Artist,
+        Self::AlbumArtist,
+        Self::Composer,
+        Self::Album,
+        Self::Work,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Artist => "artist",
+            Self::AlbumArtist => "albumartist",
+            Self::Composer => "composer",
+            Self::Album => "album",
+            Self::Work => "work",
+        }
     }
 }
 
@@ -953,17 +1028,19 @@ impl Unit {
 pub(crate) enum Directive {
     Sort,
     Pick,
+    Per,
     Limit,
     By,
 }
 
 impl Directive {
-    const ALL: [Self; 4] = [Self::Sort, Self::Pick, Self::Limit, Self::By];
+    const ALL: [Self; 5] = [Self::Sort, Self::Pick, Self::Per, Self::Limit, Self::By];
 
     fn name(self) -> &'static str {
         match self {
             Self::Sort => "sort",
             Self::Pick => "pick",
+            Self::Per => "per",
             Self::Limit => "limit",
             Self::By => "by",
         }
@@ -1119,7 +1196,9 @@ impl Problem {
             K::TooDeep => {
                 i18n("Too many parentheses inside each other; the inner ones are ignored")
             }
-            K::DirectiveInSearch => i18n("sort:, pick:, limit: and by: don't apply to searches"),
+            K::DirectiveInSearch => {
+                i18n("sort:, pick:, per:, limit: and by: don't apply to searches")
+            }
             // Translators: `{name}` must be left unmodified; it's expanded
             // to what was typed before a colon, e.g. "composr"
             K::NotAField(name) => i18n_k("{name}: isn't a field", &[("name", name)]),
@@ -1145,6 +1224,9 @@ impl Problem {
                     "sort: and pick: take a field with numbers or dates, album, artist, composer, title or file-name; random and shuffle only go last, without “-”",
                 ),
                 "limit" => i18n("limit: takes a number, or a length, e.g. limit:100 or limit:2h"),
+                "per" => i18n(
+                    "per: takes artist, albumartist, composer, album or work, and how many of each, e.g. per:composer=2",
+                ),
                 _ => i18n("by: takes work, album, track, whole-work or whole-album"),
             },
             K::MissingInRule => i18n(
