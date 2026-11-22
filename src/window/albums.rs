@@ -592,6 +592,7 @@ impl Window {
                 if n_changed > 0 {
                     win.follow_renames();
                 }
+                win.library_scanned(n_changed);
                 if requested {
                     let msg = if n_changed == 0 {
                         i18n("No changes found in the music folders")

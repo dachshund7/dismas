@@ -114,6 +114,27 @@ pub(crate) fn kept_playlists(settings: &gio::Settings) -> Vec<String> {
     settings.get::<Vec<String>>("kept-playlists")
 }
 
+// The smart playlists made by the user whose copies are kept, written from
+// the tracks their rules pick, see `Job::WriteTracks`. They share one
+// namespace with the playlists, so the records go by name for both
+pub(crate) fn kept_smart_playlists(settings: &gio::Settings) -> Vec<String> {
+    settings.get::<Vec<String>>("kept-smart-playlists")
+}
+
+pub(crate) fn update_kept_smart_playlists(
+    settings: &gio::Settings,
+    change: impl FnOnce(&mut Vec<String>),
+) {
+    let old = kept_smart_playlists(settings);
+    let mut names = old.clone();
+    change(&mut names);
+    if names != old
+        && let Err(e) = settings.set("kept-smart-playlists", names.to_variant())
+    {
+        warn!("Unable to store the smart playlists whose copies are kept: {e}");
+    }
+}
+
 // Changes which playlists' copies are kept, and stores them if they
 // changed
 pub(crate) fn update_kept_playlists(
@@ -191,6 +212,15 @@ pub(crate) enum Job {
         force: bool,
         first: bool,
     },
+    // The same for a smart playlist, from the tracks its rule picks now,
+    // as it has no file of its own
+    WriteTracks {
+        name: String,
+        files: Vec<gio::File>,
+        config: CopyConfig,
+        force: bool,
+        first: bool,
+    },
     // The playlists whose files changed since their copies were written,
     // as when the app quit before it wrote them; like each job, it first
     // removes the copies that couldn't be when they were to go
@@ -218,6 +248,7 @@ impl Job {
     fn config(&self) -> Option<&CopyConfig> {
         match self {
             Self::Write { config, .. }
+            | Self::WriteTracks { config, .. }
             | Self::Startup { config, .. }
             | Self::Rename { config, .. }
             | Self::Remove { config, .. } => Some(config),
@@ -312,6 +343,20 @@ fn run(jobs: &mpsc::Receiver<Job>, reports: &async_channel::Sender<Report>, dir:
                 let outcome = guarded(
                     &name,
                     || write_copy(&name, &config, &mut records, force),
+                    Outcome::Failed,
+                );
+                report(&name, outcome, true, first);
+            }
+            Job::WriteTracks {
+                name,
+                files,
+                config,
+                force,
+                first,
+            } => {
+                let outcome = guarded(
+                    &name,
+                    || write_text(&name, &files, None, &config, &mut records, force),
                     Outcome::Failed,
                 );
                 report(&name, outcome, true, first);
@@ -558,8 +603,26 @@ fn write_copy(name: &str, config: &CopyConfig, records: &mut Records, force: boo
     let Some(files) = playlists::load(name) else {
         return Outcome::Failed;
     };
+    write_text(name, &files, source, config, records, force)
+}
+
+// Writes the copy of `name` with `files`, unless what's there is the same,
+// or another program changed it and it isn't `force`d; `source` is the
+// time and size of the playlist's own file it was read from, which a smart
+// playlist doesn't have
+fn write_text(
+    name: &str,
+    files: &[gio::File],
+    source: Option<Stamp>,
+    config: &CopyConfig,
+    records: &mut Records,
+    force: bool,
+) -> Outcome {
+    if !config.folder.path.is_dir() {
+        return Outcome::FolderMissing;
+    }
     let dir = library::folder_key(&config.folder);
-    let (text, _) = playlists::export_text(&files, Some(dir), &config.options);
+    let (text, _) = playlists::export_text(files, Some(dir), &config.options);
     let path = config.copy_path(name);
     match owner(&path, records.get(name, config), Some(text.as_bytes())) {
         // What's there is taken for Dismas's
@@ -792,6 +855,34 @@ mod tests {
         assert_eq!(
             owner(&copy, record, Some(b"#EXTM3U\na.flac\n")),
             Owner::Same
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A smart playlist's copy is written from the tracks its rule picks,
+    // without a file of its own, and then left alone when another program
+    // changed it, as a playlist's is
+    #[test]
+    fn a_smart_playlists_copy_is_written_from_its_tracks() {
+        let (dir, config, copy) = folder();
+        let mut records = Records::default();
+        let files = [gio::File::for_path(dir.join("a.flac"))];
+        assert_eq!(
+            write_text("Mix", &files, None, &config, &mut records, false),
+            Outcome::Written
+        );
+        let text = std::fs::read_to_string(&copy).unwrap();
+        assert!(text.ends_with("a.flac\n"), "{text}");
+        assert_eq!(records.copies["Mix"].source, Stamp::default());
+        std::fs::write(&copy, "#EXTM3U\nphone.flac\n").unwrap();
+        let more = [files[0].clone(), gio::File::for_path(dir.join("b.flac"))];
+        assert_eq!(
+            write_text("Mix", &more, None, &config, &mut records, false),
+            Outcome::Conflict
+        );
+        assert_eq!(
+            write_text("Mix", &more, None, &config, &mut records, true),
+            Outcome::Written
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

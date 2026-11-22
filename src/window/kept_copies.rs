@@ -5,7 +5,12 @@
 // `crate::kept_copies`: which playlists have one, when they're written,
 // and what the user is told. A playlist is written a few seconds after it
 // last changed, as a drag or a removal saves it at once, and when the
-// window closes or the app quits
+// window closes or the app quits. A smart playlist made by the user is
+// written with the tracks its rule picks, after each scan that changed the
+// library, the first one too, after its rule is saved, and every few
+// minutes while the play stats change, for a rule that reads them, see
+// `write_smart_copies()`. Not one whose rule picks at random, which would
+// be another list at each write, and which a sync tool would send again
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -25,6 +30,10 @@ const SETTLE_TIME: Duration = Duration::from_secs(3);
 // were written are written, out of the way of the startup's own reads
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 
+// How often the copies of the smart playlists whose rules read the play
+// stats are written again, if the stats changed since
+const STATS_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Debug, Default)]
 pub(crate) struct KeptCopies {
     writer: OnceCell<Writer>,
@@ -37,6 +46,11 @@ pub(crate) struct KeptCopies {
     // wasn't there, once a session
     told_changed: RefCell<HashSet<String>>,
     told_missing: Cell<bool>,
+    // The play stats' `writes()` when the copies of the smart playlists
+    // whose rules read them were last written, and whether a scan finished
+    // since the app started, after which they're all written
+    stats_written: Cell<u64>,
+    scanned: Cell<bool>,
 }
 
 impl Window {
@@ -84,6 +98,35 @@ impl Window {
                 }
             ),
         );
+        settings.connect_changed(
+            Some("kept-smart-playlists"),
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |settings, _| {
+                    win.imp()
+                        .playlists_page
+                        .set_kept_smart_playlists(&copies::kept_smart_playlists(settings));
+                }
+            ),
+        );
+        glib::timeout_add_local(
+            STATS_INTERVAL,
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let writes = play_stats::writes();
+                    let kept = &win.imp().kept_copies;
+                    if kept.stats_written.replace(writes) != writes {
+                        win.write_smart_copies(true);
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
         glib::timeout_add_local_once(
             STARTUP_DELAY,
             clone!(
@@ -110,6 +153,70 @@ impl Window {
             && copies::kept_playlists(&self.imp().settings)
                 .iter()
                 .any(|kept| kept == name)
+            || self.is_kept_smart(name)
+    }
+
+    fn is_kept_smart(&self, name: &str) -> bool {
+        copies::kept_smart_playlists(&self.imp().settings)
+            .iter()
+            .any(|kept| kept == name)
+    }
+
+    // The names of the kept copies of both kinds, which mustn't collide
+    fn all_kept(&self) -> Vec<String> {
+        let settings = &self.imp().settings;
+        let mut names = copies::kept_playlists(settings);
+        names.extend(copies::kept_smart_playlists(settings));
+        names
+    }
+
+    // Writes the copies of the smart playlists kept, with the tracks their
+    // rules pick now, or only those whose rules read the play stats,
+    // `by_stats`, as they change. After a scan, and once the first one is
+    // done, as the library is whole then
+    pub(super) fn write_smart_copies(&self, by_stats: bool) {
+        for name in copies::kept_smart_playlists(&self.imp().settings) {
+            let reads_stats = rule_files::load(&name)
+                .ok()
+                .and_then(|rule| rule.query().ok())
+                .is_some_and(|query| {
+                    let needs = query.rule_needs();
+                    needs.stats || needs.listens || needs.any_favorites()
+                });
+            if !by_stats || reads_stats {
+                self.send_write(&name, false, false);
+            }
+        }
+    }
+
+    // A scan finished: the copies of the smart playlists are written again
+    // when it changed the library, and after the first one, which reads
+    // what changed while Dismas was closed
+    pub(super) fn library_scanned(&self, n_changed: u32) {
+        let first = !self.imp().kept_copies.scanned.replace(true);
+        if n_changed > 0 || first {
+            self.write_smart_copies(false);
+        }
+    }
+
+    // A smart playlist's rule was saved: its copy is written again with
+    // the tracks it picks now, unless it picks at random now, which ends
+    // keeping it, as its menu no longer has the item to end it with
+    pub(super) fn kept_smart_playlist_changed(&self, name: &str) {
+        if !self.is_kept_smart(name) {
+            return;
+        }
+        if rule_files::load(name).is_ok_and(|rule| rule.picks_at_random()) {
+            self.stop_keeping(name);
+            self.add_toast(i18n_k(
+                // Translators: `{playlist}` must be left unmodified; it is
+                // expanded to the name of a smart playlist
+                "The copy of “{playlist}” is no longer kept up to date, as its rule picks at random",
+                &[("playlist", name)],
+            ));
+            return;
+        }
+        self.send_write(name, false, false);
     }
 
     // A playlist's file was written: its copy is, once it stops changing
@@ -146,19 +253,58 @@ impl Window {
 
     // `force` writes over a copy that another program changed; `first`
     // says that keeping the copy was just turned on, to say so once it's
-    // written
+    // written. A smart playlist's rule is carried out first, in a worker
     fn send_write(&self, name: &str, force: bool, first: bool) {
-        self.send_copy_job(|config| Job::Write {
-            name: name.to_string(),
-            config,
-            force,
-            first,
-        });
+        if !self.is_kept_smart(name) {
+            self.send_copy_job(|config| Job::Write {
+                name: name.to_string(),
+                config,
+                force,
+                first,
+            });
+            return;
+        }
+        let Some(query) = rule_files::load(name)
+            .ok()
+            .filter(|rule| !rule.picks_at_random())
+            .and_then(|rule| rule.query().ok())
+        else {
+            return;
+        };
+        let (sources, hidden) = self.rule_library();
+        let name = name.to_string();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                let tracks = gio::spawn_blocking(move || {
+                    library::rule_tracks(&query, Some(&sources), &hidden, None)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(tracks) = tracks else {
+                    return;
+                };
+                let files = tracks.paths.into_iter().map(gio::File::for_path).collect();
+                win.send_copy_job(|config| Job::WriteTracks {
+                    name,
+                    files,
+                    config,
+                    force,
+                    first,
+                });
+            }
+        ));
     }
 
     // Turns keeping a playlist's copy off; the copy stays as it is
     fn stop_keeping(&self, name: &str) {
-        copies::update_kept_playlists(&self.imp().settings, |kept| {
+        let settings = &self.imp().settings;
+        copies::update_kept_playlists(settings, |kept| {
+            kept.retain(|kept| kept != name);
+        });
+        copies::update_kept_smart_playlists(settings, |kept| {
             kept.retain(|kept| kept != name);
         });
         self.imp().kept_copies.dirty.borrow_mut().remove(name);
@@ -202,6 +348,7 @@ impl Window {
         });
     }
 
+    // A playlist or a smart playlist was renamed
     pub(super) fn kept_playlist_renamed(&self, name: &str, new_name: &str) {
         if !self.is_kept(name) {
             return;
@@ -210,9 +357,7 @@ impl Window {
         // The copy can't follow the playlist, so it goes, as with any
         // rename the old name does, rather than stay behind, never written
         // again; the user is told once the thread says whether it went
-        if let Some(other) =
-            copies::colliding_copy(&copies::kept_playlists(settings), name, new_name)
-        {
+        if let Some(other) = copies::colliding_copy(&self.all_kept(), name, new_name) {
             self.stop_keeping(name);
             let sent = self.send_copy_job(|config| Job::Remove {
                 name: name.to_string(),
@@ -224,11 +369,13 @@ impl Window {
             }
             return;
         }
-        copies::update_kept_playlists(settings, |kept| {
+        let rename = |kept: &mut Vec<String>| {
             if let Some(kept) = kept.iter_mut().find(|kept| *kept == name) {
                 *kept = new_name.to_string();
             }
-        });
+        };
+        copies::update_kept_playlists(settings, rename);
+        copies::update_kept_smart_playlists(settings, rename);
         self.imp().kept_copies.dirty.borrow_mut().remove(name);
         self.send_copy_job(|config| Job::Rename {
             name: name.to_string(),
@@ -275,10 +422,11 @@ impl Window {
         });
     }
 
-    // The check item of a playlist's menu. Without an export folder, one
-    // is asked for first
+    // The check item of the menu of a playlist, or of a smart playlist
+    // made by the user. Without an export folder, one is asked for first
     pub(super) async fn set_keep_copy(&self, name: &str, keep: bool) {
-        if name.is_empty() || !playlists::exists(name) {
+        let smart = rule_files::load(name).is_ok();
+        if name.is_empty() || !(smart || playlists::exists(name)) {
             return;
         }
         let settings = &self.imp().settings;
@@ -286,7 +434,7 @@ impl Window {
             self.stop_keeping(name);
             return;
         }
-        if let Some(other) = copies::colliding_copy(&copies::kept_playlists(settings), name, name) {
+        if let Some(other) = copies::colliding_copy(&self.all_kept(), name, name) {
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` must be left unmodified; it is
                 // expanded to the name of a playlist
@@ -305,11 +453,16 @@ impl Window {
                 }
             }
         }
-        copies::update_kept_playlists(settings, |kept| {
+        let add = |kept: &mut Vec<String>| {
             if !kept.iter().any(|kept| kept == name) {
                 kept.push(name.to_string());
             }
-        });
+        };
+        if smart {
+            copies::update_kept_smart_playlists(settings, add);
+        } else {
+            copies::update_kept_playlists(settings, add);
+        }
         self.send_write(name, false, true);
     }
 

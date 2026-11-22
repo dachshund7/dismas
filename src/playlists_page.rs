@@ -48,6 +48,9 @@ mod imp {
         // saved playlists follow, by their names, see
         // `set_playlist_followings()`
         pub(crate) stop_following_actions: RefCell<HashMap<String, gio::SimpleAction>>,
+        // The same as `keep_copy_actions` for the smart playlists made by
+        // the user whose rules don't pick at random
+        pub(crate) smart_keep_copy_actions: RefCell<HashMap<String, gio::SimpleAction>>,
         pub(crate) playlist_followings: RefCell<HashMap<String, String>>,
         // The name of the selected playlist, empty for the queue
         pub(crate) selected: RefCell<String>,
@@ -273,6 +276,13 @@ impl PlaylistsPage {
         }
     }
 
+    // The same for the smart playlists made by the user
+    pub(crate) fn set_kept_smart_playlists(&self, kept: &[String]) {
+        for (name, action) in self.imp().smart_keep_copy_actions.borrow().iter() {
+            action.set_state(&kept.contains(name).to_variant());
+        }
+    }
+
     // Shows which playlists' copies are kept, in place, without the rows
     // made again, which would take the focus from them
     pub(crate) fn set_kept_playlists(&self, kept: &[String]) {
@@ -284,15 +294,30 @@ impl PlaylistsPage {
     // Shows the smart playlists made by the user after the built-in ones.
     // The rows are made again only when the rule files are read, as one
     // changed, which is less often than the playlists' rows are
-    pub(crate) fn set_user_smart_playlists(&self, listed: &[rule_files::Listed]) {
+    pub(crate) fn set_user_smart_playlists(&self, listed: &[rule_files::Listed], kept: &[String]) {
         let imp = self.imp();
         let mut rows = imp.user_smart_rows.borrow_mut();
         let focused = focused_row(&rows);
         for (_, row) in rows.drain(..) {
             imp.smart_group.remove(&row);
         }
+        let mut actions = imp.smart_keep_copy_actions.borrow_mut();
+        actions.clear();
         for listed in listed {
             let row = user_smart_row(listed);
+            let keeps = listed
+                .rule
+                .as_ref()
+                .is_ok_and(|rule| rule.problem().is_none() && !rule.picks_at_random());
+            if keeps {
+                let row_actions = gio::SimpleActionGroup::new();
+                row.insert_action_group("playlist", Some(&row_actions));
+                let name = &listed.name;
+                actions.insert(
+                    name.clone(),
+                    keep_copy_action(&row, &row_actions, name, kept.contains(name)),
+                );
+            }
             imp.smart_group.add(&row);
             rows.push((listed.name.clone(), row));
         }
@@ -419,6 +444,14 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
     }
     if usable {
         item(&i18n("_Export…"), "win.export-user-smart-playlist");
+        // Hidden while its row has no such action, see
+        // `set_user_smart_playlists()`
+        let keep = gio::MenuItem::new(
+            Some(&i18n("_Keep a Copy in the Export Folder")),
+            Some("playlist.keep-copy"),
+        );
+        keep.set_attribute_value("hidden-when", Some(&"action-missing".to_variant()));
+        menu.append_item(&keep);
     }
     item(&i18n("_Delete…"), "win.delete-user-smart-playlist");
     row.add_suffix(&menu_button(name, &menu));

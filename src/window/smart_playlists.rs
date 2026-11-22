@@ -222,6 +222,7 @@ impl Window {
             return;
         }
         self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
+        self.kept_playlist_deleted(name);
         self.update_user_smart_playlists();
         // The queue and the saved playlists no longer take in its new tracks
         if self
@@ -318,6 +319,7 @@ impl Window {
             dialog.renamed(&name);
             self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
             self.following_renamed(old_name, &name);
+            self.kept_playlist_renamed(old_name, &name);
         }
         if let Some(rule) = &rule {
             let written = match old_name {
@@ -341,6 +343,7 @@ impl Window {
                 // new tracks of a rule that's another now
                 self.check_following();
                 self.check_playlist_followings();
+                self.kept_smart_playlist_changed(&name);
             }
         }
         dialog.force_close();
@@ -368,8 +371,10 @@ impl Window {
         if stamps.is_some() && *imp.user_smart_stamps.borrow() == stamps {
             return false;
         }
-        imp.playlists_page
-            .set_user_smart_playlists(&rule_files::list());
+        imp.playlists_page.set_user_smart_playlists(
+            &rule_files::list(),
+            &crate::kept_copies::kept_smart_playlists(&imp.settings),
+        );
         imp.user_smart_stamps.replace(stamps);
         true
     }

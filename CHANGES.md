@@ -45,6 +45,12 @@ All notable changes to this project will be documented in this file.
   Playlists page, with Play and Edit a Copy…, which starts a smart
   playlist of your own from their rule, to change as you like, such as
   Not Heard Lately with a longer wait or for whole albums
+- Keep a Copy in the Export Folder, in the menu of a smart playlist of
+  your own, writes the tracks its rule picks to the export folder, and
+  writes them again after each scan that changed the music folders, each
+  change to its rule, and every few minutes while the play stats change,
+  for a rule that reads them. Not for a rule that picks at random, which
+  would be another list each time
 - A file renamed or moved within the music folders keeps its place in
   the queue and the saved playlists, and their resume points, on ext4,
   Btrfs, XFS, F2FS, bcachefs and ZFS, whose files keep their numbers

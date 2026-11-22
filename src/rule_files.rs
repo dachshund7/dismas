@@ -129,6 +129,14 @@ impl SmartRule {
         self.description.as_deref()
     }
 
+    // Whether its rule picks or sorts at random, so that it's another list
+    // each time it's carried out, as for a copy kept in the export folder,
+    // which a sync tool would send again each time
+    pub(crate) fn picks_at_random(&self) -> bool {
+        self.query()
+            .is_ok_and(|query| query.directives().keys().any(|key| key.by.is_random()))
+    }
+
     pub(crate) fn with_endless(self, endless: bool) -> Self {
         Self { endless, ..self }
     }

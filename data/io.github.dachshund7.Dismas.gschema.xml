@@ -177,6 +177,11 @@
 	    <summary>The playlists whose copies are kept</summary>
 	    <description>The names of the playlists that are written to the export folder after each change</description>
 	  </key>
+	  <key name="kept-smart-playlists" type="as">
+	    <default>[]</default>
+	    <summary>The smart playlists whose copies are kept</summary>
+	    <description>The names of the smart playlists made by the user that are written to the export folder, with the tracks their rules pick, after each scan of the music folders and each change to their rules</description>
+	  </key>
 	  <key name="amberol-migrated" type="b">
 	    <default>false</default>
 	    <summary>Whether the settings of Amberol were looked for</summary>
