@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Find Missing Tracks: looks for the tracks of a playlist whose files are
-// gone where they moved in the music folders, as an imported playlist's
-// are looked for, and among the library's tracks, see
-// `playlists::find_moved()`, and puts them back in their places. The play
+// gone where they moved in the music folders, first by what the library
+// knows of the renamed files, see `library::renamed_to()`, then as an
+// imported playlist's are looked for, and among the library's tracks, see
+// `playlists::find_moved()`, and puts them back in their places. After
+// each scan, the playlists follow the renamed files by themselves, see
+// `follow_renames()`. The play
 // history isn't moved: it keeps a track's listens, its totals and whether
 // it's a favorite by its URI, and the totals and the favorites of the new
 // URI would have to be merged with those of the old
@@ -165,6 +168,126 @@ impl Window {
         })
     }
 
+    // After a scan that changed the library, the tracks of the queue and of
+    // the saved playlists whose files were renamed or moved within the music
+    // folders follow them, by what the library knows of the files, see
+    // `library::renamed_to()`, which is sure, rather than by their names,
+    // which Find Missing Tracks guesses by when it's asked: in their files,
+    // their orders from before a shuffle, their resume points, and for the
+    // selected playlist its tracks in place, as Find Missing Tracks moves
+    // them; their kept copies are written again. Without a word. Once no
+    // tracks are read, and counting as a load, as Find Missing Tracks does.
+    // One at a time, and again after it if it was asked for meanwhile
+    pub(super) fn follow_renames(&self) {
+        let imp = self.imp();
+        if imp.following_renames.replace(true) {
+            imp.renames_asked.set(true);
+            return;
+        }
+        self.after_loads(move |win| {
+            win.set_loading(true);
+            glib::spawn_future_local(clone!(
+                #[weak]
+                win,
+                async move {
+                    win.move_renamed_tracks().await;
+                    win.set_loading(false);
+                    win.run_after_loads();
+                    let imp = win.imp();
+                    imp.following_renames.set(false);
+                    if imp.renames_asked.take() {
+                        win.follow_renames();
+                    }
+                }
+            ));
+        });
+    }
+
+    async fn move_renamed_tracks(&self) {
+        let selected = self.selected_playlist();
+        let queue = self.player().queue();
+        let queue_paths: Vec<PathBuf> = queue
+            .tracks()
+            .iter()
+            .filter_map(|track| track.file().path())
+            .collect();
+        let others: Vec<String> = std::iter::once(String::new())
+            .chain(playlists::names())
+            .filter(|name| *name != selected)
+            .collect();
+        let found = gio::spawn_blocking(move || {
+            let mut gone: HashSet<PathBuf> = queue_paths
+                .into_iter()
+                .filter(|path| !file_exists(path))
+                .collect();
+            let mut changed = Vec::new();
+            for name in others {
+                let Some(files) = playlists::load(&name) else {
+                    continue;
+                };
+                let missing: Vec<PathBuf> = files
+                    .iter()
+                    .filter_map(gio::File::path)
+                    .filter(|path| !file_exists(path))
+                    .collect();
+                if !missing.is_empty() {
+                    gone.extend(missing);
+                    changed.push(name);
+                }
+            }
+            let gone: Vec<PathBuf> = gone.into_iter().collect();
+            (changed, library::renamed_to(&gone))
+        })
+        .await;
+        let Ok((others, moved)) = found else {
+            return;
+        };
+        if moved.is_empty() {
+            return;
+        }
+        let uris: HashMap<String, gio::File> = moved
+            .into_iter()
+            .map(|(old, new)| {
+                (
+                    gio::File::for_path(old).uri().to_string(),
+                    gio::File::for_path(new),
+                )
+            })
+            .collect();
+        let points = |name: &str, uris: &HashMap<String, gio::File>| {
+            if let Err(e) = playlists::relocate_unshuffled(name, uris) {
+                log::warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
+            }
+            ResumePoints::update(&self.imp().settings, |points| points.relocate(name, uris));
+            if !name.is_empty() {
+                self.playlist_saved(name);
+            }
+        };
+        for name in others {
+            if let Err(e) = playlists::relocate(&name, &uris) {
+                log::warn!("Unable to save the playlist '{name}': {e}");
+                continue;
+            }
+            points(&name, &uris);
+            self.shown_playlist_changed(&name, &uris).await;
+        }
+        let moved_tracks: Vec<(Track, gio::File)> = queue
+            .tracks()
+            .into_iter()
+            .filter_map(|track| {
+                let file = uris.get(&track.uri())?.clone();
+                Some((track, file))
+            })
+            .collect();
+        if !moved_tracks.is_empty() {
+            let uris = self.update_moved_tracks(moved_tracks).await;
+            if !uris.is_empty() {
+                self.store_queue();
+                points(&selected, &uris);
+            }
+        }
+    }
+
     // The tracks of the preview of a playlist whose files moved, if it's
     // shown, take the tags of their new files. A read of it going on
     // starts over, as it could have read the old file
@@ -224,21 +347,27 @@ fn file_exists(path: &Path) -> bool {
 }
 
 // Where the files moved, by their old paths, looked for in another thread,
-// as the music folders can be on a slow drive
+// as the music folders can be on a slow drive: first by the files the
+// library knows were renamed, see `library::renamed_to()`, which is sure,
+// and then by their names, which is a guess, for the others
 async fn find_moved(paths: Vec<PathBuf>) -> HashMap<PathBuf, PathBuf> {
     if paths.is_empty() {
         return HashMap::new();
     }
     let music_folders = library::music_folder_paths();
     gio::spawn_blocking(move || {
-        playlists::find_moved(&paths, &music_folders, || {
+        let mut moved = library::renamed_to(&paths);
+        let rest: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| !moved.contains_key(path))
+            .collect();
+        moved.extend(playlists::find_moved(&rest, &music_folders, || {
             playlists::LibraryIndex::new(library::track_paths())
-        })
+        }));
+        moved
     })
     .await
     .unwrap_or_default()
-    .into_iter()
-    .collect()
 }
 
 fn found_message(found: &Found) -> String {

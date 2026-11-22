@@ -383,6 +383,11 @@ mod imp {
         // a smart playlist, see `take_playlist_arrivals()`
         pub(super) taking_playlist_arrivals: Cell<bool>,
         pub(super) playlist_arrivals_asked: Cell<bool>,
+        // Whether the playlists are following the files renamed since the
+        // last scan, and whether that was asked for again meanwhile, see
+        // `follow_renames()`
+        pub(super) following_renames: Cell<bool>,
+        pub(super) renames_asked: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
         // window to show
         pub(super) arrivals_toast: glib::WeakRef<adw::Toast>,
@@ -909,6 +914,8 @@ mod imp {
                 topped_up_for: RefCell::default(),
                 taking_playlist_arrivals: Cell::new(false),
                 playlist_arrivals_asked: Cell::new(false),
+                following_renames: Cell::new(false),
+                renames_asked: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
                 offered_arrivals: RefCell::default(),

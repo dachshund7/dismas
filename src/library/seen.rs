@@ -76,6 +76,129 @@ impl Identity {
     }
 }
 
+// The filesystems whose inode numbers last, by the type that `statfs`
+// gives: a file renamed there keeps its number, and no other file can have
+// it while that one is there. FAT and exFAT make the numbers up at each
+// mount, network shares can, and the document portal's files are FUSE's
+const LASTING_INODES: [u32; 6] = [
+    // ext2, ext3 and ext4
+    0xEF53,
+    // Btrfs
+    0x9123_683E,
+    // XFS
+    0x5846_5342,
+    // F2FS
+    0xF2F5_2010,
+    // bcachefs
+    0xCA45_1A4E,
+    // ZFS
+    0x2FC1_2FC1,
+];
+
+// Whether the inode numbers of the filesystem `path` is on last, see
+// `LASTING_INODES`
+#[cfg(target_os = "linux")]
+fn inodes_last(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs is a C struct of integers, for which zeroes are a value
+    let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is a C string that outlives the call, and the buffer
+    // is a statfs, which the call fills in
+    if unsafe { libc::statfs(c_path.as_ptr(), &raw mut buf) } != 0 {
+        return false;
+    }
+    // The type is a long on some architectures and an int on others, and
+    // the magic numbers fit in 32 bits
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let kind = buf.f_type as u32;
+    LASTING_INODES.contains(&kind)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inodes_last(_path: &Path) -> bool {
+    false
+}
+
+// Where the files of the tracks at `paths` went, by the old paths, for the
+// tracks whose files are gone and were renamed or moved within the music
+// folders: the file of a single track the library has now has the same
+// inode number and creation time as the gone one had, both known, on a
+// filesystem whose numbers last, see `LASTING_INODES`. Not by the size and
+// the times, as `Identity::is_same_file()` goes on to, which another file
+// could have. A track of a CUE sheet goes by its sheet, and maps to the
+// track with its number under the sheet's new path, when the library has
+// it. None when the library can't be read. This blocks
+pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
+    with_connection(|conn| query_renamed_to(conn, paths, &|path: &Path| inodes_last(path)))
+        .unwrap_or_else(|e| {
+            warn!("Unable to look up the renamed files: {e}");
+            HashMap::new()
+        })
+}
+
+pub(super) fn query_renamed_to(
+    conn: &Connection,
+    paths: &[PathBuf],
+    lasting: &dyn Fn(&Path) -> bool,
+) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
+    let mut row_at = conn.prepare("SELECT inode, created FROM seen_files WHERE path = ?1")?;
+    let mut same = conn.prepare(
+        "SELECT s.path FROM seen_files s
+         WHERE s.inode = ?1 AND s.created = ?2 AND s.path != ?3
+             AND EXISTS (SELECT 1 FROM tracks t WHERE t.file = s.path)
+         LIMIT 2",
+    )?;
+    let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
+    let mut moved = HashMap::new();
+    for path in paths {
+        let (file, number) = match cue_sheet::missing_location_parts(path) {
+            Some((sheet, number)) => (sheet, Some(number)),
+            None => (path.as_path(), None),
+        };
+        if file.exists() {
+            continue;
+        }
+        let row = row_at
+            .query_row([path_bytes(file)], |row| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            })
+            .optional()?;
+        let Some((Some(inode), Some(created))) = row else {
+            continue;
+        };
+        if inode == 0 {
+            continue;
+        }
+        let found: Vec<PathBuf> = same
+            .query_map(params![inode, created, path_bytes(file)], |row| {
+                Ok(path_from_bytes(row.get(0)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let [new_file] = found.as_slice() else {
+            continue;
+        };
+        if !new_file.exists() || !lasting(new_file) {
+            continue;
+        }
+        let new_path = match number {
+            Some(number) => {
+                let track = cue_sheet::track_location(new_file, number);
+                if !track_at.query_row([path_bytes(&track)], |row| row.get::<_, bool>(0))? {
+                    continue;
+                }
+                track
+            }
+            None => new_file.clone(),
+        };
+        moved.insert(path.clone(), new_path);
+    }
+    Ok(moved)
+}
+
 // What the scan reads of a file
 pub(super) struct FileStatus {
     pub(super) identity: Identity,

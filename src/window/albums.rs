@@ -588,6 +588,10 @@ impl Window {
                 win.take_arrivals();
                 win.take_playlist_arrivals();
                 win.read_offer_after_scan();
+                // The playlists follow the files renamed since
+                if n_changed > 0 {
+                    win.follow_renames();
+                }
                 if requested {
                     let msg = if n_changed == 0 {
                         i18n("No changes found in the music folders")

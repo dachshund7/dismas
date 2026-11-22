@@ -52,6 +52,7 @@ pub(crate) use people::*;
 pub(crate) use rules::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub(crate) use scan::*;
+pub(crate) use seen::renamed_to;
 use sha2::{Digest, Sha256};
 pub(crate) use watch::FolderWatch;
 pub(crate) use works::*;

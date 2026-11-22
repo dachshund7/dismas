@@ -6040,3 +6040,94 @@ fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
 
     std::fs::remove_dir_all(&music).unwrap();
 }
+
+// A renamed file is found by its inode number and creation time, through
+// the row the library kept at its old path, only when exactly one track's
+// file has them, both are known, the old file is gone, and the numbers
+// last on its filesystem; a track of a CUE sheet goes by its sheet
+#[test]
+fn a_renamed_file_is_found_by_its_identity() {
+    use std::collections::HashMap;
+
+    use crate::cue_sheet;
+
+    let dir = test_dir("renamed-to");
+    let conn = test_db();
+    let file = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, b"x").unwrap();
+        path
+    };
+    let seen = |path: &Path, inode: Option<i64>, created: Option<i64>| {
+        conn.execute(
+            "INSERT INTO seen_files (path, inode, created) VALUES (?1, ?2, ?3)",
+            rusqlite::params![path_bytes(path), inode, created],
+        )
+        .unwrap();
+    };
+    let track = |path: &Path, file: &Path| {
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added)
+             VALUES (?1, ?2, 0, 0, 0, 0)",
+            rusqlite::params![path_bytes(path), path_bytes(file)],
+        )
+        .unwrap();
+    };
+    // Renamed: the old path is gone, the new one has its identity
+    let old = dir.join("old.flac");
+    let new = file("new.flac");
+    seen(&old, Some(7), Some(100));
+    seen(&new, Some(7), Some(100));
+    track(&new, &new);
+    // Still there under its old name
+    let both = file("both.flac");
+    let copy = file("copy.flac");
+    seen(&both, Some(8), Some(100));
+    seen(&copy, Some(8), Some(100));
+    track(&copy, &copy);
+    // Two files with its identity, and one without a creation time
+    let twice = dir.join("twice.flac");
+    seen(&twice, Some(9), Some(100));
+    for name in ["twin1.flac", "twin2.flac"] {
+        let twin = file(name);
+        seen(&twin, Some(9), Some(100));
+        track(&twin, &twin);
+    }
+    let untimed = dir.join("untimed.flac");
+    let untimed_new = file("untimed-new.flac");
+    seen(&untimed, Some(10), None);
+    seen(&untimed_new, Some(10), None);
+    track(&untimed_new, &untimed_new);
+    // A sheet renamed, with one of its tracks the library has
+    let sheet = dir.join("Album.cue");
+    let sheet_new = file("Renamed.cue");
+    seen(&sheet, Some(11), Some(100));
+    seen(&sheet_new, Some(11), Some(100));
+    track(&cue_sheet::track_location(&sheet_new, 2), &sheet_new);
+
+    let paths = [
+        old.clone(),
+        both,
+        twice,
+        untimed,
+        cue_sheet::track_location(&sheet, 2),
+        cue_sheet::track_location(&sheet, 3),
+        dir.join("never-seen.flac"),
+    ];
+    let found = super::seen::query_renamed_to(&conn, &paths, &|_: &Path| true).unwrap();
+    assert_eq!(
+        found,
+        HashMap::from([
+            (old.clone(), new),
+            (
+                cue_sheet::track_location(&sheet, 2),
+                cue_sheet::track_location(&sheet_new, 2)
+            ),
+        ])
+    );
+    // On a filesystem whose numbers don't last
+    let found = super::seen::query_renamed_to(&conn, &[old], &|_: &Path| false).unwrap();
+    assert!(found.is_empty());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
