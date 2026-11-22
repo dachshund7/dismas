@@ -10,15 +10,19 @@
 // library come in, by the arrival numbers the scan gives them, see
 // `library::rule_arrivals()`, not those tagged again or renamed, which would
 // bring back tracks taken out by hand. What the queue follows is kept in the
-// `queue-smart-playlist` setting, so that it lasts over a restart. It ends
+// `followed-smart-playlists` setting, so that it lasts over a restart. It ends
 // when the queue's tracks are replaced or cleared, with Stop Adding New
 // Tracks, and once the smart playlist is deleted or its rule changed; the
 // Undos of a replaced queue and of Remove All put it back. The Queue's row
 // on the Playlists page says that it follows
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use adw::prelude::*;
+use glib::variant::FromVariant;
 
 use super::*;
 use crate::{
@@ -31,8 +35,18 @@ use crate::{
 // `Following::offered`
 const MAX_ARRIVALS: usize = 300;
 
-// The setting's value, see `queue-smart-playlist`
-type Setting = (String, String, String, i64, bool, i64, i64);
+// The setting that keeps what the playlists follow, see `Followings`
+const FOLLOWED: &str = "followed-smart-playlists";
+
+// A following as the setting keeps it: its values by their names, which
+// are these, and those that a newer version adds, see `Following::others`
+type Entry = HashMap<String, glib::Variant>;
+const SMART_PLAYLIST: &str = "smart-playlist";
+const RULE: &str = "rule";
+const LIBRARY: &str = "library";
+const ARRIVAL: &str = "arrival";
+const RANDOM_ORDER: &str = "random-order";
+const OFFERED: &str = "offered";
 
 // What the queue follows
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +71,9 @@ pub(super) struct Following {
     // they still wait after a rename, a restart, and in the Undo that puts
     // the following back; see `Offer` for their files
     pub(super) offered: Option<(i64, i64)>,
+    // The values of its entry in the setting that a newer version wrote,
+    // which are written back as they are
+    pub(super) others: Entry,
 }
 
 impl Following {
@@ -77,37 +94,56 @@ impl Following {
             last_arrival: tracks.last_arrival,
             random_order: library::random_order(query).is_some(),
             offered: None,
+            others: Entry::new(),
         })
     }
 
-    // As the setting keeps it; an empty name is no following, and no
-    // numbers between the two last ones no tracks that wait
-    fn from_setting(
-        (name, rule, library_id, last_arrival, random_order, offered_after, offered_up_to): Setting,
-    ) -> Option<Self> {
+    // As the setting keeps it. Without the name of a smart playlist, its
+    // rule, the library's id or the number, or with a value of another type
+    // than this version gives it, it's no following; without numbers that
+    // leave some between them, no tracks wait
+    fn from_entry(mut entry: Entry) -> Option<Self> {
+        // None when the value has another type, and no value when there's
+        // none. The type is checked first, as glib takes a tuple from a
+        // longer one
+        fn take<T: FromVariant>(entry: &mut Entry, name: &str) -> Option<Option<T>> {
+            match entry.remove(name) {
+                None => Some(None),
+                Some(value) => value
+                    .is::<T>()
+                    .then(|| value.get::<T>())
+                    .flatten()
+                    .map(Some),
+            }
+        }
+        let name: String = take(&mut entry, SMART_PLAYLIST)??;
+        let rule = take(&mut entry, RULE)??;
+        let library_id = take(&mut entry, LIBRARY)??;
+        let last_arrival = take(&mut entry, ARRIVAL)??;
+        let random_order = take(&mut entry, RANDOM_ORDER)?.unwrap_or_default();
+        let offered = take::<(i64, i64)>(&mut entry, OFFERED)?;
         (!name.is_empty()).then_some(Self {
             name,
             rule,
             library_id,
             last_arrival,
             random_order,
-            offered: (offered_up_to > offered_after).then_some((offered_after, offered_up_to)),
+            offered: offered.filter(|(after, up_to)| up_to > after),
+            others: entry,
         })
     }
 
-    fn setting(following: Option<&Self>) -> Setting {
-        following.map_or_else(Setting::default, |following| {
-            let (offered_after, offered_up_to) = following.offered.unwrap_or_default();
-            (
-                following.name.clone(),
-                following.rule.clone(),
-                following.library_id.clone(),
-                following.last_arrival,
-                following.random_order,
-                offered_after,
-                offered_up_to,
-            )
-        })
+    fn entry(&self) -> Entry {
+        let mut entry = self.others.clone();
+        entry.insert(SMART_PLAYLIST.to_string(), self.name.to_variant());
+        entry.insert(RULE.to_string(), self.rule.to_variant());
+        entry.insert(LIBRARY.to_string(), self.library_id.to_variant());
+        entry.insert(ARRIVAL.to_string(), self.last_arrival.to_variant());
+        entry.insert(RANDOM_ORDER.to_string(), self.random_order.to_variant());
+        if let Some(offered) = self.offered {
+            entry.insert(OFFERED.to_string(), offered.to_variant());
+        }
+        entry
     }
 
     fn query(&self) -> Query {
@@ -148,6 +184,41 @@ impl Following {
         } else {
             None
         }
+    }
+}
+
+// What the playlists follow, by their names, empty for the queue, as the
+// `followed-smart-playlists` setting keeps them. The entries of the other
+// playlists are kept as they are, those this version can't read too
+struct Followings(HashMap<String, Entry>);
+
+impl Followings {
+    fn load(settings: &gio::Settings) -> Self {
+        Self(settings.get(FOLLOWED))
+    }
+
+    fn store(&self, settings: &gio::Settings) -> Result<(), glib::BoolError> {
+        settings.set(FOLLOWED, self.variant())
+    }
+
+    // As `ToVariant` makes it, which puts each value in a `v`; `Into`, which
+    // `Settings::set()` takes, would leave them as they are
+    fn variant(&self) -> glib::Variant {
+        self.0.to_variant()
+    }
+
+    fn get(&self, playlist: &str) -> Option<Following> {
+        self.0
+            .get(playlist)
+            .cloned()
+            .and_then(Following::from_entry)
+    }
+
+    fn set(&mut self, playlist: &str, following: Option<&Following>) {
+        match following {
+            Some(following) => self.0.insert(playlist.to_string(), following.entry()),
+            None => self.0.remove(playlist),
+        };
     }
 }
 
@@ -238,7 +309,7 @@ impl Window {
 
     // What the queue follows, if anything
     pub(super) fn following(&self) -> Option<Following> {
-        Following::from_setting(self.imp().settings.get("queue-smart-playlist"))
+        Followings::load(&self.imp().settings).get("")
     }
 
     // Keeps what the queue follows. Once it stops, at once, so that a crash
@@ -247,10 +318,9 @@ impl Window {
     // the tracks that wait for it are read, if they aren't
     pub(super) fn set_following(&self, following: Option<&Following>) {
         let imp = self.imp();
-        if let Err(e) = imp
-            .settings
-            .set("queue-smart-playlist", Following::setting(following))
-        {
+        let mut followings = Followings::load(&imp.settings);
+        followings.set("", following);
+        if let Err(e) = followings.store(&imp.settings) {
             log::warn!("Unable to store the smart playlist the queue follows: {e}");
         }
         if following.is_none() {
@@ -992,6 +1062,7 @@ mod tests {
             last_arrival: 7,
             random_order: false,
             offered: None,
+            others: Entry::new(),
         }
     }
 
@@ -1002,22 +1073,82 @@ mod tests {
             offered: Some((3, 7)),
             ..following("Bach", "composer:bach sort:shuffle by:whole-work")
         };
-        let setting = Following::setting(Some(&kept));
-        assert_eq!(Following::from_setting(setting), Some(kept));
+        assert_eq!(Following::from_entry(kept.entry()), Some(kept));
         // Through a variant, as the settings keep it
-        let variant = Following::setting(Some(&following("Bach", "bach by:track"))).to_variant();
+        let mut followings = Followings(HashMap::new());
+        followings.set("", Some(&following("Bach", "bach by:track")));
+        let variant = followings.variant();
         assert_eq!(
             variant.type_().as_str(),
-            "(sssxbxx)",
-            "the type of `queue-smart-playlist`"
+            "a{sa{sv}}",
+            "the type of `followed-smart-playlists`"
         );
+        let followings = Followings(variant.get().unwrap());
+        assert_eq!(followings.get(""), Some(following("Bach", "bach by:track")));
+        // Nothing followed
+        assert_eq!(followings.get("Bach"), None);
+        let mut followings = followings;
+        followings.set("", None);
+        assert!(followings.0.is_empty());
+    }
+
+    // An entry without the name of a smart playlist, or with a value of
+    // another type, is no following; the tracks that wait need numbers that
+    // leave some between them
+    #[test]
+    fn an_entry_that_cannot_be_read_is_no_following() {
+        let entry = following("Bach", "bach by:track").entry();
+        let without = |name: &str| {
+            let mut entry = entry.clone();
+            entry.remove(name);
+            Following::from_entry(entry)
+        };
+        let with = |name: &str, value: glib::Variant| {
+            let mut entry = entry.clone();
+            entry.insert(name.to_string(), value);
+            Following::from_entry(entry)
+        };
+        for name in [SMART_PLAYLIST, RULE, LIBRARY, ARRIVAL] {
+            assert_eq!(without(name), None, "{name}");
+        }
+        assert_eq!(with(SMART_PLAYLIST, "".to_variant()), None);
+        assert_eq!(with(ARRIVAL, 7_i32.to_variant()), None);
+        assert_eq!(with(RANDOM_ORDER, 1_i64.to_variant()), None);
+        assert_eq!(with(OFFERED, (3_i64, 7_i64, 9_i64).to_variant()), None);
+        // Those that may go without a value
         assert_eq!(
-            variant.get::<Setting>().and_then(Following::from_setting),
+            without(RANDOM_ORDER),
             Some(following("Bach", "bach by:track"))
         );
-        // Nothing followed
-        assert_eq!(Following::setting(None), Setting::default());
-        assert_eq!(Following::from_setting(Setting::default()), None);
+        assert_eq!(
+            with(OFFERED, (7_i64, 7_i64).to_variant()),
+            Some(following("Bach", "bach by:track"))
+        );
+    }
+
+    // What a newer version wrote is kept: the values of an entry that this
+    // version doesn't know, and the entries of the other playlists, those
+    // that it can't read too
+    #[test]
+    fn what_a_newer_version_wrote_is_kept() {
+        let mut entry = following("Bach", "bach by:track").entry();
+        entry.insert("endless".to_string(), true.to_variant());
+        let read = Following::from_entry(entry.clone()).unwrap();
+        assert_eq!(read.name, "Bach");
+        assert_eq!(read.entry(), entry);
+
+        let unreadable = Entry::from([(SMART_PLAYLIST.to_string(), 3_u8.to_variant())]);
+        let mut followings = Followings(HashMap::from([
+            ("Bach".to_string(), entry.clone()),
+            ("Odd".to_string(), unreadable.clone()),
+        ]));
+        followings.set("", Some(&following("Handel", "handel by:track")));
+        followings.set("", None);
+        assert_eq!(
+            followings.0,
+            HashMap::from([("Bach".to_string(), entry), ("Odd".to_string(), unreadable)])
+        );
+        assert_eq!(followings.get("Odd"), None);
     }
 
     #[test]

@@ -94,10 +94,10 @@
 	    <summary>The selected playlist</summary>
 	    <description>The name of the saved playlist that is played and that tracks are added to; empty for the queue</description>
 	  </key>
-	  <key name="queue-smart-playlist" type="(sssxbxx)">
-	    <default>("", "", "", 0, false, 0, 0)</default>
-	    <summary>The smart playlist whose new tracks the queue takes in</summary>
-	    <description>The name of the smart playlist that was played in the queue, empty for none, its rule as it was played, the id of the library and the last arrival number the queue has taken the new tracks up to, whether the queue keeps the random order of the rule, which new tracks are then mixed into, and the arrival numbers of the new tracks that came in too many at once to be added without asking and wait to be added: those past the first number and up to the second</description>
+	  <key name="followed-smart-playlists" type="a{sa{sv}}">
+	    <default>{}</default>
+	    <summary>The smart playlists whose new tracks the playlists take in</summary>
+	    <description>By playlist name (empty for the queue): "smart-playlist", the name of the smart playlist that was played in it; "rule", its rule as it was played; "library", the id of the library; "arrival", the last arrival number it has taken the new tracks up to; "random-order", whether it keeps the random order of the rule, which new tracks are then mixed into; and "offered", the arrival numbers of the new tracks that came in too many at once to be added without asking and wait to be added: those past the first number and up to the second. Values that a version doesn't know are kept</description>
 	  </key>
 	  <key name="sleep-timer-minutes" type="i">
 	    <range min="1" max="720"/>
