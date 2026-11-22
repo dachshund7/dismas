@@ -579,6 +579,19 @@ fn print_moves() {
     ] {
         println!("  {table}: {}", rows(&plays, table));
     }
+    let has_seen: bool = library
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'seen_files')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        has_seen,
+        "library.db is of version {}, which doesn't keep the files the library has had \
+         (42 and later do): no rename can be told from it",
+        version(&library)
+    );
     println!("library.db version {}", version(&library));
     println!("  tracks: {}", rows(&library, "tracks"));
     let identities: i64 = library
