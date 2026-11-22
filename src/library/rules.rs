@@ -476,12 +476,19 @@ fn arriving_tracks(
 // The tracks that come in, `new` being those of the files that came in,
 // with those of the files that changed numbered past the first of
 // `numbers` and up to the second, see `changed_tracks`: a changed track
-// comes in when the rule gives it now, and its row from before the change
-// didn't match. A whole album or work, `by:whole-album` and `by:whole-work`,
-// with a changed track comes in whole when none of its tracks was in it
-// before: a track was when its row from before matched, or when it didn't
-// change and matches now. `units` are those the rule gives now, with the
-// tracks in the `hidden` folders left out
+// comes in when the rule gives it now, and didn't before its first change
+// past the first number, which is what the following last saw. A whole
+// album or work, `by:whole-album` and `by:whole-work`, with a changed
+// track comes in whole when none of its tracks was in it before: a track
+// was when it matched before its first change, or when it didn't change
+// and matches now. The changes past the second number count for what was
+// in, as a scan in the middle of numbering them has written their tracks
+// already, see `seen::settled_arrival()`, but not for what comes in, which
+// they will once it's over. A track joining a unit that the following has,
+// as one tagged into an album that came in whole, doesn't come in, as the
+// unit was in. A row of a file whose tags couldn't be read, which is in no
+// album, never matched, as the rule takes no such track. `units` are those
+// the rule gives now, with the tracks in the `hidden` folders left out
 fn with_changed(
     conn: &Connection,
     filter: &TrackFilter,
@@ -495,16 +502,19 @@ fn with_changed(
 
     let (conditions, mut values) = filter.conditions();
     values.push(Value::Integer(after).into());
-    values.push(Value::Integer(up_to).into());
     let mut stmt = conn.prepare(&format!(
-        "SELECT path, CASE WHEN 1{conditions} THEN 1 ELSE 0 END FROM changed_tracks
-         WHERE number > ? AND number <= ?"
+        "SELECT path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
+         FROM changed_tracks WHERE number > ? ORDER BY number"
     ))?;
-    let before: HashMap<PathBuf, bool> = stmt
-        .query_map(rusqlite::params_from_iter(values), |row| {
-            Ok((path_from_bytes(row.get(0)?), row.get::<_, i64>(1)? == 1))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    // Each track's first change, and whether it matched before it
+    let mut before: HashMap<PathBuf, (i64, bool)> = HashMap::new();
+    let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+    while let Some(row) = rows.next()? {
+        before
+            .entry(path_from_bytes(row.get(0)?))
+            .or_insert((row.get(1)?, row.get::<_, i64>(2)? == 1));
+    }
+    let in_window = |path: &PathBuf| before.get(path).is_some_and(|(number, _)| *number <= up_to);
     let mut arriving = new;
     match by {
         Unit::WholeAlbum | Unit::WholeWork => {
@@ -514,24 +524,26 @@ fn with_changed(
                 .collect();
             let was_in = |unit: &UnitPaths| {
                 unit.paths.iter().any(|path| match before.get(path) {
-                    Some(&matched) => matched,
+                    Some(&(_, matched)) => matched,
                     None => !arriving.contains(path) && matching.contains(path),
                 })
             };
             let whole: Vec<PathBuf> = units
                 .iter()
-                .filter(|unit| unit.paths.iter().any(|path| before.contains_key(path)))
+                .filter(|unit| unit.paths.iter().any(in_window))
                 .filter(|unit| !was_in(unit))
                 .flat_map(|unit| unit.paths.iter().cloned())
                 .collect();
             arriving.extend(whole);
         }
-        Unit::Work | Unit::Album | Unit::Track => arriving.extend(
-            before
-                .into_iter()
-                .filter(|(_, matched)| !matched)
-                .map(|(path, _)| path),
-        ),
+        Unit::Work | Unit::Album | Unit::Track => {
+            let changed: Vec<PathBuf> = before
+                .iter()
+                .filter(|(_, (number, matched))| *number <= up_to && !matched)
+                .map(|(path, _)| path.clone())
+                .collect();
+            arriving.extend(changed);
+        }
     }
     Ok(arriving)
 }

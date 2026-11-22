@@ -5967,8 +5967,8 @@ fn mapped_paths_must_be_absolute() {
     }
 }
 
-// While something follows a smart playlist, a file read again keeps the
-// rows its tracks had, the first since then, under a new number, see
+// While something follows a smart playlist, a file read again keeps what
+// its tracks were before, a row for each change, under a new number, see
 // `changed_tracks`; once nothing needs them, they go, and none are kept
 #[test]
 fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
@@ -6023,16 +6023,19 @@ fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
     assert_eq!(kept.len(), 1);
     assert!(kept[0].1.contains("handel"), "{kept:?}");
     assert_eq!(kept[0].0, last_arrival(&conn));
-    // Tagged again: the first row stays, and its number moves on
+    // Tagged again: a row for the change, with what it was before it
     tagged(&song, "Telemann", 3);
     scan_roots_keeping(&mut conn, &roots, &sender, 300, Some(0)).unwrap();
-    let again = rows(&conn);
+    let mut again = rows(&conn);
+    again.sort_unstable();
+    assert_eq!(again.len(), 2, "{again:?}");
     assert!(
-        again[0].1.contains("handel") && again[0].0 > kept[0].0,
+        again[0].1.contains("handel") && again[1].1.contains("bach"),
         "{again:?}"
     );
+    assert!(again[1].0 > again[0].0, "{again:?}");
     // Past the number of what follows, and with nothing following
-    scan_roots_keeping(&mut conn, &roots, &sender, 400, Some(again[0].0)).unwrap();
+    scan_roots_keeping(&mut conn, &roots, &sender, 400, Some(again[1].0)).unwrap();
     assert!(rows(&conn).is_empty());
     tagged(&song, "Bach", 4);
     scan_roots_keeping(&mut conn, &roots, &sender, 500, None).unwrap();
@@ -6114,7 +6117,19 @@ fn a_renamed_file_is_found_by_its_identity() {
         cue_sheet::track_location(&sheet, 3),
         dir.join("never-seen.flac"),
     ];
-    let found = super::seen::query_renamed_to(&conn, &paths, &|_: &Path| true).unwrap();
+    // The files as the rows have them, but the one replaced since
+    let identities: HashMap<i64, i64> = [(7, 100), (8, 100), (9, 100), (11, 100)].into();
+    let identity = |path: &Path| {
+        let inode: i64 = conn
+            .query_row(
+                "SELECT inode FROM seen_files WHERE path = ?1",
+                [path_bytes(path)],
+                |row| row.get(0),
+            )
+            .ok()?;
+        Some((inode, *identities.get(&inode)?))
+    };
+    let found = super::seen::query_renamed_to(&conn, &paths, &identity, &|_: &Path| true).unwrap();
     assert_eq!(
         found,
         HashMap::from([
@@ -6125,8 +6140,25 @@ fn a_renamed_file_is_found_by_its_identity() {
             ),
         ])
     );
-    // On a filesystem whose numbers don't last
-    let found = super::seen::query_renamed_to(&conn, &[old], &|_: &Path| false).unwrap();
+    // On a filesystem whose numbers don't last, or with another file at
+    // the new path since the scan
+    let found =
+        super::seen::query_renamed_to(&conn, std::slice::from_ref(&old), &identity, &|_: &Path| {
+            false
+        })
+        .unwrap();
+    assert!(found.is_empty());
+    let other = |_: &Path| Some((70, 100));
+    let found = super::seen::query_renamed_to(&conn, &[old], &other, &|_: &Path| true).unwrap();
+    assert!(found.is_empty());
+    // A file that has a sheet in its tags now, whose tracks are under it
+    let split = dir.join("split.flac");
+    let split_new = file("split-new.flac");
+    seen(&split, Some(12), Some(100));
+    seen(&split_new, Some(12), Some(100));
+    track(&cue_sheet::track_location(&split_new, 1), &split_new);
+    let twelve = |_: &Path| Some((12, 100));
+    let found = super::seen::query_renamed_to(&conn, &[split], &twelve, &|_: &Path| true).unwrap();
     assert!(found.is_empty());
 
     std::fs::remove_dir_all(&dir).unwrap();

@@ -20,6 +20,15 @@ use std::{
 use super::*;
 use crate::{cue_sheet, playlists, resume_point::ResumePoints};
 
+// The files renamed since the last scan, see `Window::find_renamed()`
+struct Renamed {
+    // Their new files, by the URIs they had
+    uris: HashMap<String, gio::File>,
+    // The playlists whose files have some, and the one selected then
+    playlists: Vec<String>,
+    selected: String,
+}
+
 // How many of a playlist's missing tracks were found
 struct Found {
     found: usize,
@@ -175,38 +184,63 @@ impl Window {
     // which Find Missing Tracks guesses by when it's asked: in their files,
     // their orders from before a shuffle, their resume points, and for the
     // selected playlist its tracks in place, as Find Missing Tracks moves
-    // them; their kept copies are written again. Without a word. Once no
-    // tracks are read, and counting as a load, as Find Missing Tracks does.
-    // One at a time, and again after it if it was asked for meanwhile
+    // them; their kept copies are written again. Without a word. They're
+    // looked for in a worker, and only when some were renamed are they
+    // moved, once no tracks are read, and counting as a load, as Find
+    // Missing Tracks does. One at a time, and again after it if it was
+    // asked for meanwhile
     pub(super) fn follow_renames(&self) {
         let imp = self.imp();
         if imp.following_renames.replace(true) {
             imp.renames_asked.set(true);
             return;
         }
-        self.after_loads(move |win| {
-            win.set_loading(true);
-            glib::spawn_future_local(clone!(
-                #[weak]
-                win,
-                async move {
-                    win.move_renamed_tracks().await;
-                    win.set_loading(false);
-                    win.run_after_loads();
-                    let imp = win.imp();
-                    imp.following_renames.set(false);
-                    if imp.renames_asked.take() {
-                        win.follow_renames();
-                    }
-                }
-            ));
-        });
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = win)]
+            self,
+            async move {
+                // Looked for outside a load, as the files are looked at
+                // one by one, which a slow drive makes long, and most scans
+                // move nothing; a load turns the queue's actions off and
+                // loses the Undos
+                let Some(renamed) = win.find_renamed().await else {
+                    win.end_following_renames();
+                    return;
+                };
+                win.after_loads(move |win| {
+                    win.set_loading(true);
+                    glib::spawn_future_local(clone!(
+                        #[weak]
+                        win,
+                        async move {
+                            win.move_renamed_tracks(renamed).await;
+                            win.set_loading(false);
+                            win.run_after_loads();
+                            win.end_following_renames();
+                        }
+                    ));
+                });
+            }
+        ));
     }
 
-    async fn move_renamed_tracks(&self) {
+    fn end_following_renames(&self) {
+        let imp = self.imp();
+        imp.following_renames.set(false);
+        if imp.renames_asked.take() {
+            self.follow_renames();
+        }
+    }
+
+    // The files of the queue's tracks and of the playlists that were
+    // renamed, by the URIs they had, see `library::renamed_to()`, with the
+    // playlists whose files have them, and the one whose tracks were in the
+    // queue then; none when none was, or the files couldn't be read
+    async fn find_renamed(&self) -> Option<Renamed> {
         let selected = self.selected_playlist();
-        let queue = self.player().queue();
-        let queue_paths: Vec<PathBuf> = queue
+        let queue_paths: Vec<PathBuf> = self
+            .player()
+            .queue()
             .tracks()
             .iter()
             .filter_map(|track| track.file().path())
@@ -215,12 +249,12 @@ impl Window {
             .chain(playlists::names())
             .filter(|name| *name != selected)
             .collect();
-        let found = gio::spawn_blocking(move || {
+        let (playlists, moved) = gio::spawn_blocking(move || {
             let mut gone: HashSet<PathBuf> = queue_paths
                 .into_iter()
                 .filter(|path| !file_exists(path))
                 .collect();
-            let mut changed = Vec::new();
+            let mut playlists = Vec::new();
             for name in others {
                 let Some(files) = playlists::load(&name) else {
                     continue;
@@ -232,20 +266,18 @@ impl Window {
                     .collect();
                 if !missing.is_empty() {
                     gone.extend(missing);
-                    changed.push(name);
+                    playlists.push(name);
                 }
             }
             let gone: Vec<PathBuf> = gone.into_iter().collect();
-            (changed, library::renamed_to(&gone))
+            (playlists, library::renamed_to(&gone))
         })
-        .await;
-        let Ok((others, moved)) = found else {
-            return;
-        };
+        .await
+        .ok()?;
         if moved.is_empty() {
-            return;
+            return None;
         }
-        let uris: HashMap<String, gio::File> = moved
+        let uris = moved
             .into_iter()
             .map(|(old, new)| {
                 (
@@ -254,6 +286,27 @@ impl Window {
                 )
             })
             .collect();
+        Some(Renamed {
+            uris,
+            playlists,
+            selected,
+        })
+    }
+
+    // Moves the tracks that were renamed, once no tracks are read: in the
+    // files of the playlists that had them, and of the one that was
+    // selected when they were looked for, if another is now; and in the
+    // queue, for the one selected now, by the URIs the tracks have now
+    async fn move_renamed_tracks(&self, renamed: Renamed) {
+        let Renamed {
+            uris,
+            mut playlists,
+            selected: was_selected,
+        } = renamed;
+        let selected = self.selected_playlist();
+        if was_selected != selected && !playlists.contains(&was_selected) {
+            playlists.push(was_selected);
+        }
         let points = |name: &str, uris: &HashMap<String, gio::File>| {
             if let Err(e) = playlists::relocate_unshuffled(name, uris) {
                 log::warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
@@ -263,15 +316,20 @@ impl Window {
                 self.playlist_saved(name);
             }
         };
-        for name in others {
-            if let Err(e) = playlists::relocate(&name, &uris) {
+        for name in playlists.iter().filter(|name| **name != selected) {
+            if !playlists::exists(name) && !name.is_empty() {
+                continue;
+            }
+            if let Err(e) = playlists::relocate(name, &uris) {
                 log::warn!("Unable to save the playlist '{name}': {e}");
                 continue;
             }
-            points(&name, &uris);
-            self.shown_playlist_changed(&name, &uris).await;
+            points(name, &uris);
+            self.shown_playlist_changed(name, &uris).await;
         }
-        let moved_tracks: Vec<(Track, gio::File)> = queue
+        let moved_tracks: Vec<(Track, gio::File)> = self
+            .player()
+            .queue()
             .tracks()
             .into_iter()
             .filter_map(|track| {

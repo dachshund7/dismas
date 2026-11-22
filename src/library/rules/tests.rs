@@ -1659,6 +1659,67 @@ fn a_track_tagged_again_arrives_once_the_rule_takes_it() {
     );
 }
 
+// A following goes by what it last saw: the first change past its number.
+// A track that came in, was taken out by hand, and is tagged again stays
+// out, though an earlier change, which a following behind it still needs,
+// didn't match
+#[test]
+fn a_track_tagged_twice_goes_by_its_first_change_since_the_number() {
+    let rows = [Row::new("F", 1).found_by("bach")];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    changed(&conn, &rows[0], 5, "all f1 handel");
+    changed(&conn, &rows[0], 6, "all f1 bach");
+    // Behind both changes, it comes in once; past the first, it was in
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "bach by:track", &id, 4)),
+        ["F1"]
+    );
+    assert!(
+        arrivals(&mut conn, "bach by:track", &id, 5)
+            .paths
+            .is_empty()
+    );
+}
+
+// A track whose tags couldn't be read, which is in no album, wasn't taken
+// by the rule, even one that takes every track
+#[test]
+fn a_track_without_tags_before_its_change_comes_in() {
+    let rows = [Row::new("A", 1)];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    conn.execute(
+        "INSERT INTO changed_tracks (path, number, search, fields, added, album_id)
+         VALUES (?1, 1, '', '', 0, NULL)",
+        [rows[0].path.as_bytes()],
+    )
+    .unwrap();
+    conn.execute("UPDATE library_state SET last_arrival = 1", [])
+        .unwrap();
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "by:track", &id, 0)),
+        ["A1"]
+    );
+}
+
+// In the middle of a scan, a track it read again already, whose change is
+// numbered past the number given, is taken as it was before, so that the
+// album it's in isn't taken as one that was in
+#[test]
+fn a_change_past_the_number_counts_for_what_was_in() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("A", 2).found_by("bach"),
+    ];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    changed(&conn, &rows[0], 1, "all a1");
+    changed(&conn, &rows[1], 2, "all a2");
+    let got = arrivals_up_to(&mut conn, "bach by:whole-album", &id, 0, Some(1));
+    assert_eq!(arrival_names(&got), ["A1", "A2"]);
+}
+
 #[test]
 fn a_whole_album_that_starts_to_match_comes_in_whole() {
     let rows = [

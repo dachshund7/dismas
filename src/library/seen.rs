@@ -126,23 +126,36 @@ fn inodes_last(_path: &Path) -> bool {
 // Where the files of the tracks at `paths` went, by the old paths, for the
 // tracks whose files are gone and were renamed or moved within the music
 // folders: the file of a single track the library has now has the same
-// inode number and creation time as the gone one had, both known, on a
-// filesystem whose numbers last, see `LASTING_INODES`. Not by the size and
-// the times, as `Identity::is_same_file()` goes on to, which another file
-// could have. A track of a CUE sheet goes by its sheet, and maps to the
-// track with its number under the sheet's new path, when the library has
-// it. None when the library can't be read. This blocks
+// inode number and creation time as the gone one had, both known, and
+// still has them, on a filesystem whose numbers last, see
+// `LASTING_INODES`. Not by the size and the times, as
+// `Identity::is_same_file()` goes on to, which another file could have. A
+// track of a CUE sheet goes by its sheet, and maps to the track with its
+// number under the sheet's new path; either way the new path is one of the
+// library's tracks, so a file that now has a sheet in its tags, whose
+// tracks are under it, isn't taken for it. None when the library can't be
+// read. This blocks
 pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
-    with_connection(|conn| query_renamed_to(conn, paths, &|path: &Path| inodes_last(path)))
-        .unwrap_or_else(|e| {
+    let identity = |path: &Path| {
+        let identity = file_status(path).ok()?.identity;
+        Some((i64::try_from(identity.inode).ok()?, identity.created?))
+    };
+    with_connection(|conn| query_renamed_to(conn, paths, &identity, &inodes_last)).unwrap_or_else(
+        |e| {
             warn!("Unable to look up the renamed files: {e}");
             HashMap::new()
-        })
+        },
+    )
 }
 
+// The same, with `identity` giving a file's inode number and creation time
+// now, and `lasting` whether its filesystem's numbers last. The lookups in
+// the library come first, as a playlist can keep many paths that are
+// gone for good, and looking at a file can be slow on a drive that's away
 pub(super) fn query_renamed_to(
     conn: &Connection,
     paths: &[PathBuf],
+    identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
     lasting: &dyn Fn(&Path) -> bool,
 ) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
     let mut row_at = conn.prepare("SELECT inode, created FROM seen_files WHERE path = ?1")?;
@@ -159,9 +172,6 @@ pub(super) fn query_renamed_to(
             Some((sheet, number)) => (sheet, Some(number)),
             None => (path.as_path(), None),
         };
-        if file.exists() {
-            continue;
-        }
         let row = row_at
             .query_row([path_bytes(file)], |row| {
                 Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
@@ -170,7 +180,7 @@ pub(super) fn query_renamed_to(
         let Some((Some(inode), Some(created))) = row else {
             continue;
         };
-        if inode == 0 {
+        if inode == 0 || created <= 0 {
             continue;
         }
         let found: Vec<PathBuf> = same
@@ -181,19 +191,16 @@ pub(super) fn query_renamed_to(
         let [new_file] = found.as_slice() else {
             continue;
         };
-        if !new_file.exists() || !lasting(new_file) {
-            continue;
-        }
         let new_path = match number {
-            Some(number) => {
-                let track = cue_sheet::track_location(new_file, number);
-                if !track_at.query_row([path_bytes(&track)], |row| row.get::<_, bool>(0))? {
-                    continue;
-                }
-                track
-            }
+            Some(number) => cue_sheet::track_location(new_file, number),
             None => new_file.clone(),
         };
+        if !track_at.query_row([path_bytes(&new_path)], |row| row.get::<_, bool>(0))? {
+            continue;
+        }
+        if file.exists() || identity(new_file) != Some((inode, created)) || !lasting(new_file) {
+            continue;
+        }
         moved.insert(path.clone(), new_path);
     }
     Ok(moved)

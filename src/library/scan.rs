@@ -468,13 +468,11 @@ pub(super) fn scan_with(
                 "SELECT DISTINCT album_id FROM tracks WHERE file = ?1 AND album_id IS NOT NULL",
             )?;
             let mut delete = tx.prepare("DELETE FROM tracks WHERE file = ?1")?;
-            // The first row of each track since the following took its
-            // tracks in is kept; only its number moves on
+            // What each track was before this change, under its number
             let mut keep_changed = tx.prepare(
                 "INSERT INTO changed_tracks (path, number, search, fields, added, album_id, work_key)
                  SELECT path, ?1, search, fields, added, album_id, work_key
-                 FROM tracks WHERE file = ?2
-                 ON CONFLICT (path) DO UPDATE SET number = excluded.number",
+                 FROM tracks WHERE file = ?2",
             )?;
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO tracks

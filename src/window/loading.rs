@@ -652,14 +652,28 @@ impl Window {
         }
 
         let receiver = load_tracks(tracks.iter().map(Track::file).collect(), true);
+        // The files as they're read: a track that moved to another file
+        // meanwhile, as one renamed that the playlists followed, see
+        // `follow_renames()`, keeps it, rather than taking what was read of
+        // the old one, which is gone
+        let read: Vec<(Track, String)> = tracks
+            .into_iter()
+            .map(|track| {
+                let uri = track.uri();
+                (track, uri)
+            })
+            .collect();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
-                for track in tracks {
+                for (track, uri) in read {
                     let Ok(data) = receiver.recv().await else {
                         break;
                     };
+                    if track.uri() != uri {
+                        continue;
+                    }
                     // A file that can't be read anymore keeps its old tags,
                     // as does one that a CUE sheet splits now
                     let Ok([data]) = <[_; 1]>::try_from(data) else {
