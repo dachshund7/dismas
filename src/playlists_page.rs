@@ -43,6 +43,14 @@ mod imp {
         // The action of each saved playlist's row, whose state is whether
         // its copy is kept
         pub(crate) keep_copy_actions: RefCell<HashMap<String, gio::SimpleAction>>,
+        // The action of each saved playlist's row that stops it following a
+        // smart playlist, on while it does, and the smart playlists the
+        // saved playlists follow, by their names, see
+        // `set_playlist_followings()`
+        pub(crate) stop_following_actions: RefCell<HashMap<String, gio::SimpleAction>>,
+        pub(crate) playlist_followings: RefCell<HashMap<String, String>>,
+        // The name of the selected playlist, empty for the queue
+        pub(crate) selected: RefCell<String>,
         // The rows of the queue and the saved playlists, by their names,
         // empty for the queue
         pub(crate) playlist_rows: RefCell<Vec<(String, adw::ActionRow)>>,
@@ -143,6 +151,10 @@ impl PlaylistsPage {
         list.remove_all();
         let mut actions = imp.keep_copy_actions.borrow_mut();
         actions.clear();
+        let mut stop_actions = imp.stop_following_actions.borrow_mut();
+        stop_actions.clear();
+        imp.selected.replace(selected.to_string());
+        let followings = imp.playlist_followings.borrow();
 
         // Radio buttons, since exactly one playlist is selected
         let group = gtk::CheckButton::new();
@@ -155,7 +167,7 @@ impl PlaylistsPage {
         imp.queue_menu.replace(queue_menu);
         queue_row.add_suffix(&queue_button);
         imp.queue_selected.set(selected.is_empty());
-        show_queue_following(
+        show_following_line(
             &queue_row,
             selected.is_empty(),
             imp.queue_following.borrow().as_deref(),
@@ -165,10 +177,18 @@ impl PlaylistsPage {
         for name in names {
             let row = playlist_row(name, name, name == selected, &group);
             row.add_suffix(&playlist_menu_button(name, name, name == selected));
+            let row_actions = gio::SimpleActionGroup::new();
+            row.insert_action_group("playlist", Some(&row_actions));
             actions.insert(
                 name.clone(),
-                keep_copy_action(&row, name, kept.contains(name)),
+                keep_copy_action(&row, &row_actions, name, kept.contains(name)),
             );
+            let following = followings.get(name).map(String::as_str);
+            stop_actions.insert(
+                name.clone(),
+                stop_following_action(&row, &row_actions, name, following.is_some()),
+            );
+            show_following_line(&row, name == selected, following_line(following).as_deref());
             list.append(&row);
             rows.push((name.clone(), row));
         }
@@ -212,7 +232,7 @@ impl PlaylistsPage {
             }
         });
         if let Some((_, row)) = imp.playlist_rows.borrow().first() {
-            show_queue_following(row, imp.queue_selected.get(), line.as_deref());
+            show_following_line(row, imp.queue_selected.get(), line.as_deref());
         }
         imp.queue_following.replace(line);
     }
@@ -227,6 +247,29 @@ impl PlaylistsPage {
         }
         if let Some(menu) = &*imp.queue_menu.borrow() {
             show_queue_offer(menu, n_tracks);
+        }
+    }
+
+    // Says on the saved playlists' rows which smart playlists they follow,
+    // by their names, and has their menus' Stop Adding New Tracks while
+    // they do, in place, as `set_kept_playlists()` changes the rows
+    pub(crate) fn set_playlist_followings(&self, followings: &HashMap<String, String>) {
+        let imp = self.imp();
+        if *imp.playlist_followings.borrow() == *followings {
+            return;
+        }
+        imp.playlist_followings.replace(followings.clone());
+        let selected = imp.selected.borrow();
+        for (name, row) in imp.playlist_rows.borrow().iter().skip(1) {
+            let following = followings.get(name).map(String::as_str);
+            show_following_line(
+                row,
+                name == &*selected,
+                following_line(following).as_deref(),
+            );
+            if let Some(action) = imp.stop_following_actions.borrow().get(name) {
+                action.set_enabled(following.is_some());
+            }
         }
     }
 
@@ -462,6 +505,12 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
         stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
         menu.append_item(&stop);
     } else {
+        let stop = gio::MenuItem::new(
+            Some(&i18n("Stop Adding _New Tracks")),
+            Some("playlist.stop-following"),
+        );
+        stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+        menu.append_item(&stop);
         menu_item(&menu, &i18n("_Delete…"), "win.delete-playlist", &target);
     }
 
@@ -494,11 +543,16 @@ fn menu_button(title: &str, menu: &gio::Menu) -> gtk::MenuButton {
     button
 }
 
-// The check item of a saved playlist's menu, on its row, where the menus
-// that the ⋯ button and the Menu key open find it. The window decides,
-// as it can ask for a folder first, and shows the new state through
-// `set_kept_playlists()`
-fn keep_copy_action(row: &adw::ActionRow, name: &str, kept: bool) -> gio::SimpleAction {
+// The check item of a saved playlist's menu, in its row's `actions`, where
+// the menus that the ⋯ button and the Menu key open find it. The window
+// decides, as it can ask for a folder first, and shows the new state
+// through `set_kept_playlists()`
+fn keep_copy_action(
+    row: &adw::ActionRow,
+    actions: &gio::SimpleActionGroup,
+    name: &str,
+    kept: bool,
+) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful("keep-copy", None, &kept.to_variant());
     action.connect_activate(glib::clone!(
         #[weak]
@@ -518,10 +572,50 @@ fn keep_copy_action(row: &adw::ActionRow, name: &str, kept: bool) -> gio::Simple
             }
         }
     ));
-    let group = gio::SimpleActionGroup::new();
-    group.add_action(&action);
-    row.insert_action_group("playlist", Some(&group));
+    actions.add_action(&action);
     action
+}
+
+// Stop Adding New Tracks in a saved playlist's menu, in its row's
+// `actions`, on while it follows a smart playlist, and hidden while it
+// doesn't, see `set_playlist_followings()`
+fn stop_following_action(
+    row: &adw::ActionRow,
+    actions: &gio::SimpleActionGroup,
+    name: &str,
+    following: bool,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new("stop-following", None);
+    action.set_enabled(following);
+    action.connect_activate(glib::clone!(
+        #[weak]
+        row,
+        #[strong(rename_to = name)]
+        name.to_string(),
+        move |_, _| {
+            if let Err(e) =
+                row.activate_action("win.stop-playlist-following", Some(&name.to_variant()))
+            {
+                log::warn!("Unable to stop '{name}' following its smart playlist: {e}");
+            }
+        }
+    ));
+    actions.add_action(&action);
+    action
+}
+
+// The line of a saved playlist's row while it follows the smart playlist
+// `name`, if it does
+fn following_line(name: Option<&str>) -> Option<String> {
+    name.map(|name| {
+        // Translators: `{playlist}` must be left unmodified; it is
+        // expanded to the name of a smart playlist, whose rule picks the
+        // new tracks of the library that are added to a playlist
+        i18n_k(
+            "New tracks from “{playlist}” are added",
+            &[("playlist", name)],
+        )
+    })
 }
 
 // The item of the Queue row's menu that adds the new tracks that wait, if
@@ -551,10 +645,11 @@ fn show_queue_offer(menu: &gio::Menu, n_tracks: Option<usize>) {
     }
 }
 
-// The line of the Queue's row while the queue follows a smart playlist, if
-// it does, which the row is described by. The row of the selected playlist
-// is described by hand, see `playlist_row()`, so the line goes into that
-fn show_queue_following(row: &adw::ActionRow, selected: bool, line: Option<&str>) {
+// The line of the row of the queue, or of a saved playlist, while it
+// follows a smart playlist, if it does, which the row is described by. The
+// row of the selected playlist is described by hand, see `playlist_row()`,
+// so the line goes into that
+fn show_following_line(row: &adw::ActionRow, selected: bool, line: Option<&str>) {
     row.set_subtitle(line.unwrap_or_default());
     if selected {
         let description = match line {

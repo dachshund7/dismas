@@ -655,6 +655,9 @@ impl Window {
                     playlists::copy_unshuffled("", &name);
                     win.save_resume_point();
                     ResumePoints::update(&win.imp().settings, |points| points.copy("", &name));
+                    // And takes in the new tracks of the smart playlist the
+                    // queue follows, if any
+                    win.queue_following_copied(&name);
                     win.update_playlists_page();
                     win.update_playlists_menu();
                     // Translators: `{playlist}` must be left unmodified; it
@@ -685,6 +688,7 @@ impl Window {
             points.rename(name, new_name);
         });
         self.kept_playlist_renamed(name, new_name);
+        self.playlist_following_renamed(name, new_name);
         self.shown_renamed(name, new_name, playlists::Kind::Playlist);
         self.imp().playlists_page.playlist_renamed(name, new_name);
 
@@ -746,6 +750,7 @@ impl Window {
         }
         ResumePoints::update(&self.imp().settings, |points| points.remove(name));
         self.kept_playlist_deleted(name);
+        self.playlist_following_deleted(name);
         self.shown_playlist_deleted(name, playlists::Kind::Playlist);
 
         if self.selected_playlist() == name {

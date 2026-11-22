@@ -586,6 +586,7 @@ impl Window {
                 // The files that came in can be new tracks for the queue,
                 // and those that waited are read once the library is whole
                 win.take_arrivals();
+                win.take_playlist_arrivals();
                 win.read_offer_after_scan();
                 if requested {
                     let msg = if n_changed == 0 {

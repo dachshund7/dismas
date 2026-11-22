@@ -379,6 +379,10 @@ mod imp {
         // see `top_up_queue()`
         pub(super) topping_up: Cell<bool>,
         pub(super) topped_up_for: RefCell<Option<String>>,
+        // The same as `taking_arrivals` for the saved playlists that follow
+        // a smart playlist, see `take_playlist_arrivals()`
+        pub(super) taking_playlist_arrivals: Cell<bool>,
+        pub(super) playlist_arrivals_asked: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
         // window to show
         pub(super) arrivals_toast: glib::WeakRef<adw::Toast>,
@@ -593,6 +597,16 @@ mod imp {
                     debug!("Window::win.play-user-smart-playlist()");
                     if let Some(name) = param.and_then(String::from_variant) {
                         win.play_user_smart_playlist(&name);
+                    }
+                },
+            );
+            klass.install_action(
+                "win.stop-playlist-following",
+                Some(glib::VariantTy::STRING),
+                move |win, _, param| {
+                    debug!("Window::win.stop-playlist-following()");
+                    if let Some(name) = param.and_then(String::from_variant) {
+                        win.stop_playlist_following(&name);
                     }
                 },
             );
@@ -893,6 +907,8 @@ mod imp {
                 arrivals_asked: Cell::new(false),
                 topping_up: Cell::new(false),
                 topped_up_for: RefCell::default(),
+                taking_playlist_arrivals: Cell::new(false),
+                playlist_arrivals_asked: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
                 offered_arrivals: RefCell::default(),

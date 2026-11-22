@@ -44,6 +44,10 @@ All notable changes to this project will be documented in this file.
   Playlists page, with Play and Edit a Copy…, which starts a smart
   playlist of your own from their rule, to change as you like, such as
   Not Heard Lately with a longer wait or for whole albums
+- A playlist saved from a queue that takes in a smart playlist's new
+  tracks takes them in too, at its end, and goes on doing so while other
+  tracks play in the queue. Its row on the Playlists page says so, and
+  its menu's Stop Adding New Tracks ends it, as Remove All does
 - Keep Going, in the editor of a smart playlist whose rule has a limit,
   makes it endless: once it plays in place of the queue, the queue takes
   more of its tracks as it's about to end, which it picks again among

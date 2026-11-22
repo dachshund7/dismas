@@ -972,8 +972,8 @@ impl Window {
         self.store_queue();
         self.update_selected_count();
         // Not over a following started since
-        if self.following().is_none() {
-            self.put_back_following(undo.following.as_ref());
+        if self.following_of(&name).is_none() {
+            self.put_back_selected_following(undo.following.as_ref());
         }
 
         if !had_current {

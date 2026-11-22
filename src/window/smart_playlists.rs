@@ -223,13 +223,14 @@ impl Window {
         }
         self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
         self.update_user_smart_playlists();
-        // The queue no longer takes in its new tracks
+        // The queue and the saved playlists no longer take in its new tracks
         if self
             .following()
             .is_some_and(|following| following.name == name)
         {
             self.stop_following();
         }
+        self.check_playlist_followings();
     }
 
     // New Smart Playlist, on the Playlists page
@@ -336,9 +337,10 @@ impl Window {
             }
             if old_name.is_some() {
                 self.shown_user_smart_playlist_changed(&name);
-                // The queue no longer takes in the new tracks of a rule
-                // that's another now
+                // The queue and the saved playlists no longer take in the
+                // new tracks of a rule that's another now
                 self.check_following();
+                self.check_playlist_followings();
             }
         }
         dialog.force_close();
