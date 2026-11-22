@@ -588,8 +588,10 @@ impl Window {
                 win.take_arrivals();
                 win.take_playlist_arrivals();
                 win.read_offer_after_scan();
-                // The playlists follow the files renamed since
-                if n_changed > 0 {
+                // The playlists and the play stats follow the files renamed
+                // since, and after the first scan of a session, which retries
+                // a move that failed
+                if n_changed > 0 || !win.imp().renames_followed.replace(true) {
                     win.follow_renames();
                 }
                 win.library_scanned(n_changed);

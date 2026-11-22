@@ -388,6 +388,8 @@ mod imp {
         // `follow_renames()`
         pub(super) following_renames: Cell<bool>,
         pub(super) renames_asked: Cell<bool>,
+        // Whether they were followed since the app started
+        pub(super) renames_followed: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
         // window to show
         pub(super) arrivals_toast: glib::WeakRef<adw::Toast>,
@@ -916,6 +918,7 @@ mod imp {
                 playlist_arrivals_asked: Cell::new(false),
                 following_renames: Cell::new(false),
                 renames_asked: Cell::new(false),
+                renames_followed: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
                 offered_arrivals: RefCell::default(),

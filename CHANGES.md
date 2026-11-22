@@ -52,10 +52,12 @@ All notable changes to this project will be documented in this file.
   for a rule that reads them. Not for a rule that picks at random, which
   would be another list each time
 - A file renamed or moved within the music folders keeps its place in
-  the queue and the saved playlists, and their resume points, on ext4,
-  Btrfs, XFS, F2FS, bcachefs and ZFS, whose files keep their numbers
-  when they're renamed. Find Missing Tracks finds such files that way
-  first, before it goes by their names
+  the queue and the saved playlists, and their resume points, and keeps
+  its plays and its heart, on ext4, Btrfs, XFS, F2FS, bcachefs and ZFS,
+  whose files keep their numbers when they're renamed. Find Missing
+  Tracks finds such files that way first, before it goes by their names.
+  Before the first time plays move, a copy of the play history is kept
+  beside it, as plays-before-moves.db, until the history is cleared
 - A playlist saved from a queue that takes in a smart playlist's new
   tracks takes them in too, at its end, and goes on doing so while other
   tracks play in the queue. Its row on the Playlists page says so, and

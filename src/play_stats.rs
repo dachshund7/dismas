@@ -23,17 +23,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 mod moves;
 
-pub(crate) use moves::UriMove;
-#[allow(
-    unused_imports,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
-pub(crate) use moves::{move_tracks, stat_uris};
+pub(crate) use moves::{UriMove, move_tracks, stat_uris};
 
 const SCHEMA_VERSION: i32 = 5;
 
-// Tracks are told apart by their URI, as for the resume points; a moved
-// or renamed file starts with no stats
+// Tracks are told apart by their URI, as for the resume points; the stats
+// of a file renamed or moved within the music folders follow it, see
+// `moves`
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
         uri TEXT NOT NULL,
         -- Seconds since the epoch

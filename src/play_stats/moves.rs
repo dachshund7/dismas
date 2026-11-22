@@ -34,10 +34,6 @@ pub(crate) struct UriMove {
 
 // The URIs that plays.db keeps something by: the listens, the totals and
 // the favorite tracks, recordings and albums
-#[allow(
-    dead_code,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
 pub(crate) fn stat_uris() -> Vec<String> {
     with_connection(|conn| query_stat_uris(conn)).unwrap_or_else(|e| {
         warn!("Unable to read the play stats' tracks: {e}");
@@ -60,10 +56,6 @@ pub(crate) fn query_stat_uris(conn: &Connection) -> rusqlite::Result<Vec<String>
 // nothing is at the old URIs, as a write empties what searches keep of the
 // stats, see `writes()`. Before the first move, a copy of the file is made
 // beside it, and nothing moves if it can't be. How many moved
-#[allow(
-    dead_code,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
 pub(crate) fn move_tracks(moves: &[UriMove], generation: u64) -> rusqlite::Result<usize> {
     if moves.is_empty() {
         return Ok(0);

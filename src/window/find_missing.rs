@@ -6,11 +6,9 @@
 // knows of the renamed files, see `library::renamed_to()`, then as an
 // imported playlist's are looked for, and among the library's tracks, see
 // `playlists::find_moved()`, and puts them back in their places. After
-// each scan, the playlists follow the renamed files by themselves, see
-// `follow_renames()`. The play
-// history isn't moved: it keeps a track's listens, its totals and whether
-// it's a favorite by its URI, and the totals and the favorites of the new
-// URI would have to be merged with those of the old
+// each scan, the playlists follow the renamed files by themselves, and so
+// do the play stats and the favorites, see `follow_renames()`; never by
+// the names, which are a guess
 
 use std::{
     collections::{HashMap, HashSet},
@@ -177,9 +175,11 @@ impl Window {
         })
     }
 
-    // After a scan that changed the library, the tracks of the queue and of
-    // the saved playlists whose files were renamed or moved within the music
-    // folders follow them, by what the library knows of the files, see
+    // After a scan that changed the library, and after the first of a
+    // session, the tracks of the queue and of the saved playlists whose
+    // files were renamed or moved within the music folders follow them,
+    // and then their play stats and favorites, see `move_renamed_stats()`,
+    // by what the library knows of the files, see
     // `library::renamed_to()`, which is sure, rather than by their names,
     // which Find Missing Tracks guesses by when it's asked: in their files,
     // their orders from before a shuffle, their resume points, and for the
@@ -204,6 +204,8 @@ impl Window {
                 // move nothing; a load turns the queue's actions off and
                 // loses the Undos
                 let Some(renamed) = win.find_renamed().await else {
+                    // The stats of files no playlist has
+                    win.move_renamed_stats().await;
                     win.end_following_renames();
                     return;
                 };
@@ -216,12 +218,45 @@ impl Window {
                             win.move_renamed_tracks(renamed).await;
                             win.set_loading(false);
                             win.run_after_loads();
+                            // After the tracks: a heart put on since is at
+                            // the new URI, and one put on before at the old,
+                            // which moves; anything that lands at an old URI
+                            // later moves at the next run, as the moves are
+                            // worked out from plays.db each time
+                            win.move_renamed_stats().await;
                             win.end_following_renames();
                         }
                     ));
                 });
             }
         ));
+    }
+
+    // The play stats and the favorites of the renamed files follow them, see
+    // `play_stats::move_tracks()`, in a worker; then what shows them is told
+    async fn move_renamed_stats(&self) {
+        let generation = play_stats::history_generation();
+        let moved = gio::spawn_blocking(move || {
+            let uris = play_stats::stat_uris();
+            let moves = library::stat_moves(&uris);
+            play_stats::move_tracks(&moves, generation)
+        })
+        .await;
+        match moved {
+            Ok(Ok(0)) | Err(_) => (),
+            Ok(Ok(moved)) => {
+                log::info!("The play stats of {moved} renamed tracks followed them");
+                self.sync_track_favorite();
+                self.player().current_track_stats_changed();
+                let imp = self.imp();
+                imp.library_view.favorite_tracks_changed();
+                imp.library_view.refresh_favorites();
+                imp.queue_filter.favorites_changed();
+                // A favorite album is found again by its first track
+                imp.library_view.reload();
+            }
+            Ok(Err(e)) => log::warn!("Unable to move the play stats of the renamed tracks: {e}"),
+        }
     }
 
     fn end_following_renames(&self) {

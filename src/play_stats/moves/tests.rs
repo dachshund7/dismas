@@ -662,14 +662,25 @@ fn print_moves() {
         }
         flags
     };
+    // A folder renamed with the names of its files kept is told on one line
+    let folder_only = |moved: &UriMove| {
+        let (old, new) = (path_of(&moved.old), path_of(&moved.new));
+        old.parent() != new.parent() && old.file_name() == new.file_name()
+    };
     println!("\n== Moves: {}", moves.len());
-    let (mut worth_a_look, mut plain): (Vec<&UriMove>, Vec<&UriMove>) =
-        moves.iter().partition(|moved| !flags(moved).is_empty());
+    let (mut worth_a_look, mut plain): (Vec<&UriMove>, Vec<&UriMove>) = moves
+        .iter()
+        .partition(|moved| !flags(moved).is_empty() || !folder_only(moved));
     worth_a_look.sort_by_key(|moved| std::cmp::Reverse(flags(moved).len()));
     for moved in &worth_a_look {
         let new = path_of(&moved.new);
         println!("MOVE  {}", path_of(&moved.old).display());
-        println!("  ->  {}    [{}]", new.display(), flags(moved).join("] ["));
+        let flags = flags(moved);
+        if flags.is_empty() {
+            println!("  ->  {}", new.display());
+        } else {
+            println!("  ->  {}    [{}]", new.display(), flags.join("] ["));
+        }
         println!("  old: {}", describe(&plays, &moved.old));
         println!("  new: {}", describe(&plays, &moved.new));
         let now: Option<(Option<String>, Option<String>, Option<String>)> = library

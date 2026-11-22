@@ -52,12 +52,7 @@ pub(crate) use people::*;
 pub(crate) use rules::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub(crate) use scan::*;
-pub(crate) use seen::renamed_to;
-#[allow(
-    unused_imports,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
-pub(crate) use seen::{Lookup, rename_lookups};
+pub(crate) use seen::{Lookup, renamed_to};
 use sha2::{Digest, Sha256};
 pub(crate) use watch::FolderWatch;
 pub(crate) use works::*;
@@ -581,20 +576,14 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
 // tracks, and the lookups of the others, see `renamed_to()`, which decide.
 // Leaving the library's tracks out first only spares looking up the most.
 // Through `conn`, which can be a copy of the library's. This blocks
-#[allow(
-    dead_code,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
 pub(crate) struct StatLookups {
+    #[allow(dead_code, reason = "only the dry run of the moves says how many")]
     pub(crate) not_files: usize,
+    #[allow(dead_code, reason = "only the dry run of the moves says how many")]
     pub(crate) library_tracks: usize,
     pub(crate) lookups: Vec<(String, Lookup)>,
 }
 
-#[allow(
-    dead_code,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
 pub(crate) fn stat_lookups(conn: &Connection, uris: &[String]) -> rusqlite::Result<StatLookups> {
     let tracks: HashSet<PathBuf> = conn
         .prepare("SELECT path FROM tracks")?
@@ -627,12 +616,17 @@ pub(crate) fn stat_lookups(conn: &Connection, uris: &[String]) -> rusqlite::Resu
     })
 }
 
+// The moves of the play stats kept by `uris`, which plays.db has, see
+// `stat_lookups()`. This blocks
+pub(crate) fn stat_moves(uris: &[String]) -> Vec<crate::play_stats::UriMove> {
+    query_or_default("look up the renamed files of the play stats", |conn| {
+        let found = stat_lookups(conn, uris)?;
+        uri_moves(conn, &found.lookups)
+    })
+}
+
 // The moves the lookups give, each with the album id of the new file, for
 // its favorite recordings, see `play_stats::UriMove`
-#[allow(
-    dead_code,
-    reason = "the moves of the play stats are wired in by step 5c-2, after a dry run"
-)]
 pub(crate) fn uri_moves(
     conn: &Connection,
     lookups: &[(String, Lookup)],
