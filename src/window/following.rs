@@ -194,10 +194,13 @@ impl Following {
     }
 
     // What a playlist saved from the queue follows: what the queue does,
-    // from where it is, but not an endless smart playlist, which only the
-    // queue follows, nor the tracks that wait for the queue
+    // from where it is, and from the first of the tracks that wait for the
+    // queue, as a saved playlist takes in all of them, see
+    // `take_playlist_arrivals()`; but not an endless smart playlist, which
+    // only the queue follows
     fn copied(&self) -> Option<Self> {
         (!self.is_endless()).then(|| Self {
+            last_arrival: self.offered.map_or(self.last_arrival, |(after, _)| after),
             offered: None,
             ..self.clone()
         })
@@ -265,10 +268,23 @@ impl Followings {
         };
     }
 
+    // A playlist of the new name follows what the old one did, if
+    // anything; one left behind by a playlist of that name that went
+    // outside the app goes
     fn rename(&mut self, playlist: &str, new_name: &str) {
+        self.0.remove(new_name);
         if let Some(entry) = self.0.remove(playlist) {
             self.0.insert(new_name.to_string(), entry);
         }
+    }
+
+    // Only the queue's and those of the playlists of `names` are kept, as
+    // a playlist deleted outside the app would keep its number for good,
+    // see `changes_after()`, and a playlist made later with its name would
+    // take it on
+    fn retain_playlists(&mut self, names: &[String]) {
+        self.0
+            .retain(|playlist, _| playlist.is_empty() || names.contains(playlist));
     }
 
     // The lowest arrival number that a following still needs, see
@@ -450,6 +466,24 @@ impl Window {
         self.show_following();
     }
 
+    // A playlist was made, or found gone at startup: what's left of one of
+    // its name, deleted outside the app, goes
+    pub(super) fn playlist_made(&self, playlist: &str) {
+        self.playlist_following_deleted(playlist);
+    }
+
+    pub(super) fn retain_playlist_followings(&self, names: &[String]) {
+        let settings = &self.imp().settings;
+        let mut followings = Followings::load(settings);
+        let before = followings.0.len();
+        followings.retain_playlists(names);
+        if followings.0.len() != before
+            && let Err(e) = followings.store(settings)
+        {
+            log::warn!("Unable to store the smart playlists the playlists follow: {e}");
+        }
+    }
+
     pub(super) fn playlist_following_deleted(&self, playlist: &str) {
         if self.following_of(playlist).is_some() {
             self.set_playlist_following(playlist, None);
@@ -533,6 +567,8 @@ impl Window {
     // Once the tracks of a smart playlist made by the user are in the
     // queue, in place of those it had, see `LoadOptions::following`
     pub(super) fn start_following(&self, following: &Following) {
+        // The same track can be current again, with tracks to come
+        self.imp().topped_up_for.take();
         self.set_following(Some(following));
         self.take_arrivals();
     }
@@ -545,6 +581,7 @@ impl Window {
             self.set_following(None);
         }
         let imp = self.imp();
+        imp.topped_up_for.take();
         imp.waiting_arrivals_toast.take();
         imp.offer_toast_asked.set(false);
         self.dismiss_arrivals_toast();
@@ -795,6 +832,8 @@ impl Window {
             .collect();
         let query = following.query();
         let (sources, hidden) = self.rule_library();
+        // Only a queue that plays goes on playing, see `put_helping()`
+        let playing = self.player().state().playing();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -812,7 +851,7 @@ impl Window {
                 win.after_startup(move |win| {
                     win.after_loads(move |win| {
                         win.imp().topping_up.set(false);
-                        win.put_helping(&following, tracks);
+                        win.put_helping(&following, tracks, playing);
                     });
                 });
             }
@@ -820,16 +859,21 @@ impl Window {
     }
 
     // Puts the tracks picked for the queue at its end, if it still plays
-    // the endless smart playlist they were picked for, and is selected
-    fn put_helping(&self, read: &Following, tracks: Vec<Track>) {
+    // the endless smart playlist they were picked for, and is selected; a
+    // helping that can't be put in is asked for again, once the queue is
+    // selected and plays again. The music goes on if it ran out meanwhile,
+    // when it was `playing` as they were asked for, and not if they were
+    // asked for long after it ended, as for a track moved to another file
+    fn put_helping(&self, read: &Following, tracks: Vec<Track>, playing: bool) {
         if !self
             .following()
             .is_some_and(|following| following.same_as(read))
             || !self.selected_playlist().is_empty()
         {
+            self.imp().topped_up_for.take();
             return;
         }
-        if self.put_at_end(tracks) > 0 {
+        if self.put_at_end(tracks) > 0 && playing {
             self.player().play_on();
         }
     }
@@ -1586,8 +1630,9 @@ mod tests {
         assert!(followings.0.is_empty());
     }
 
-    // A playlist saved from a queue that follows follows the same, without
-    // the tracks that wait for the queue, and not an endless one; the
+    // A playlist saved from a queue that follows follows the same, from the
+    // first of the tracks that wait for the queue, and not an endless one;
+    // the
     // saved playlists' entries follow their names, in their order
     #[test]
     fn a_playlist_saved_from_the_queue_follows_what_it_does() {
@@ -1600,6 +1645,7 @@ mod tests {
             queue.copied(),
             Some(Following {
                 offered: None,
+                last_arrival: 3,
                 ..queue.clone()
             })
         );
@@ -1626,6 +1672,15 @@ mod tests {
         assert!(followings.get("").is_some());
         followings.set("Another", None);
         assert_eq!(names(&followings), ["Ours:Bach"]);
+        // What a playlist of a name left behind goes, by a rename onto it,
+        // and once the playlist isn't there
+        followings.set("Stale", Some(&following("Handel", "handel by:track")));
+        followings.rename("New", "Stale");
+        assert_eq!(names(&followings), ["Ours:Bach"]);
+        followings.set("Gone", Some(&following("Handel", "handel by:track")));
+        followings.retain_playlists(&["Ours".to_string()]);
+        assert_eq!(names(&followings), ["Ours:Bach"]);
+        assert!(followings.get("").is_some());
     }
 
     // An entry without the name of a smart playlist, or with a value of

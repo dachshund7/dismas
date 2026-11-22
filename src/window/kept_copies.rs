@@ -14,7 +14,7 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     time::Duration,
 };
 
@@ -51,6 +51,14 @@ pub(crate) struct KeptCopies {
     // since the app started, after which they're all written
     stats_written: Cell<u64>,
     scanned: Cell<bool>,
+    // The last write asked for each smart playlist, by a number that goes
+    // up, so that the tracks its rule picked earlier, if they come later,
+    // aren't written over them, see `send_write()`
+    smart_writes: RefCell<HashMap<String, u64>>,
+    next_smart_write: Cell<u64>,
+    // Whether the smart playlists' copies wait to be written once the
+    // library is whole, see `library_whole()`
+    smart_pending: Cell<bool>,
 }
 
 impl Window {
@@ -175,6 +183,22 @@ impl Window {
     // `by_stats`, as they change. After a scan, and once the first one is
     // done, as the library is whole then
     pub(super) fn write_smart_copies(&self, by_stats: bool) {
+        let kept = &self.imp().kept_copies;
+        // A scan that changed the library can end with another one starting
+        // at once, as files changed while it read them, and the write waits
+        // for its end. Without one waiting, after a scan, all wait for it
+        if !by_stats && !kept.smart_pending.get() {
+            return;
+        }
+        if !self.library_whole() {
+            if !by_stats {
+                kept.smart_pending.set(true);
+            }
+            return;
+        }
+        if !by_stats {
+            kept.smart_pending.set(false);
+        }
         for name in copies::kept_smart_playlists(&self.imp().settings) {
             let reads_stats = rule_files::load(&name)
                 .ok()
@@ -189,14 +213,24 @@ impl Window {
         }
     }
 
+    // Whether the library is read whole: not before the first scan is over,
+    // nor in the middle of one, as when it's read again for a new version of
+    // its schema; a smart playlist's copy written from it then would be
+    // sent half, until the scan's end writes it again
+    fn library_whole(&self) -> bool {
+        self.imp().kept_copies.scanned.get() && !self.library_scanning()
+    }
+
     // A scan finished: the copies of the smart playlists are written again
     // when it changed the library, and after the first one, which reads
     // what changed while Dismas was closed
     pub(super) fn library_scanned(&self, n_changed: u32) {
-        let first = !self.imp().kept_copies.scanned.replace(true);
+        let kept = &self.imp().kept_copies;
+        let first = !kept.scanned.replace(true);
         if n_changed > 0 || first {
-            self.write_smart_copies(false);
+            kept.smart_pending.set(true);
         }
+        self.write_smart_copies(false);
     }
 
     // A smart playlist's rule was saved: its copy is written again with
@@ -204,6 +238,11 @@ impl Window {
     // keeping it, as its menu no longer has the item to end it with
     pub(super) fn kept_smart_playlist_changed(&self, name: &str) {
         if !self.is_kept_smart(name) {
+            return;
+        }
+        // Written with the others once the library is whole
+        if !self.library_whole() {
+            self.imp().kept_copies.smart_pending.set(true);
             return;
         }
         if rule_files::load(name).is_ok_and(|rule| rule.picks_at_random()) {
@@ -273,6 +312,10 @@ impl Window {
         };
         let (sources, hidden) = self.rule_library();
         let name = name.to_string();
+        let kept = &self.imp().kept_copies;
+        let number = kept.next_smart_write.get() + 1;
+        kept.next_smart_write.set(number);
+        kept.smart_writes.borrow_mut().insert(name.clone(), number);
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -286,6 +329,13 @@ impl Window {
                 let Some(tracks) = tracks else {
                     return;
                 };
+                // Renamed, deleted or no longer kept meanwhile, or written
+                // again since, after the rename's or the removal's job
+                let latest =
+                    win.imp().kept_copies.smart_writes.borrow().get(&name) == Some(&number);
+                if !win.is_kept_smart(&name) || !latest {
+                    return;
+                }
                 let files = tracks.paths.into_iter().map(gio::File::for_path).collect();
                 win.send_copy_job(|config| Job::WriteTracks {
                     name,
@@ -314,6 +364,8 @@ impl Window {
         let names = copies::kept_playlists(&self.imp().settings);
         self.imp().kept_copies.dirty.borrow_mut().extend(names);
         self.write_dirty_copies();
+        self.imp().kept_copies.smart_pending.set(true);
+        self.write_smart_copies(false);
     }
 
     // At startup, only the copies that are behind their playlists, so that

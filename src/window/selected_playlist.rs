@@ -27,6 +27,7 @@ impl Window {
         });
         playlists::retain_unshuffled(&names);
         self.retain_kept_playlists(&names);
+        self.retain_playlist_followings(&names);
         self.update_playlist_labels();
         self.update_playlists_menu();
     }
@@ -622,6 +623,7 @@ impl Window {
     fn create_playlist(&self, name: &str) {
         match playlists::create(name) {
             Ok(()) => {
+                self.playlist_made(name);
                 self.set_playlists_visible(false);
                 self.select_playlist(name);
             }
@@ -657,6 +659,7 @@ impl Window {
                     ResumePoints::update(&win.imp().settings, |points| points.copy("", &name));
                     // And takes in the new tracks of the smart playlist the
                     // queue follows, if any
+                    win.playlist_made(&name);
                     win.queue_following_copied(&name);
                     win.update_playlists_page();
                     win.update_playlists_menu();
@@ -805,6 +808,7 @@ impl Window {
             self.add_toast(i18n("Unable to import the playlist"));
             return;
         }
+        self.playlist_made(&name);
         self.update_playlists_page();
         self.update_playlists_menu();
 
