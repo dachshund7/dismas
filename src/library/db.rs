@@ -5,7 +5,7 @@ use super::*;
 
 // Bump when the schema or the way the tags are read changes, so that
 // the whole library is read again
-pub(super) const SCHEMA_VERSION: i32 = 45;
+pub(super) const SCHEMA_VERSION: i32 = 46;
 
 // The paths of the tracks are kept as bytes, as they are not always valid
 // UTF-8. The path of a track of a CUE sheet is under its sheet, which is
@@ -79,11 +79,14 @@ pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
     -- `with_changed()`: a row for each change of a track, with what it was
     -- before the change, under the change's number, which goes on from the
     -- arrival numbers. A following goes by the earliest change past its
-    -- own number, which is what it last saw. Made again with the tracks,
-    -- as it has their fields
+    -- own number, which is what it last saw. A track whose file was
+    -- renamed as it changed, as a tagger that renames the files does, is
+    -- at its new path, with the one it had before. Made again with the
+    -- tracks, as it has their fields
     DROP TABLE IF EXISTS changed_tracks;
     CREATE TABLE changed_tracks (
         path BLOB NOT NULL,
+        old_path BLOB,
         number INTEGER NOT NULL,
         search TEXT,
         fields TEXT,

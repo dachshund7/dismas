@@ -504,6 +504,7 @@ pub(super) struct SeenFiles<'conn> {
     by_inode: Statement<'conn>,
     write: Statement<'conn>,
     next_arrival: Statement<'conn>,
+    moved_from: Statement<'conn>,
 }
 
 impl<'conn> SeenFiles<'conn> {
@@ -528,6 +529,49 @@ impl<'conn> SeenFiles<'conn> {
             next_arrival: conn.prepare(
                 "UPDATE library_state SET last_arrival = last_arrival + 1 RETURNING last_arrival",
             )?,
+            moved_from: conn.prepare(&format!(
+                "SELECT path, inode, created, mtime, size FROM seen_files s
+                 WHERE inode = ?1 AND path != ?2
+                     AND EXISTS (SELECT 1 FROM tracks t WHERE t.file = s.path)
+                 LIMIT {MAX_SAME_INODE}"
+            ))?,
+        })
+    }
+
+    // The path a source new to the library by its own had, when its first
+    // file, `file` with `identity`, is the same as the file of tracks the
+    // library still has at another path, as one renamed since the last
+    // scan: their tracks are only deleted once the scan has read all the
+    // files. None for two such paths, which tell nothing
+    pub(super) fn moved_from(
+        &mut self,
+        file: &Path,
+        identity: &Identity,
+    ) -> rusqlite::Result<Option<PathBuf>> {
+        if identity.inode == 0 {
+            return Ok(None);
+        }
+        let mut found = Vec::new();
+        let rows =
+            self.moved_from
+                .query_map(params![identity.inode as i64, path_bytes(file)], |row| {
+                    let other = Identity {
+                        inode: identity.inode,
+                        created: row.get(2)?,
+                        mtime: row.get::<_, Option<i64>>(3)?.unwrap_or_default(),
+                        size: row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+                    };
+                    Ok((path_from_bytes(row.get(0)?), other))
+                })?;
+        for row in rows {
+            let (path, other) = row?;
+            if other.is_same_file(identity) {
+                found.push(path);
+            }
+        }
+        Ok(match <[PathBuf; 1]>::try_from(found) {
+            Ok([path]) => Some(path),
+            Err(_) => None,
         })
     }
 

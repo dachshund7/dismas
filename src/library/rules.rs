@@ -477,7 +477,8 @@ fn arriving_tracks(
 // with those of the files that changed numbered past the first of
 // `numbers` and up to the second, see `changed_tracks`: a changed track
 // comes in when the rule gives it now, and didn't before its first change
-// past the first number, which is what the following last saw. A whole
+// past the first number, which is what the following last saw, by the
+// path it had then, for a file renamed as it changed. A whole
 // album or work, `by:whole-album` and `by:whole-work`, with a changed
 // track comes in whole when none of its tracks was in it before: a track
 // was when it matched before its first change, or when it didn't change
@@ -502,9 +503,14 @@ fn with_changed(
 
     let (conditions, mut values) = filter.conditions();
     values.push(Value::Integer(after).into());
+    // A track renamed as it changed is matched with the path it had then,
+    // under the name the conditions read
     let mut stmt = conn.prepare(&format!(
-        "SELECT path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
-         FROM changed_tracks WHERE number > ? ORDER BY number"
+        "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
+         FROM (SELECT path AS new_path, coalesce(old_path, path) AS path, number, search,
+                      fields, added, album_id, work_key
+               FROM changed_tracks WHERE number > ?)
+         ORDER BY number"
     ))?;
     // Each track's first change, and whether it matched before it
     let mut before: HashMap<PathBuf, (i64, bool)> = HashMap::new();

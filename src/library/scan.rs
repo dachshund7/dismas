@@ -474,6 +474,15 @@ pub(super) fn scan_with(
                  SELECT path, ?1, search, fields, added, album_id, work_key
                  FROM tracks WHERE file = ?2",
             )?;
+            // The same for the tracks of a file renamed as it changed, at
+            // the paths they take under its new one
+            let mut moved_tracks = tx.prepare("SELECT path FROM tracks WHERE file = ?1")?;
+            let mut keep_moved = tx.prepare(
+                "INSERT OR IGNORE INTO changed_tracks
+                 (path, old_path, number, search, fields, added, album_id, work_key)
+                 SELECT ?1, path, ?2, search, fields, added, album_id, work_key
+                 FROM tracks WHERE path = ?3",
+            )?;
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO tracks
                  (path, file, mtime, ctime, size, album_id, album, album_artist, artist,
@@ -528,6 +537,35 @@ pub(super) fn scan_with(
                 }
                 delete.execute([key])?;
                 let files = source.files();
+                // Renamed as it was tagged, as Picard does with Rename
+                // Files on: new by its path, but not as a file
+                if let Some((file, identity)) = files
+                    .first()
+                    .filter(|_| !was_known && changes_after.is_some())
+                    && let Some(old) = seen.moved_from(file, identity)?
+                {
+                    let number = seen.next_number()?;
+                    let old_tracks: Vec<PathBuf> = moved_tracks
+                        .query_map([path_bytes(&old)], |row| Ok(path_from_bytes(row.get(0)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    for old_track in old_tracks {
+                        // A track of a sheet keeps its number under the new
+                        // path
+                        let Ok(rest) = old_track.strip_prefix(&old) else {
+                            continue;
+                        };
+                        let new_track = if rest.as_os_str().is_empty() {
+                            file.to_path_buf()
+                        } else {
+                            file.join(rest)
+                        };
+                        keep_moved.execute(params![
+                            path_bytes(&new_track),
+                            number,
+                            path_bytes(&old_track)
+                        ])?;
+                    }
+                }
                 let had = files
                     .iter()
                     .flat_map(|(path, _)| {

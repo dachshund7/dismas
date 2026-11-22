@@ -6163,3 +6163,67 @@ fn a_renamed_file_is_found_by_its_identity() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// A file renamed as it's tagged, as Picard does with Rename Files on, is
+// new by its path but not as a file: while something follows, its old
+// tracks' rows are kept at the new paths, with the old ones, so that it
+// comes in once the rule takes it, as a file tagged in place does
+#[test]
+fn a_file_renamed_as_it_is_tagged_keeps_its_rows_from_before() {
+    use std::borrow::Cow;
+
+    use lofty::{
+        TextEncoding,
+        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    };
+
+    use crate::utils::write_test_id3v2;
+
+    let tag = |path: &Path, composer: &str| {
+        let mut id3v2 = Id3v2Tag::new();
+        for (id, value) in [("TIT2", "Gigue"), ("TCOM", composer)] {
+            id3v2.insert(Frame::Text(TextInformationFrame::new(
+                FrameId::Valid(Cow::Borrowed(id)),
+                TextEncoding::UTF8,
+                value.to_string(),
+            )));
+        }
+        write_test_id3v2(path, &id3v2, false);
+    };
+    let music = test_dir("renamed-as-tagged");
+    let before = music.join("01 track.wav");
+    crate::utils::write_test_wav(&before, 1);
+    tag(&before, "Unknown");
+    let roots = roots_of(&[&music]);
+    let (sender, _receiver) = async_channel::unbounded();
+    let mut conn = test_db();
+    scan_roots_keeping(&mut conn, &roots, &sender, 100, Some(0)).unwrap();
+
+    let after = music.join("Bach - Gigue.wav");
+    std::fs::rename(&before, &after).unwrap();
+    tag(&after, "Bach");
+    scan_roots_keeping(&mut conn, &roots, &sender, 200, Some(0)).unwrap();
+    let rows: Vec<(Vec<u8>, Option<Vec<u8>>, String)> = conn
+        .prepare("SELECT path, old_path, search FROM changed_tracks")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, path_bytes(&after));
+    assert_eq!(rows[0].1.as_deref(), Some(path_bytes(&before)));
+    assert!(rows[0].2.contains("unknown"), "{rows:?}");
+    // Only while something follows
+    let other = music.join("Gigue again.wav");
+    std::fs::rename(&after, &other).unwrap();
+    tag(&other, "Handel");
+    conn.execute("DELETE FROM changed_tracks", []).unwrap();
+    scan_roots_keeping(&mut conn, &roots, &sender, 300, None).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM changed_tracks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+
+    std::fs::remove_dir_all(&music).unwrap();
+}

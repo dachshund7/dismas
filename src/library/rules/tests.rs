@@ -1720,6 +1720,32 @@ fn a_change_past_the_number_counts_for_what_was_in() {
     assert_eq!(arrival_names(&got), ["A1", "A2"]);
 }
 
+// A track renamed as it changed is matched as it was, at its old path
+#[test]
+fn a_track_renamed_as_it_changed_goes_by_its_old_path() {
+    let rows = [Row::new("A", 1).found_by("bach")];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    conn.execute(
+        "INSERT INTO changed_tracks (path, old_path, number, search, fields, added, album_id)
+         VALUES (?1, ?2, 1, 'all a1 bach', '', 0, 'A')",
+        rusqlite::params![rows[0].path.as_bytes(), b"/elsewhere/old.flac".as_slice()],
+    )
+    .unwrap();
+    conn.execute("UPDATE library_state SET last_arrival = 1", [])
+        .unwrap();
+    // Bach before as now, but in another folder before
+    assert!(
+        arrivals(&mut conn, "bach by:track", &id, 0)
+            .paths
+            .is_empty()
+    );
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "path:/music by:track", &id, 0)),
+        ["A1"]
+    );
+}
+
 #[test]
 fn a_whole_album_that_starts_to_match_comes_in_whole() {
     let rows = [

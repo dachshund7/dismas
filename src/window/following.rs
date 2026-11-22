@@ -8,10 +8,10 @@
 // shuffled one. Nothing is removed or moved because of the rule, so a smart
 // playlist played is still a copy in the queue. The files new to the
 // library come in, by the arrival numbers the scan gives them, see
-// `library::rule_arrivals()`, and the tracks of the files tagged again that
-// the rule didn't take before, see `changed_tracks`; not those it took, nor
-// the files renamed, which would bring back tracks taken out by hand. What
-// the queue follows is kept in the
+// `library::rule_arrivals()`, and the tracks of the files tagged again, or
+// renamed as they were tagged, that the rule didn't take before, see
+// `changed_tracks`; not those it took, which would bring back tracks taken
+// out by hand. What the queue follows is kept in the
 // `followed-smart-playlists` setting, so that it lasts over a restart. It ends
 // when the queue's tracks are replaced or cleared, with Stop Adding New
 // Tracks, and once the smart playlist is deleted or its rule changed; the
