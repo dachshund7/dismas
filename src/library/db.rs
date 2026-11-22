@@ -5,7 +5,7 @@ use super::*;
 
 // Bump when the schema or the way the tags are read changes, so that
 // the whole library is read again
-pub(super) const SCHEMA_VERSION: i32 = 43;
+pub(super) const SCHEMA_VERSION: i32 = 44;
 
 // The paths of the tracks are kept as bytes, as they are not always valid
 // UTF-8. The path of a track of a CUE sheet is under its sheet, which is
@@ -74,6 +74,22 @@ pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
     CREATE INDEX tracks_album ON tracks (album_id);
     CREATE INDEX tracks_file ON tracks (file);
     CREATE INDEX tracks_work ON tracks (work_key);
+    -- What a rule matched of the tracks of the files a scan read again,
+    -- before they changed, while a queue or a playlist follows a smart
+    -- playlist, see `rule_arrivals()`: the first row of each track since
+    -- the following took its tracks in, under the number of its file's
+    -- last change, which goes on from the arrival numbers. Made again with
+    -- the tracks, as it has their fields
+    DROP TABLE IF EXISTS changed_tracks;
+    CREATE TABLE changed_tracks (
+        path BLOB PRIMARY KEY,
+        number INTEGER NOT NULL,
+        search TEXT,
+        fields TEXT,
+        added INTEGER,
+        album_id TEXT,
+        work_key TEXT
+    );
     CREATE TABLE IF NOT EXISTS covers (
         album_id TEXT PRIMARY KEY,
         path TEXT,

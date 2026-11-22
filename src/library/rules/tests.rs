@@ -1558,6 +1558,98 @@ fn arrival_names(arrivals: &Arrivals) -> Vec<String> {
     })
 }
 
+// A track of a file that changed, numbered `number`, whose row before the
+// change had the text `search`
+fn changed(conn: &rusqlite::Connection, row: &Row, number: i64, search: &str) {
+    conn.execute(
+        "INSERT INTO changed_tracks (path, number, search, fields, added, album_id)
+         VALUES (?1, ?2, ?3, '', 0, ?4)",
+        rusqlite::params![row.path.as_bytes(), number, search, row.album],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE library_state SET last_arrival = MAX(last_arrival, ?1)",
+        [number],
+    )
+    .unwrap();
+}
+
+// A file tagged again comes in once the rule takes it, and it didn't
+// before; one that the rule took before stays out, as one taken out of the
+// queue by hand would come back
+#[test]
+fn a_track_tagged_again_arrives_once_the_rule_takes_it() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("A", 2).found_by("bach"),
+        Row::new("B", 1).found_by("bach"),
+        Row::new("C", 1),
+    ];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A1 didn't match before, A2 did, C1 doesn't now; B1 changed before
+    // the number the queue has
+    changed(&conn, &rows[2], 1, "all b1");
+    changed(&conn, &rows[0], 2, "all a1");
+    changed(&conn, &rows[1], 3, "all a2 bach");
+    changed(&conn, &rows[3], 4, "all c1 bach");
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "bach by:track", &id, 1)),
+        ["A1"]
+    );
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "bach by:album", &id, 1)),
+        ["A1"]
+    );
+    // Up to a number, and none past the last
+    assert!(
+        arrivals_up_to(&mut conn, "bach by:track", &id, 2, Some(3))
+            .paths
+            .is_empty()
+    );
+    assert!(
+        arrivals(&mut conn, "bach by:track", &id, 4)
+            .paths
+            .is_empty()
+    );
+    // A whole album that the rule took before, through A2, doesn't come in
+    assert!(
+        arrivals(&mut conn, "bach by:whole-album", &id, 1)
+            .paths
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_whole_album_that_starts_to_match_comes_in_whole() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("A", 2),
+        Row::new("A", 3),
+        Row::new("B", 1).found_by("bach"),
+        Row::new("B", 2),
+    ];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A1 starts to match, and A has no other track that did; B1 changed,
+    // but B2 didn't, and doesn't match either
+    changed(&conn, &rows[0], 1, "all a1");
+    changed(&conn, &rows[3], 2, "all b1 bach");
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, "bach by:whole-album", &id, 0)),
+        ["A1", "A2", "A3"]
+    );
+    // An album with a track that matched before and wasn't changed
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    changed(&conn, &rows[4], 1, "all b2");
+    assert!(
+        arrivals(&mut conn, "bach by:whole-album", &id, 0)
+            .paths
+            .is_empty()
+    );
+}
+
 #[test]
 fn only_the_tracks_that_came_in_since_the_number_arrive() {
     let rows = [

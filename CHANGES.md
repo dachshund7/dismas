@@ -31,9 +31,10 @@ All notable changes to this project will be documented in this file.
   as an album ripped or downloaded into a music folder, as long as the
   rule has no limit:. They go at the end of the queue, or, while the queue
   is shuffled or plays in the rule's own shuffle or random order, they're
-  mixed in after the playing track. Only files new to the library come
-  in: a file tagged again, or renamed or moved within the music folders,
-  stays out, and so do the tracks you took out of the queue. More than
+  mixed in after the playing track. A file tagged again comes in once its
+  rule takes it and didn't before, such as an album tagged after it was
+  copied in; a file renamed or moved within the music folders stays out,
+  and so do the tracks you took out of the queue. More than
   300 at once, as when a music folder is added, wait, also over a
   restart, for Add New Tracks in the menu of the Queue's row on the
   Playlists page, which says while it lasts that the queue takes in new

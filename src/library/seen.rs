@@ -401,6 +401,12 @@ impl<'conn> SeenFiles<'conn> {
         })
     }
 
+    // The next arrival number, for a file whose tracks changed while
+    // something follows a smart playlist, see `changed_tracks`
+    pub(super) fn next_number(&mut self) -> rusqlite::Result<i64> {
+        self.next_arrival.query_row([], |row| row.get(0))
+    }
+
     // Keeps what the scan read of the files of a source, the file the
     // tracks come from first (a sheet, or an audio file), with their
     // identities, and returns when the source was added, see `added_time()`.

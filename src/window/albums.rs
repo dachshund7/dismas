@@ -639,6 +639,7 @@ impl Window {
 
         // Reading the albums can take a while, so we do it in the
         // background as soon as the window is up
+        self.update_changes_after();
         library_view.start_scan(false);
     }
 

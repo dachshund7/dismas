@@ -144,11 +144,14 @@ pub(super) struct WorkEntry {
 }
 
 // Updates the database with the tracks in the music folders, and makes the
-// covers of the albums for the grid at the sizes `thumbnail_sizes` gives;
-// this blocks, so it should be called from a separate thread
+// covers of the albums for the grid at the sizes `thumbnail_sizes` gives.
+// While a queue or a playlist follows a smart playlist, `changes_after` is
+// the lowest arrival number one of them still needs, see `changed_tracks`.
+// This blocks, so it should be called from a separate thread
 pub(crate) fn scan(
     folders: &[MusicFolder],
     thumbnail_sizes: ThumbnailSizes,
+    changes_after: Option<i64>,
     sender: &Sender<ScanEvent>,
 ) {
     let now = Instant::now();
@@ -170,7 +173,8 @@ pub(crate) fn scan(
         .flat_map(|tree| std::mem::take(&mut tree.unread))
         .collect();
     let mut result = with_connection(|conn| {
-        let (mut result, stale_albums) = scan_with(conn, &roots, paths, &unread, started, sender)?;
+        let (mut result, stale_albums) =
+            scan_with(conn, &roots, paths, &unread, started, changes_after, sender)?;
         let made = update_covers(
             conn,
             &covers_dir(),
@@ -351,13 +355,17 @@ fn is_not_there(error: &std::io::Error) -> bool {
 // `read_roots()`, and returns the albums whose cover should be looked for
 // again. The files in the `unread` folders, which couldn't be read whole,
 // keep their tracks. The scan `started` reading the folders then, in
-// seconds since the epoch
+// seconds since the epoch. With `changes_after`, the tracks of the files it
+// reads again keep their rows from before, see `changed_tracks`, and the
+// rows numbered up to it go, as nothing needs them; without it, none are
+// kept
 pub(super) fn scan_with(
     conn: &mut Connection,
     roots: &Roots,
     paths: Vec<PathBuf>,
     unread: &[PathBuf],
     started: i64,
+    changes_after: Option<i64>,
     sender: &Sender<ScanEvent>,
 ) -> rusqlite::Result<(ScanResult, HashSet<String>)> {
     // The CUE sheets that split audio files have their tracks, in place
@@ -448,6 +456,10 @@ pub(super) fn scan_with(
     // Until the scan returns, a rule carried out goes by the number from
     // before its chunks, see `seen::settled_arrival()`
     let _numbering = seen::Numbering::start(conn)?;
+    match changes_after {
+        Some(after) => conn.execute("DELETE FROM changed_tracks WHERE number <= ?1", [after])?,
+        None => conn.execute("DELETE FROM changed_tracks", [])?,
+    };
     let total = changed.len();
     for (i, chunk) in changed.chunks(200).enumerate() {
         let tx = conn.transaction()?;
@@ -456,6 +468,14 @@ pub(super) fn scan_with(
                 "SELECT DISTINCT album_id FROM tracks WHERE file = ?1 AND album_id IS NOT NULL",
             )?;
             let mut delete = tx.prepare("DELETE FROM tracks WHERE file = ?1")?;
+            // The first row of each track since the following took its
+            // tracks in is kept; only its number moves on
+            let mut keep_changed = tx.prepare(
+                "INSERT INTO changed_tracks (path, number, search, fields, added, album_id, work_key)
+                 SELECT path, ?1, search, fields, added, album_id, work_key
+                 FROM tracks WHERE file = ?2
+                 ON CONFLICT (path) DO UPDATE SET number = excluded.number",
+            )?;
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO tracks
                  (path, file, mtime, ctime, size, album_id, album, album_artist, artist,
@@ -501,12 +521,14 @@ pub(super) fn scan_with(
                 for id in old_albums.query_map([key], |row| row.get::<_, String>(0))? {
                     stale_albums.insert(id?);
                 }
-                delete.execute([key])?;
-
                 // A changed track keeps the time it was added, as do the
                 // tracks of an audio file that a CUE sheet splits now, and
                 // those of a file read again for a new version of the schema
                 let was_known = known.contains_key(key);
+                if was_known && changes_after.is_some() {
+                    keep_changed.execute(params![seen.next_number()?, key])?;
+                }
+                delete.execute([key])?;
                 let files = source.files();
                 let had = files
                     .iter()

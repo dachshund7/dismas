@@ -6,10 +6,12 @@
 // the library afterwards and that the rule picks joins the queue, at its
 // end, or mixed in among the tracks to come when the queue's order is a
 // shuffled one. Nothing is removed or moved because of the rule, so a smart
-// playlist played is still a copy in the queue. Only the files new to the
+// playlist played is still a copy in the queue. The files new to the
 // library come in, by the arrival numbers the scan gives them, see
-// `library::rule_arrivals()`, not those tagged again or renamed, which would
-// bring back tracks taken out by hand. What the queue follows is kept in the
+// `library::rule_arrivals()`, and the tracks of the files tagged again that
+// the rule didn't take before, see `changed_tracks`; not those it took, nor
+// the files renamed, which would bring back tracks taken out by hand. What
+// the queue follows is kept in the
 // `followed-smart-playlists` setting, so that it lasts over a restart. It ends
 // when the queue's tracks are replaced or cleared, with Stop Adding New
 // Tracks, and once the smart playlist is deleted or its rule changed; the
@@ -269,6 +271,23 @@ impl Followings {
         }
     }
 
+    // The lowest arrival number that a following still needs, see
+    // `library::scan()`: the first of the tracks that wait, or the last
+    // that came in. None while nothing takes in new tracks, as an endless
+    // smart playlist doesn't
+    fn changes_after(&self) -> Option<i64> {
+        self.0
+            .keys()
+            .filter_map(|playlist| self.get(playlist))
+            .filter(|following| !following.is_endless())
+            .map(|following| {
+                following
+                    .offered
+                    .map_or(following.last_arrival, |(after, _)| after)
+            })
+            .min()
+    }
+
     // What the saved playlists follow, by their names, in their order
     fn of_playlists(&self) -> Vec<(String, Following)> {
         let mut playlists: Vec<(String, Following)> = self
@@ -370,6 +389,16 @@ impl Window {
     // What the queue follows, if anything
     pub(super) fn following(&self) -> Option<Following> {
         self.following_of("")
+    }
+
+    // A file tagged again can be new to what a playlist follows, see
+    // `changed_tracks`, so the scan keeps its tracks' rows from before while
+    // one follows: from the first scan, which reads the files tagged while
+    // Dismas was closed
+    pub(super) fn update_changes_after(&self) {
+        let imp = self.imp();
+        imp.library_view
+            .set_changes_after(Followings::load(&imp.settings).changes_after());
     }
 
     // What a playlist follows, empty for the queue
@@ -480,6 +509,7 @@ impl Window {
                 .is_some_and(|following| self.can_take_arrivals(following));
         self.action_set_enabled("win.stop-adding-new-tracks", following.is_some());
         self.action_set_enabled("win.add-new-tracks", offered.is_some() && can_add);
+        self.update_changes_after();
         let page = &self.imp().playlists_page;
         page.set_playlist_followings(&self.playlist_followings());
         page.set_queue_following(

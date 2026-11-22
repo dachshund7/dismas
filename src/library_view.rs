@@ -344,6 +344,9 @@ mod imp {
         // The folders changed while they were being read, so they're read
         // again once it's done; two scans would write at once
         pub(crate) rescan_pending: Cell<bool>,
+        // The lowest arrival number that a queue or a playlist that follows
+        // a smart playlist still needs, for the scan, see `library::scan()`
+        pub(crate) changes_after: Cell<Option<i64>>,
         // Watches the folders of the library, to read them again when
         // their files change
         pub(crate) watch: OnceCell<Rc<library::FolderWatch>>,
@@ -1715,6 +1718,12 @@ impl LibraryView {
         imp.favorites_button.set_active(false);
         imp.search_entry.set_text(text);
         imp.search_entry.set_position(-1);
+    }
+
+    // What the playlists that follow smart playlists still need, see
+    // `changes_after`, for the next scan
+    pub(crate) fn set_changes_after(&self, after: Option<i64>) {
+        self.imp().changes_after.set(after);
     }
 
     pub(crate) fn search_entry(&self) -> gtk::SearchEntry {

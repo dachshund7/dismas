@@ -345,6 +345,9 @@ fn read_rule(
     } else {
         last_arrival
     };
+    // The numbers the files that came in and changed go by, see
+    // `with_changed()`
+    let mut numbers = None;
     let arriving = match among {
         Among::All | Among::Lacking(_) => None,
         // Nothing came in, or the numbers aren't the queue's
@@ -357,12 +360,24 @@ fn read_rule(
         }
         Among::ArrivedAfter { after, up_to, .. } => {
             let up_to = up_to.map_or(last_arrival, |up_to| up_to.min(last_arrival));
+            numbers = Some((after, up_to));
             Some(arriving_tracks(conn, after, up_to)?)
         }
     };
+    let changed = match numbers {
+        Some((after, up_to)) => conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM changed_tracks WHERE number > ?1 AND number <= ?2)",
+            [after, up_to],
+            |row| row.get(0),
+        )?,
+        None => false,
+    };
     // It finds nothing: the play stats aren't read, as the queue that
     // follows a rule looks for new tracks after every scan
-    let finds_nothing = query.has_errors() || arriving.as_ref().is_some_and(HashSet::is_empty);
+    let finds_nothing = query.has_errors()
+        || arriving
+            .as_ref()
+            .is_some_and(|arriving| arriving.is_empty() && !changed);
     let reading = Reading {
         context,
         stats: if finds_nothing {
@@ -399,6 +414,18 @@ fn read_rule(
     };
     let directives = query.directives();
     let mut paths = unit_paths(conn, &filter, directives.by, hidden)?;
+    let arriving = match (arriving, numbers) {
+        (Some(new), Some(numbers)) if changed => Some(with_changed(
+            conn,
+            &filter,
+            new,
+            numbers,
+            &paths,
+            directives.by,
+            hidden,
+        )?),
+        (arriving, _) => arriving,
+    };
     if let Some(arriving) = &arriving {
         paths.retain(|unit| unit.paths.iter().any(|path| arriving.contains(path)));
     }
@@ -444,6 +471,69 @@ fn arriving_tracks(
     )?;
     stmt.query_map([after, up_to], |row| Ok(path_from_bytes(row.get(0)?)))?
         .collect()
+}
+
+// The tracks that come in, `new` being those of the files that came in,
+// with those of the files that changed numbered past the first of
+// `numbers` and up to the second, see `changed_tracks`: a changed track
+// comes in when the rule gives it now, and its row from before the change
+// didn't match. A whole album or work, `by:whole-album` and `by:whole-work`,
+// with a changed track comes in whole when none of its tracks was in it
+// before: a track was when its row from before matched, or when it didn't
+// change and matches now. `units` are those the rule gives now, with the
+// tracks in the `hidden` folders left out
+fn with_changed(
+    conn: &Connection,
+    filter: &TrackFilter,
+    new: HashSet<PathBuf>,
+    (after, up_to): (i64, i64),
+    units: &[UnitPaths],
+    by: Unit,
+    hidden: &[PathBuf],
+) -> rusqlite::Result<HashSet<PathBuf>> {
+    use rusqlite::types::Value;
+
+    let (conditions, mut values) = filter.conditions();
+    values.push(Value::Integer(after).into());
+    values.push(Value::Integer(up_to).into());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT path, CASE WHEN 1{conditions} THEN 1 ELSE 0 END FROM changed_tracks
+         WHERE number > ? AND number <= ?"
+    ))?;
+    let before: HashMap<PathBuf, bool> = stmt
+        .query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((path_from_bytes(row.get(0)?), row.get::<_, i64>(1)? == 1))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut arriving = new;
+    match by {
+        Unit::WholeAlbum | Unit::WholeWork => {
+            let matching: HashSet<PathBuf> = unit_paths(conn, filter, Unit::Track, hidden)?
+                .into_iter()
+                .flat_map(|unit| unit.paths)
+                .collect();
+            let was_in = |unit: &UnitPaths| {
+                unit.paths.iter().any(|path| match before.get(path) {
+                    Some(&matched) => matched,
+                    None => !arriving.contains(path) && matching.contains(path),
+                })
+            };
+            let whole: Vec<PathBuf> = units
+                .iter()
+                .filter(|unit| unit.paths.iter().any(|path| before.contains_key(path)))
+                .filter(|unit| !was_in(unit))
+                .flat_map(|unit| unit.paths.iter().cloned())
+                .collect();
+            arriving.extend(whole);
+        }
+        Unit::Work | Unit::Album | Unit::Track => arriving.extend(
+            before
+                .into_iter()
+                .filter(|(_, matched)| !matched)
+                .map(|(path, _)| path),
+        ),
+    }
+    Ok(arriving)
 }
 
 // The paths a rule gives on a library whose tracks are at `paths`, each on

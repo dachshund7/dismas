@@ -236,7 +236,10 @@ impl LibraryView {
         let (sender, receiver) = async_channel::unbounded();
         let thumbnail_sizes = thumbnail_sizes(imp.cover_zoom.get());
         imp.thumbnail_size.set(thumbnail_sizes.wanted);
-        std::thread::spawn(move || library::scan(&folders, thumbnail_sizes, &sender));
+        let changes_after = imp.changes_after.get();
+        std::thread::spawn(move || {
+            library::scan(&folders, thumbnail_sizes, changes_after, &sender);
+        });
 
         glib::spawn_future_local(clone!(
             #[weak(rename_to = this)]

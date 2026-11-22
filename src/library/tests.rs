@@ -34,6 +34,18 @@ fn scan_roots_at(
     sender: &async_channel::Sender<super::ScanEvent>,
     started: i64,
 ) -> rusqlite::Result<(super::ScanResult, std::collections::HashSet<String>)> {
+    scan_roots_keeping(conn, roots, sender, started, None)
+}
+
+// The same, keeping the rows of the tracks that change, see
+// `changed_tracks`, with `changes_after`
+fn scan_roots_keeping(
+    conn: &mut rusqlite::Connection,
+    roots: &Roots,
+    sender: &async_channel::Sender<super::ScanEvent>,
+    started: i64,
+    changes_after: Option<i64>,
+) -> rusqlite::Result<(super::ScanResult, std::collections::HashSet<String>)> {
     use gtk::gio::prelude::FileExt;
 
     let trees = super::read_roots(roots);
@@ -46,7 +58,7 @@ fn scan_roots_at(
         .flat_map(|tree| tree.files)
         .filter_map(|file| file.path())
         .collect();
-    super::scan_with(conn, roots, paths, &unread, started, sender)
+    super::scan_with(conn, roots, paths, &unread, started, changes_after, sender)
 }
 
 fn watch_list(folders: &[MusicFolder]) -> super::WatchList {
@@ -1056,7 +1068,7 @@ fn the_tracks_of_a_music_folder_that_goes_while_it_is_read_are_kept() {
         .collect();
     std::fs::remove_dir_all(&drive).unwrap();
     let started = crate::play_stats::now();
-    super::scan_with(&mut conn, &roots, paths, &[], started, &sender).unwrap();
+    super::scan_with(&mut conn, &roots, paths, &[], started, None, &sender).unwrap();
     assert_eq!(count(&conn), 2);
 
     std::fs::remove_dir_all(&music).unwrap();
@@ -5953,4 +5965,78 @@ fn mapped_paths_must_be_absolute() {
     for path in ["", "Music", "./Music", "\\Music", "/a\nb"] {
         assert!(!super::is_mapped_path(path), "{path:?}");
     }
+}
+
+// While something follows a smart playlist, a file read again keeps the
+// rows its tracks had, the first since then, under a new number, see
+// `changed_tracks`; once nothing needs them, they go, and none are kept
+#[test]
+fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
+    use std::borrow::Cow;
+
+    use lofty::{
+        TextEncoding,
+        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    };
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    let tagged = |path: &Path, composer: &str, seconds: u32| {
+        write_test_wav(path, seconds);
+        let mut id3v2 = Id3v2Tag::new();
+        for (id, value) in [("TIT2", "Gigue"), ("TCOM", composer)] {
+            id3v2.insert(Frame::Text(TextInformationFrame::new(
+                FrameId::Valid(Cow::Borrowed(id)),
+                TextEncoding::UTF8,
+                value.to_string(),
+            )));
+        }
+        write_test_id3v2(path, &id3v2, false);
+    };
+    let music = test_dir("changed-tracks");
+    let song = music.join("Gigue.wav");
+    tagged(&song, "Handel", 1);
+    let roots = roots_of(&[&music]);
+    let (sender, _receiver) = async_channel::unbounded();
+    let mut conn = test_db();
+    let rows = |conn: &rusqlite::Connection| -> Vec<(i64, String)> {
+        conn.prepare("SELECT number, search FROM changed_tracks")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let last_arrival = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("SELECT last_arrival FROM library_state", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    scan_roots_keeping(&mut conn, &roots, &sender, 100, Some(0)).unwrap();
+    // A file new to the library has no rows from before
+    assert!(rows(&conn).is_empty());
+
+    tagged(&song, "Bach", 2);
+    scan_roots_keeping(&mut conn, &roots, &sender, 200, Some(0)).unwrap();
+    let kept = rows(&conn);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].1.contains("handel"), "{kept:?}");
+    assert_eq!(kept[0].0, last_arrival(&conn));
+    // Tagged again: the first row stays, and its number moves on
+    tagged(&song, "Telemann", 3);
+    scan_roots_keeping(&mut conn, &roots, &sender, 300, Some(0)).unwrap();
+    let again = rows(&conn);
+    assert!(
+        again[0].1.contains("handel") && again[0].0 > kept[0].0,
+        "{again:?}"
+    );
+    // Past the number of what follows, and with nothing following
+    scan_roots_keeping(&mut conn, &roots, &sender, 400, Some(again[0].0)).unwrap();
+    assert!(rows(&conn).is_empty());
+    tagged(&song, "Bach", 4);
+    scan_roots_keeping(&mut conn, &roots, &sender, 500, None).unwrap();
+    assert!(rows(&conn).is_empty());
+
+    std::fs::remove_dir_all(&music).unwrap();
 }
