@@ -46,6 +46,11 @@ mod imp {
         // they show from the one they showed
         #[property(get)]
         pub(crate) starts: Cell<u64>,
+        // Play was pressed after the queue of an endless smart playlist
+        // ended, and waits for more of its tracks, which the window looks
+        // for; the play button shows Pause meanwhile
+        #[property(get)]
+        pub(crate) wants_tracks: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -60,6 +65,7 @@ mod imp {
                 current_track: RefCell::new(None),
                 volume: Cell::new(1.0),
                 starts: Cell::new(0),
+                wants_tracks: Cell::new(false),
             }
         }
     }
@@ -168,6 +174,12 @@ impl PlayerState {
         }
 
         false
+    }
+
+    pub(crate) fn set_wants_tracks(&self, wants_tracks: bool) {
+        if self.imp().wants_tracks.replace(wants_tracks) != wants_tracks {
+            self.notify_wants_tracks();
+        }
     }
 
     pub(crate) fn set_current_track(&self, track: Option<Track>) {

@@ -538,6 +538,17 @@ impl Window {
             .map(|following| (following.name.as_str(), following.is_endless()));
         imp.follows_endless
             .set(shown.is_some_and(|(_, endless)| endless));
+        // Play after it ended picks more, see `top_up_for_play()`, while
+        // the queue is selected, rather than a saved playlist
+        let queue_selected = self.selected_playlist().is_empty();
+        let player = self.player();
+        player.set_tops_up(imp.follows_endless.get() && queue_selected);
+        // Once it stops, as by Stop Adding New Tracks, Play that waits
+        // starts over now, rather than when the helping comes, after a
+        // scan. Switching to another playlist ends the wait by its tracks
+        if queue_selected && !imp.follows_endless.get() {
+            player.no_more_tracks();
+        }
         page.set_queue_following(shown);
         page.set_queue_offer(offered);
     }
@@ -769,11 +780,9 @@ impl Window {
         let player = self.player();
         let queue = player.queue();
         if imp.topping_up.get()
-            || !imp.follows_endless.get()
             || imp.following_renames.running()
             || (remaining >= ENDLESS_AHEAD && !queue.is_last_track())
-            || queue.repeat_mode() != RepeatMode::Consecutive
-            || !self.selected_playlist().is_empty()
+            || !self.may_top_up()
         {
             return;
         }
@@ -791,10 +800,53 @@ impl Window {
             return;
         }
         imp.topped_up_for.replace(Some(uri));
-        let Some(following) = self.check_following() else {
+        if let Some(following) = self.endless_following() {
+            self.top_up_queue(following, player.state().playing());
+        }
+    }
+
+    // Play on a queue that an endless smart playlist plays in, once it
+    // ended, waits for more of its tracks, see
+    // `AudioPlayer::set_playback_state()`: they're picked as when it's about
+    // to end, and play once they're in. With none, or no such playlist, the
+    // queue starts over, as Play does after any queue ended, see
+    // `AudioPlayer::no_more_tracks()`. Whatever is picked during the renames
+    // or a scan waits for them, and is picked again if it gave nothing, see
+    // `put_helping()`
+    pub(super) fn top_up_for_play(&self) {
+        let imp = self.imp();
+        // Its helping is the answer, see `put_helping()`
+        if imp.topping_up.get() {
+            return;
+        }
+        let player = self.player();
+        let following = self
+            .may_top_up()
+            .then(|| self.endless_following())
+            .flatten();
+        let Some(following) = following else {
+            player.no_more_tracks();
             return;
         };
-        if queue.n_tracks() >= MAX_ENDLESS_TRACKS {
+        imp.topped_up_for
+            .replace(player.queue().current().as_ref().map(Track::uri));
+        self.top_up_queue(following, true);
+    }
+
+    // Whether the queue can take more tracks of an endless smart playlist,
+    // by what the window has: it's selected, follows one, and doesn't repeat
+    fn may_top_up(&self) -> bool {
+        self.imp().follows_endless.get()
+            && self.player().queue().repeat_mode() == RepeatMode::Consecutive
+            && self.selected_playlist().is_empty()
+    }
+
+    // The endless smart playlist the queue follows, if its rule is still the
+    // one it plays, see `check_following()`, and the queue isn't too long
+    // for more of its tracks, which ends the following
+    fn endless_following(&self) -> Option<Following> {
+        let following = self.check_following().filter(Following::is_endless)?;
+        if self.player().queue().n_tracks() >= MAX_ENDLESS_TRACKS {
             self.stop_following();
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` and `{count}` must be left
@@ -806,17 +858,18 @@ impl Window {
                     ("count", &MAX_ENDLESS_TRACKS.to_string()),
                 ],
             ));
-            return;
+            return None;
         }
-        self.top_up_queue(following);
+        Some(following)
     }
 
     // Picks more tracks of the endless smart playlist the queue follows,
     // among those the queue doesn't have, see `library::rule_tracks_lacking()`,
     // and puts them at its end, as arrivals are, see `add_arrivals()`, and
     // never mixed in, as they're the rule's own helping. They play on if
-    // the queue ran out meanwhile, see `AudioPlayer::play_on()`
-    fn top_up_queue(&self, following: Following) {
+    // the queue ran out meanwhile while `playing`, or if Play waits for
+    // them, see `AudioPlayer::play_on()`
+    fn top_up_queue(&self, following: Following, playing: bool) {
         let imp = self.imp();
         imp.topping_up.set(true);
         let had: HashSet<PathBuf> = self
@@ -828,8 +881,9 @@ impl Window {
             .collect();
         let query = following.query();
         let (sources, hidden) = self.rule_library();
-        // Only a queue that plays goes on playing, see `put_helping()`
-        let playing = self.player().state().playing();
+        // Picked from a library that a scan or the renames are changing,
+        // whose helping can come after them without waiting for them
+        let unsettled = self.library_scanning() || imp.following_renames.running();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -843,7 +897,9 @@ impl Window {
                 let files: Vec<gio::File> = found.map_or_default(|found| files_of(found.paths));
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
-                    win.after_loads(move |win| win.put_helping(following, tracks, playing));
+                    win.after_loads(move |win| {
+                        win.put_helping(following, tracks, playing, unsettled);
+                    });
                 });
             }
         ));
@@ -852,33 +908,59 @@ impl Window {
     // Puts the tracks picked for the queue at its end, if it still plays
     // the endless smart playlist they were picked for, and is selected; a
     // helping that can't be put in is asked for again, once the queue is
-    // selected and plays again. The music goes on if it ran out meanwhile,
-    // when it was `playing` as they were asked for, and not if they were
-    // asked for long after it ended, as for a track moved to another file.
-    // While the library is scanned, or the renames are followed, they wait
-    // for the end of both, see `put_waiting_helping()`: they can have been
-    // picked from a library that has a file of the queue under its new
-    // path, which the queue has under its old one until it's moved, and
-    // would have twice then. Once it's moved, `put_lacked()` leaves it out
-    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool) {
+    // selected and plays again, or now if Play waits for it. The music goes
+    // on if it ran out meanwhile, when it was `playing` as they were asked
+    // for, and not if they were asked for long after it ended, as for a
+    // track moved to another file. While the library is scanned, or the
+    // renames are followed, they wait for the end of both, see
+    // `put_waiting_helping()`: they can have been picked from a library
+    // that has a file of the queue under its new path, which the queue has
+    // under its old one until it's moved, and would have twice then. Once
+    // it's moved, `put_lacked()` leaves it out. A helping that was picked
+    // from a library that changed meanwhile, `stale`, and gives nothing, as
+    // when its only track was such a file, or a scan added the tracks it
+    // would have picked, is picked again, as no position asks again on the
+    // last track, nor once the music stopped. Each time, the player hears
+    // that the looking is over, which plays on or starts over if Play
+    // waits, see `AudioPlayer::no_more_tracks()`
+    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool, stale: bool) {
         let imp = self.imp();
         if self.library_scanning() || imp.following_renames.running() {
-            let put = move |win: &Self| win.put_helping(read, tracks, playing);
+            let put = move |win: &Self| win.put_helping(read, tracks, playing, true);
             imp.waiting_helping.replace(Some(Box::new(put)));
             return;
         }
         imp.topping_up.set(false);
+        let player = self.player();
         if !self
             .following()
             .is_some_and(|following| following.same_as(&read))
             || !self.selected_playlist().is_empty()
         {
             imp.topped_up_for.take();
+            // What the queue follows now, if Play waits for it
+            if player.state().wants_tracks() {
+                self.top_up_for_play();
+            }
             return;
         }
-        if self.put_lacked(tracks, None) > 0 && playing {
-            self.player().play_on();
+        let put = self.put_lacked(tracks, None);
+        if put == 0 && stale {
+            let following = self
+                .may_top_up()
+                .then(|| self.endless_following())
+                .flatten();
+            if let Some(following) = following {
+                debug!("Picking more tracks again, as the library changed meanwhile");
+                self.top_up_queue(following, playing);
+                return;
+            }
         }
+        if put > 0 {
+            player.play_on(playing);
+        }
+        // Also when only tracks that can't play came, which aren't next
+        player.no_more_tracks();
     }
 
     // Once a scan that follows no renames ends, or following them does,

@@ -290,6 +290,82 @@ fn after_failure(
     }
 }
 
+// Where the queue stands once its last track played to its end, after
+// which playing again starts over, or goes on to tracks added since
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Ended {
+    // It didn't end, or played again since
+    #[default]
+    No,
+    // The music stopped at the end, for the sleep timer, or was paused or
+    // stopped after it ended
+    Stopped,
+    // The music ran out while playing, and goes on if tracks come that
+    // were asked for while it played, see `play_on()`
+    RanOut,
+    // Play was pressed with nothing after the last track, and the window
+    // looks for more tracks of the endless smart playlist the queue plays,
+    // see `set_playback_state()`
+    PlayWaits,
+}
+
+impl Ended {
+    // At the end of the last track: the sleep timer stopped the music
+    // there, or it ran out
+    fn at_end(for_timer: bool) -> Self {
+        if for_timer {
+            Self::Stopped
+        } else {
+            Self::RanOut
+        }
+    }
+
+    // Once the music is paused or stopped, or the sleep timer expires:
+    // tracks that come later don't start it
+    fn stopped(self) -> Self {
+        match self {
+            Self::No => Self::No,
+            _ => Self::Stopped,
+        }
+    }
+}
+
+// What Play does
+#[derive(Debug, PartialEq)]
+enum OnPlay {
+    // Plays the current track
+    Play,
+    // Goes on after the queue ended, see `start_over()`
+    StartOver,
+    // Asks the window for more tracks, and waits for them
+    AskForTracks,
+    // Goes on waiting for them
+    Wait,
+}
+
+// Play, when the queue `ended` or not, whether it `tops_up`, as the queue
+// of an endless smart playlist does, and whether a track comes after the
+// current one
+fn on_play(ended: Ended, tops_up: bool, next: bool) -> OnPlay {
+    match ended {
+        Ended::No => OnPlay::Play,
+        Ended::PlayWaits => OnPlay::Wait,
+        Ended::Stopped | Ended::RanOut if tops_up && !next => OnPlay::AskForTracks,
+        Ended::Stopped | Ended::RanOut => OnPlay::StartOver,
+    }
+}
+
+// Whether tracks added after the queue ended play: when Play waits for
+// them, or when it ran out while playing and was `playing` as they were
+// asked for, rather than asked for long after it ended
+fn plays_on(ended: Ended, next: bool, playing: bool) -> bool {
+    next && match ended {
+        Ended::PlayWaits => true,
+        Ended::RanOut => playing,
+        Ended::No | Ended::Stopped => false,
+    }
+}
+
 pub(crate) struct AudioPlayer {
     app_sender: Sender<ApplicationAction>,
     sender: Sender<PlaybackAction>,
@@ -301,11 +377,12 @@ pub(crate) struct AudioPlayer {
     sleep_timer: SleepTimer,
     waveform_generator: WaveformGenerator,
     settings: gio::Settings,
-    // Whether the last track of the queue played to its end; playing
-    // again then starts over. And whether it went on playing to it, rather
-    // than stopping for the sleep timer, see `play_on()`
-    finished: Cell<bool>,
-    ran_out: Cell<bool>,
+    // Whether the last track of the queue played to its end, and how
+    ended: Cell<Ended>,
+    // Whether the queue is selected and plays an endless smart playlist,
+    // which picks more tracks when Play is pressed after it ended; set by
+    // the window, see `Window::show_following()`
+    tops_up: Cell<bool>,
     // How long the current track has been heard, for the smart playlists
     listens: RefCell<ListenTracker>,
     // The tracks that failed to play one after the other, to stop rather
@@ -381,8 +458,8 @@ impl AudioPlayer {
             sleep_timer,
             waveform_generator,
             settings,
-            finished: Cell::new(false),
-            ran_out: Cell::new(false),
+            ended: Cell::new(Ended::No),
+            tops_up: Cell::new(false),
             listens: RefCell::default(),
             failed: RefCell::default(),
             kept_volume: Rc::new(kept_volume),
@@ -547,8 +624,26 @@ impl AudioPlayer {
     }
 
     fn set_playback_state(&self, state: PlaybackState) {
-        if state == PlaybackState::Playing && self.finished.take() {
-            self.start_over();
+        if state == PlaybackState::Playing {
+            let next = self.queue.peek_next_track().is_some();
+            match on_play(self.ended.get(), self.tops_up.get(), next) {
+                OnPlay::Play => (),
+                OnPlay::StartOver => {
+                    self.set_ended(Ended::No);
+                    self.start_over();
+                }
+                // The window answers with `play_on()` or `no_more_tracks()`,
+                // maybe right away, from inside this call, so nothing is
+                // done once it's asked
+                OnPlay::AskForTracks => {
+                    debug!("Waiting for more tracks before playing on");
+                    self.set_ended(Ended::PlayWaits);
+                    return;
+                }
+                OnPlay::Wait => return,
+            }
+        } else {
+            self.set_ended(self.ended.get().stopped());
         }
 
         // Without a current track, the next one becomes current
@@ -613,22 +708,48 @@ impl AudioPlayer {
             self.end_listen();
             self.set_playback_state(PlaybackState::Stopped);
             self.update_position(self.state.length(), true);
-            self.finished.set(true);
-            self.ran_out.set(!timer_ends);
+            self.set_ended(Ended::at_end(timer_ends));
             return;
         }
 
         self.skip_next();
     }
 
-    // Tracks were added after the queue ran out while it played, as an
-    // endless smart playlist adds them: they play on, as if they'd come in
-    // time. Not after the sleep timer stopped the music, nor once playing
-    // started over
-    pub(crate) fn play_on(&self) {
-        if self.finished.get() && self.ran_out.get() && self.queue.peek_next_track().is_some() {
-            debug!("Playing on to the tracks added after the queue ran out");
+    fn set_ended(&self, ended: Ended) {
+        self.ended.set(ended);
+        // Last, as the window can answer at once, see `set_playback_state()`
+        self.state.set_wants_tracks(ended == Ended::PlayWaits);
+    }
+
+    // Whether the queue plays an endless smart playlist, see `tops_up`
+    pub(crate) fn set_tops_up(&self, tops_up: bool) {
+        self.tops_up.set(tops_up);
+    }
+
+    // Tracks were added after the queue ended, as an endless smart
+    // playlist adds them: they play on when Play waits for them, or when the
+    // queue ran out while it played, and was `playing` as they were asked
+    // for, as if they'd come in time, see `plays_on()`
+    pub(crate) fn play_on(&self, playing: bool) {
+        let next = self.queue.peek_next_track().is_some();
+        if plays_on(self.ended.get(), next, playing) {
+            debug!("Playing on to the tracks added after the queue ended");
+            // Which Play goes on to, see `on_play()`
+            self.set_ended(Ended::Stopped);
             self.play();
+        }
+    }
+
+    // No tracks came for Play to wait for, see `set_playback_state()`: the
+    // queue starts over, as Play does after any queue ended. The window
+    // calls it whenever it's done looking, so it does nothing unless Play
+    // still waits
+    pub(crate) fn no_more_tracks(&self) {
+        if self.ended.get() == Ended::PlayWaits {
+            debug!("No more tracks came, starting over");
+            self.set_ended(Ended::No);
+            self.start_over();
+            self.set_playback_state(PlaybackState::Playing);
         }
     }
 
@@ -657,7 +778,12 @@ impl AudioPlayer {
 
     // The track and position to go on from in a later session
     pub(crate) fn resume_point(&self) -> Option<(Track, u64)> {
-        if self.finished.get() {
+        if self.ended.get() != Ended::No {
+            // The queue of an endless smart playlist goes on from its end,
+            // see `resume_at()`
+            if self.tops_up.get() {
+                return Some((self.state.track()?, self.state.duration()));
+            }
             let first = self.queue.playable_from(0)?;
             return Some((self.queue.track_at(first)?, 0));
         }
@@ -748,7 +874,7 @@ impl AudioPlayer {
 
     // Shows the track as the one playing
     fn show_track(&self, track: Track) {
-        self.finished.set(false);
+        self.set_ended(Ended::No);
         self.end_listen();
         self.listens
             .borrow_mut()
@@ -769,6 +895,8 @@ impl AudioPlayer {
             self.sleep_timer.wait_for_track_end();
         } else {
             self.sleep_timer.cancel();
+            // Nor do tracks still to come for a queue that ended start it
+            self.set_ended(self.ended.get().stopped());
             self.pause();
         }
     }
@@ -780,6 +908,9 @@ impl AudioPlayer {
 
         if self.state.playing() {
             self.set_playback_state(PlaybackState::Paused);
+        } else if self.ended.get() == Ended::PlayWaits {
+            // Pressed again, the button shows Pause while Play waits
+            self.set_ended(Ended::Stopped);
         } else {
             self.set_playback_state(PlaybackState::Playing);
         }
@@ -814,6 +945,9 @@ impl AudioPlayer {
             // within a seek backward step, otherwise we just
             // restart the track
             if self.state.position() >= PREVIOUS_RESTARTS_AFTER {
+                // Playing again plays this one, rather than going on after
+                // the queue ended
+                self.set_ended(Ended::No);
                 self.show_start(self.backend.seek_start());
                 return;
             }
@@ -885,7 +1019,7 @@ impl AudioPlayer {
     }
 
     fn seek(&self, offset: Duration, direction: SeekDirection) {
-        self.finished.set(false);
+        self.set_ended(Ended::No);
         self.show_start(self.backend.seek(
             self.state.position_time(),
             self.state.length(),
@@ -929,7 +1063,7 @@ impl AudioPlayer {
             return;
         }
         let pos = (duration * position).clamp(0.0, duration);
-        self.finished.set(false);
+        self.set_ended(Ended::No);
         let pos = Duration::try_from_secs_f64(pos).unwrap_or_default();
         self.show_start(self.backend.seek_position(pos));
     }
@@ -944,7 +1078,7 @@ impl AudioPlayer {
         } else {
             position.min(length)
         };
-        self.finished.set(false);
+        self.set_ended(Ended::No);
         self.show_start(self.backend.seek_position(pos));
     }
 
@@ -952,6 +1086,17 @@ impl AudioPlayer {
     // backend only gets it ready when it plays
     pub(crate) fn resume_at(&self, position: u64) {
         let duration = self.state.duration();
+        // The queue of an endless smart playlist that ended stays at its
+        // end, from which Play goes on to more of its tracks, see
+        // `set_playback_state()`, also when some came after the music
+        // stopped. Stopped there as when the track ends, see `play_next()`,
+        // with the backend at the start, for the queue starting over
+        if duration > 0 && position >= duration && self.tops_up.get() {
+            self.update_position(self.state.length(), false);
+            self.set_ended(Ended::Stopped);
+            self.announce_state(PlaybackState::Stopped);
+            return;
+        }
         let position = if duration > 0 && position >= duration {
             // The queue finished in the last session, and starts over
             if self.queue.peek_next_track().is_none() {
@@ -1214,7 +1359,7 @@ impl AudioPlayer {
     }
 
     pub(crate) fn clear_queue(&self) {
-        self.finished.set(false);
+        self.set_ended(Ended::No);
         self.stop();
         self.clear_current_track();
         self.queue.clear();
@@ -1381,6 +1526,52 @@ mod tests {
         // The sleep timer waited for the end of the track
         assert_eq!(after_failure(1, true, true, true), EndForTimer);
         assert_eq!(after_failure(1, false, false, true), EndForTimer);
+    }
+
+    #[test]
+    fn play_after_the_queue_ended_waits_only_for_an_endless_one() {
+        use OnPlay::{AskForTracks, Play, StartOver, Wait};
+
+        for tops_up in [false, true] {
+            for next in [false, true] {
+                assert_eq!(on_play(Ended::No, tops_up, next), Play);
+                assert_eq!(on_play(Ended::PlayWaits, tops_up, next), Wait);
+            }
+        }
+        for ended in [Ended::Stopped, Ended::RanOut] {
+            // Tracks came after it ended: it goes on to them
+            assert_eq!(on_play(ended, true, true), StartOver);
+            assert_eq!(on_play(ended, false, true), StartOver);
+            // None came: an endless smart playlist picks more first
+            assert_eq!(on_play(ended, true, false), AskForTracks);
+            assert_eq!(on_play(ended, false, false), StartOver);
+        }
+    }
+
+    #[test]
+    fn tracks_added_after_the_end_play_on_only_when_awaited() {
+        for playing in [false, true] {
+            assert!(plays_on(Ended::PlayWaits, true, playing));
+            assert!(!plays_on(Ended::Stopped, true, playing));
+            assert!(!plays_on(Ended::No, true, playing));
+            // Only tracks that can play
+            assert!(!plays_on(Ended::PlayWaits, false, playing));
+            assert!(!plays_on(Ended::RanOut, false, playing));
+        }
+        // Asked for while the music played, not long after it ended
+        assert!(plays_on(Ended::RanOut, true, true));
+        assert!(!plays_on(Ended::RanOut, true, false));
+    }
+
+    #[test]
+    fn stopping_keeps_later_tracks_from_starting_the_music() {
+        assert_eq!(Ended::at_end(true), Ended::Stopped);
+        assert_eq!(Ended::at_end(false), Ended::RanOut);
+        for ended in [Ended::Stopped, Ended::RanOut, Ended::PlayWaits] {
+            assert_eq!(ended.stopped(), Ended::Stopped);
+            assert!(!plays_on(ended.stopped(), true, true));
+        }
+        assert_eq!(Ended::No.stopped(), Ended::No);
     }
 
     #[test]

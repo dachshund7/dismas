@@ -57,6 +57,24 @@ impl Window {
         );
         self.disconnect_on_close(state, notify_playing_id);
 
+        // Play after the queue of an endless smart playlist ended, which
+        // waits for more of its tracks; the button shows Pause meanwhile.
+        // From inside the player's call, which does nothing after it
+        let notify_wants_tracks_id = state.connect_notify_local(
+            Some("wants-tracks"),
+            clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |state, _| {
+                    win.update_play_button();
+                    if state.wants_tracks() {
+                        win.top_up_for_play();
+                    }
+                }
+            ),
+        );
+        self.disconnect_on_close(state, notify_wants_tracks_id);
+
         // Update the position labels
         self.update_position_labels();
         let notify_position_id = state.connect_notify_local(

@@ -8,7 +8,9 @@ impl Window {
         let player = self.player();
         let state = player.state();
         let play_button = self.imp().playback_control.play_button();
-        if state.playing() {
+        // Also while Play waits for more tracks, see `top_up_for_play()`,
+        // which pressing it again stops
+        if state.playing() || state.wants_tracks() {
             play_button.set_icon_name("media-playback-pause-symbolic");
         } else {
             play_button.set_icon_name("media-playback-start-symbolic");

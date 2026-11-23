@@ -68,7 +68,11 @@ All notable changes to this project will be documented in this file.
   those the queue doesn't have, such as two more hours of works with
   pick:shuffle limit:2h by:whole-work. The Queue's row says so, and Stop
   Adding New Tracks ends it, as playing something else does. With Repeat
-  All or Repeat Track, the queue never ends, so nothing is added
+  All or Repeat Track, the queue never ends, so nothing is added. Play
+  after the queue ended, also after a restart, picks more of its tracks
+  and goes on to them, and starts the queue over only when the rule has
+  none left; while a scan keeps them waiting, the play button shows
+  Pause, which stops the waiting
 - per: keeps at most so many of what by: takes for each composer,
   artist, album artist, album or work, as they're picked, such as
   pick:shuffle per:composer limit:2h by:whole-work for two hours of works
@@ -98,6 +102,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- After the queue ended, Previous and then Play started it over from its
+  first track, rather than playing the last one again
 - Shuffle froze the window for seconds on a playlist of tens of
   thousands of tracks, longer the more tracks it had
 - Shuffle went by a movement's Composer tag, rather than by the composers
