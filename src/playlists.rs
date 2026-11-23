@@ -1071,19 +1071,23 @@ pub(crate) fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<(
 }
 
 // A playlist of Dismas's own, with the absolute paths of the local files,
-// and the URIs of the others. A track of a CUE sheet keeps its path under
-// the sheet, which is how the library, the points to resume from and the
-// play history know it, and which needs no sheet read to load the
-// playlist
+// and the URIs of the others, which escape what a path can't have in a
+// line: bytes that aren't UTF-8, a line break, or whitespace at its end,
+// which reading trims. A track of a CUE sheet keeps its path under the
+// sheet, which is how the library, the points to resume from and the play
+// history know it, and which needs no sheet read to load the playlist
 fn format_m3u(files: &[gio::File]) -> String {
     let mut text = String::from("#EXTM3U\n");
     for file in files {
         let path = file.path();
         let line: Cow<str> = match path.as_deref().and_then(Path::to_str) {
-            Some(path) => path.into(),
-            None => String::from(file.uri()).into(),
+            Some(path) if !path.contains(['\n', '\r']) && !path.ends_with(char::is_whitespace) => {
+                path.into()
+            }
+            _ => String::from(file.uri()).into(),
         };
-        // A line break would split the entry in two
+        // A line break would split the entry in two, as in the URI of a
+        // file that GIO can't read, which it keeps as it was given
         if line.contains(['\n', '\r']) {
             warn!("Unable to save {line:?} in a playlist");
             continue;
@@ -1383,10 +1387,27 @@ mod tests {
         assert_eq!(paths(&parsed), paths(&files));
     }
 
+    // Escaped in the URI, while other players get none
+    #[test]
+    fn format_escapes_what_a_line_cannot_hold() {
+        let files = [
+            gio::File::for_path("/music/a\nb.opus"),
+            gio::File::for_path("/music/c.opus "),
+        ];
+        let text = format_m3u(&files);
+        assert_eq!(
+            text,
+            "#EXTM3U\nfile:///music/a%0Ab.opus\nfile:///music/c.opus%20\n"
+        );
+        let parsed = parse_m3u(&text, &gio::File::for_path("/"));
+        assert_eq!(paths(&parsed), paths(&files));
+    }
+
     #[test]
     fn format_skips_line_breaks() {
-        let files = [gio::File::for_path("/music/a\nb.opus")];
+        let files = [gio::File::for_uri("x-unknown://a\nb")];
         assert_eq!(format_m3u(&files), "#EXTM3U\n");
+        let files = [gio::File::for_path("/music/a\nb.opus")];
         assert_eq!(
             exported(&files, &mut export_paths(Path::new("/music"))).0,
             "#EXTM3U\n"

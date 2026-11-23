@@ -128,6 +128,44 @@ impl Gapless {
         self.advanced.as_ref().or(self.current.as_ref())
     }
 
+    // The track to hand over to playbin as the one playing is about to
+    // finish, if any, before its file is checked; and the generation it's
+    // of, as the player can load the same track again meanwhile
+    fn hand_over_candidate(&self) -> Option<(TrackSource, u64)> {
+        if !self.can_hand_over() {
+            if self.failed {
+                debug!("Not handing over the next track after an error");
+            }
+            return None;
+        }
+        // playbin plays the next file from its start, after the end of this
+        // one
+        if self.cut || self.playing().is_some_and(|p| p.end.is_some()) {
+            return None;
+        }
+        // Loading a track right after one is handed over can leave GstPlay
+        // waiting forever, and tracks are loaded one after the other while
+        // skipping
+        if self
+            .loaded_at
+            .is_some_and(|at| at.elapsed() < HAND_OVER_AFTER_LOAD)
+        {
+            return None;
+        }
+        let next = self.next.as_ref()?;
+        if !next.start.is_zero() {
+            return None;
+        }
+        // GstPlay leaves the video out by selecting the streams of each
+        // file, and decodebin3 (GStreamer 1.28) never applies the selection
+        // of a file handed over: the pipeline would stop for good before its
+        // audio. It's loaded at the end of this one instead
+        if next.video {
+            return None;
+        }
+        Some((next.clone(), self.generation))
+    }
+
     // Whether the next track goes on from where `source` ends in its file
     fn next_follows(&self, source: &TrackSource) -> bool {
         source.end.is_some_and(|end| {
@@ -615,6 +653,14 @@ impl GstBackend {
         let gapless = self.gapless.clone();
         pipeline.connect("about-to-finish", false, move |args| {
             let playbin = args[0].get::<gst::Element>().unwrap();
+            let candidate = gapless.lock().unwrap().hand_over_candidate()?;
+            // A missing track would stop the pipeline before this one ends.
+            // It's looked for before the locks are taken, as the main
+            // thread waits for `gapless`, and a network share can take long
+            // to answer
+            if !gio::File::for_uri(&candidate.0.uri).query_exists(gio::Cancellable::NONE) {
+                return None;
+            }
             // Until the track is handed over, the pipeline can't change state
             let Some(_state_lock) = StateLock::try_lock(&playbin) else {
                 debug!("Not handing over the next track while the pipeline changes state");
@@ -622,44 +668,12 @@ impl GstBackend {
             };
             let next = {
                 let mut gapless = gapless.lock().unwrap();
-                if !gapless.can_hand_over() {
-                    if gapless.failed {
-                        debug!("Not handing over the next track after an error");
-                    }
+                // Unless the player changed tracks while the file was looked
+                // for
+                if gapless.hand_over_candidate().as_ref() != Some(&candidate) {
                     return None;
                 }
-                // playbin plays the next file from its start, after the end
-                // of this one
-                if gapless.cut || gapless.playing().is_some_and(|p| p.end.is_some()) {
-                    return None;
-                }
-                // Loading a track right after one is handed over can leave
-                // GstPlay waiting forever, and tracks are loaded one after
-                // the other while skipping
-                if gapless
-                    .loaded_at
-                    .is_some_and(|at| at.elapsed() < HAND_OVER_AFTER_LOAD)
-                {
-                    return None;
-                }
-                let next = gapless.next.as_ref()?;
-                if !next.start.is_zero() {
-                    return None;
-                }
-                // GstPlay leaves the video out by selecting the streams of
-                // each file, and decodebin3 (GStreamer 1.28) never applies
-                // the selection of a file handed over: the pipeline would
-                // stop for good before its audio. It's loaded at the end of
-                // this one instead
-                if next.video {
-                    return None;
-                }
-
-                // A missing track would stop the pipeline before this one ends
-                if !gio::File::for_uri(&next.uri).query_exists(gio::Cancellable::NONE) {
-                    return None;
-                }
-                let next = next.clone();
+                let (next, _) = candidate;
                 gapless.handed = Some(next.clone());
                 next
             };
@@ -1284,6 +1298,30 @@ mod tests {
         assert!(gapless.can_hand_over());
         gapless.failed = true;
         assert!(!gapless.can_hand_over());
+    }
+
+    // The track checked before its file is looked for, and again after,
+    // which a track loaded meanwhile tells apart, even the same one
+    #[test]
+    fn the_next_track_is_handed_over_from_its_generation() {
+        let mut gapless = Gapless {
+            current: Some(source("track01", 0, None)),
+            next: Some(source("track02", 0, None)),
+            ..Default::default()
+        };
+        let candidate = gapless.hand_over_candidate();
+        assert_eq!(candidate, Some((source("track02", 0, None), 0)));
+        gapless.generation += 1;
+        assert_ne!(gapless.hand_over_candidate(), candidate);
+
+        // Nor one that starts partway into its file, or has a video
+        gapless.next = Some(source("track02", 1000, None));
+        assert_eq!(gapless.hand_over_candidate(), None);
+        gapless.next = Some(TrackSource {
+            video: true,
+            ..source("track02", 0, None)
+        });
+        assert_eq!(gapless.hand_over_candidate(), None);
     }
 
     #[test]

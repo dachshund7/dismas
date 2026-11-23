@@ -581,13 +581,15 @@ impl Window {
         library_view.connect_scan_finished(clone!(
             #[weak(rename_to = win)]
             self,
-            move |_, uris, uris_without_cover, n_changed, requested| {
+            move |_, uris, uris_without_cover, n_changed, failed, requested| {
                 win.reload_changed_tracks(uris, uris_without_cover);
                 // The playlists and the play stats follow the files renamed
                 // since, and after the first scan of a session, which retries
-                // a move that failed; and then the new tracks come in
+                // a move that failed; and then the new tracks come in. A scan
+                // that failed partway could have changed any
                 let first = !win.imp().scanned.replace(true);
-                if n_changed > 0 || first {
+                let changed = n_changed > 0 || failed;
+                if changed || first {
                     win.follow_renames_then_arrivals();
                 } else {
                     win.take_arrivals();
@@ -595,9 +597,11 @@ impl Window {
                     win.put_waiting_helping();
                 }
                 win.read_offer_after_scan();
-                win.library_scanned(n_changed, first);
+                win.library_scanned(changed, first);
                 if requested {
-                    let msg = if n_changed == 0 {
+                    let msg = if failed {
+                        i18n("Unable to scan the music folders")
+                    } else if n_changed == 0 {
                         i18n("No changes found in the music folders")
                     } else {
                         ni18n_k(

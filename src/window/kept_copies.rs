@@ -234,10 +234,10 @@ impl Window {
     }
 
     // A scan finished: the copies of the smart playlists are written again
-    // when it changed the library, and after the `first` one, which reads
+    // when it `changed` the library, and after the `first` one, which reads
     // what changed while Dismas was closed
-    pub(super) fn library_scanned(&self, n_changed: u32, first: bool) {
-        self.write_smart_copies(n_changed > 0 || first);
+    pub(super) fn library_scanned(&self, changed: bool, first: bool) {
+        self.write_smart_copies(changed || first);
     }
 
     // A smart playlist's rule was saved: its copy is written again with

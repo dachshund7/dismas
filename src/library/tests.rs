@@ -3042,6 +3042,23 @@ fn the_folders_the_scan_reads_are_watched() {
     assert!(list.folders.is_empty());
     assert!(list.unavailable);
 
+    // An empty one is watched for its first files too, unless it came
+    // through the portal, which is read again instead
+    let empty = music.join("Empty");
+    std::fs::create_dir(&empty).unwrap();
+    let folders = [MusicFolder::new(empty.clone())];
+    let list = watch_list(&folders);
+    assert_eq!(list.folders, std::slice::from_ref(&empty));
+    assert!(list.unavailable);
+    assert!(!list.unwatched);
+    let folders = [MusicFolder {
+        host: Some(PathBuf::from("/media/empty")),
+        ..MusicFolder::new(empty)
+    }];
+    let list = watch_list(&folders);
+    assert!(list.folders.is_empty());
+    assert!(list.unwatched);
+
     std::fs::remove_dir_all(music).unwrap();
     std::fs::remove_dir_all(elsewhere).unwrap();
 }

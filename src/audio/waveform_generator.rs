@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2022  Emmanuele Bassi
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use glib::clone;
 use gst::prelude::*;
@@ -91,6 +94,10 @@ mod imp {
         #[property(name = "has-peaks", get = |imp: &Self| imp.peaks.borrow().is_some(), type = bool)]
         pub(crate) peaks: RefCell<Option<Vec<(f64, f64)>>>,
         pub(crate) pipeline: RefCell<Option<(gst::Element, gst::bus::BusWatchGuard)>>,
+        // Changes with each load of the peaks, for another track or as the
+        // waveform is turned off or on, so that a read of the cache that
+        // was under way is left out once it's done
+        pub(crate) loads: Cell<u64>,
         pub(crate) settings: gio::Settings,
     }
 
@@ -104,6 +111,7 @@ mod imp {
                 track: RefCell::default(),
                 peaks: RefCell::default(),
                 pipeline: RefCell::default(),
+                loads: Cell::new(0),
                 settings: utils::settings_manager(),
             }
         }
@@ -197,7 +205,7 @@ impl WaveformGenerator {
         self.notify_has_peaks();
     }
 
-    async fn load_peaks_cache(&self, track: &Track, uuid: String) {
+    async fn load_peaks_cache(&self, load: u64, uuid: String) {
         let path = cache_path(&uuid);
         let contents = gio::File::for_path(&path).load_contents_future().await;
         let peaks = if let Ok((bytes, _)) = contents {
@@ -218,8 +226,9 @@ impl WaveformGenerator {
             peaks
         };
 
-        // Another track might have been set while we were loading
-        if self.imp().track.borrow().as_ref() != Some(track) {
+        // Another track might have been set while we were loading, or the
+        // waveform turned off
+        if self.imp().loads.get() != load {
             return;
         }
 
@@ -236,6 +245,8 @@ impl WaveformGenerator {
     }
 
     fn load_peaks(&self) {
+        let load = self.imp().loads.get().wrapping_add(1);
+        self.imp().loads.set(load);
         // The pipeline of the previous track would otherwise keep adding
         // its peaks to the ones of this track, and save them as its own
         self.stop_pipeline();
@@ -257,7 +268,7 @@ impl WaveformGenerator {
             ctx.spawn_local(clone!(
                 #[weak(rename_to = this)]
                 self,
-                async move { this.load_peaks_cache(&track, uuid).await }
+                async move { this.load_peaks_cache(load, uuid).await }
             ));
         } else {
             // Without a name for its cache, there's no waveform to show;

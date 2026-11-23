@@ -526,13 +526,15 @@ mod imp {
                     // cover files changed since the last scan, and of those
                     // to read again if they have no cover, see
                     // `ScanResult`; the number of tracks that are new,
-                    // changed or gone, and whether the user asked for the
-                    // scan
+                    // changed or gone, whether the scan failed partway,
+                    // after changing tracks it doesn't count, and whether
+                    // the user asked for the scan
                     Signal::builder("scan-finished")
                         .param_types([
                             Vec::<String>::static_type(),
                             Vec::<String>::static_type(),
                             u32::static_type(),
+                            bool::static_type(),
                             bool::static_type(),
                         ])
                         .build(),
@@ -669,7 +671,7 @@ impl LibraryView {
     }
 
     pub(crate) fn connect_scan_finished<
-        F: Fn(&Self, Vec<String>, Vec<String>, u32, bool) + 'static,
+        F: Fn(&Self, Vec<String>, Vec<String>, u32, bool, bool) + 'static,
     >(
         &self,
         f: F,
@@ -681,8 +683,9 @@ impl LibraryView {
                                        uris: Vec<String>,
                                        uris_without_cover: Vec<String>,
                                        n_changed: u32,
+                                       failed: bool,
                                        requested: bool| {
-                f(view, uris, uris_without_cover, n_changed, requested);
+                f(view, uris, uris_without_cover, n_changed, failed, requested);
             }),
         )
     }

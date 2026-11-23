@@ -289,10 +289,12 @@ impl LibraryView {
                 // panicked
                 counting.set(true);
                 this.imp().last_scan_finished.set(Some(Instant::now()));
-                if result.covers_changed {
+                // A scan that failed partway could have changed anything
+                let failed = result.failed || !finished;
+                if result.covers_changed || failed {
                     this.imp().covers_changed.set(true);
                 }
-                if result.n_changed > 0 {
+                if result.n_changed > 0 || failed {
                     this.imp().tracks_changed.set(true);
                 }
                 // The tracks to read again: those that changed, and those
@@ -320,7 +322,7 @@ impl LibraryView {
                 if this.imp().rescan_pending.take() {
                     this.emit_by_name::<()>(
                         "scan-finished",
-                        &[&uris, &uris_without_cover, &n_changed, &requested],
+                        &[&uris, &uris_without_cover, &n_changed, &failed, &requested],
                     );
                     this.run_scan(false);
                     return;
@@ -329,7 +331,7 @@ impl LibraryView {
                 this.reload();
                 this.emit_by_name::<()>(
                     "scan-finished",
-                    &[&uris, &uris_without_cover, &n_changed, &requested],
+                    &[&uris, &uris_without_cover, &n_changed, &failed, &requested],
                 );
             }
         ));

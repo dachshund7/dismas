@@ -33,6 +33,9 @@ pub(crate) struct ScanResult {
     pub(crate) covers_changed: bool,
     // What to watch for changes, see `folders_to_watch()`
     pub(crate) watch: WatchList,
+    // Whether the database failed partway: the chunks of tracks written
+    // until then stay, but what they changed isn't known
+    pub(crate) failed: bool,
 }
 
 // What to watch for changes in the music folders, as of a scan
@@ -190,7 +193,10 @@ pub(crate) fn scan(
     })
     .unwrap_or_else(|e| {
         warn!("Unable to scan the library: {e}");
-        ScanResult::default()
+        ScanResult {
+            failed: true,
+            ..ScanResult::default()
+        }
     });
     debug!("Library scan: {} ms", now.elapsed().as_millis());
     // Even when the database couldn't be read, the folders are watched
@@ -241,12 +247,28 @@ pub(super) fn folders_to_watch(
     };
     let canonical =
         |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let portal = |root: &Path| {
+        folders
+            .iter()
+            .any(|folder| folder.path == root && folder.host.is_some())
+    };
+    // An empty music folder counts as one that isn't there, as a drive is
+    // often mounted there, but it can get its first files without one, as
+    // the Music folder of a new account does. It's watched for them; a
+    // drive mounted on it brings it back as one mounted anywhere does
+    for root in &roots.unavailable {
+        if std::fs::read_dir(root).is_err() {
+            continue;
+        }
+        if portal(root) || is_remote(root) {
+            list.unwatched = true;
+        } else {
+            list.folders.push(root.clone());
+        }
+    }
     for (root, tree) in roots.available.iter().zip(trees) {
         list.available.push(canonical(root));
-        let portal = folders
-            .iter()
-            .any(|folder| folder.path == *root && folder.host.is_some());
-        if portal || is_remote(root) {
+        if portal(root) || is_remote(root) {
             debug!("Library: not watching {root:?}");
             list.unwatched = true;
             continue;
