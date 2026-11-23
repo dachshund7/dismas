@@ -83,7 +83,7 @@ impl Window {
         let Some((query, text, caption, endless)) = rule else {
             return Err(i18n("Unable to open the smart playlist"));
         };
-        if query.rule_needs().stats {
+        if query.rule_needs().any_plays() {
             self.player().save_listen();
         }
         let tracks = self.rule_tracks(query.clone()).await?;

@@ -220,6 +220,12 @@ impl Needs {
         self.added || self.favorite_albums || self.favorite_works
     }
 
+    // Whether a play can change what it matches, by the play stats or by
+    // when the listens ended
+    pub(crate) fn any_plays(&self) -> bool {
+        self.stats || self.listens
+    }
+
     // Whether marking a favorite can change what it matches
     pub(crate) fn any_favorites(&self) -> bool {
         self.favorites || self.favorite_albums || self.favorite_works

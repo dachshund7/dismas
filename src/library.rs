@@ -393,6 +393,28 @@ pub(crate) fn has_albums(hidden: &[PathBuf]) -> bool {
     })
 }
 
+// Whether a track's file is in one of the `folders`, as in a music folder
+// that's away, whose tracks are kept, but hidden, see `Roots`; one that's
+// only empty has none
+pub(crate) fn has_tracks_in(folders: &[PathBuf]) -> bool {
+    !folders.is_empty()
+        && query_or_default("look for the tracks of folders", |conn| {
+            query_has_tracks_in(conn, folders)
+        })
+}
+
+fn query_has_tracks_in(conn: &Connection, folders: &[PathBuf]) -> rusqlite::Result<bool> {
+    let mut stmt =
+        conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE file >= ?1 AND file < ?2)")?;
+    for folder in folders {
+        let (start, end) = folder_range(folder);
+        if stmt.query_row(params![start, end], |row| row.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // The tracks the filter matches, as the Tracks toggle takes them from the
 // albums, each with its title, if its tags give one; the tracks in the
 // `hidden` folders are left out

@@ -9,7 +9,8 @@
 // written with the tracks its rule picks, after each scan that changed the
 // library, the first one too, after its rule is saved, and every few
 // minutes while the play stats change, for a rule that reads them, see
-// `write_smart_copies()`. Not one whose rule picks at random, which would
+// `write_smart_copies()`; and only once a drive that has tracks is back,
+// see `send_smart_write()`. Not one whose rule picks at random, which would
 // be another list at each write, and which a sync tool would send again
 
 use std::{
@@ -127,10 +128,13 @@ impl Window {
                 #[upgrade_or]
                 glib::ControlFlow::Break,
                 move || {
+                    // Counted as written only once the copies are, as a scan
+                    // that changes nothing doesn't write them, see
+                    // `library_scanned()`; until then, the next tick tries
                     let writes = play_stats::writes();
                     let kept = &win.imp().kept_copies;
-                    if kept.stats_written.replace(writes) != writes {
-                        win.write_stats_copies();
+                    if kept.stats_written.get() != writes && win.write_stats_copies() {
+                        kept.stats_written.set(writes);
                     }
                     glib::ControlFlow::Continue
                 }
@@ -203,20 +207,22 @@ impl Window {
     }
 
     // Writes the copies of the smart playlists kept whose rules read the
-    // play stats, as they change
-    fn write_stats_copies(&self) {
+    // play stats, as they change; whether the library was whole, see
+    // `library_whole()`, so that they were
+    fn write_stats_copies(&self) -> bool {
         if !self.library_whole() {
-            return;
+            return false;
         }
         for name in copies::kept_smart_playlists(&self.imp().settings) {
             let Some(query) = kept_rule(&name) else {
                 continue;
             };
             let needs = query.rule_needs();
-            if needs.stats || needs.listens || needs.any_favorites() {
+            if needs.any_plays() || needs.any_favorites() {
                 self.send_smart_write(&name, query, false, false);
             }
         }
+        true
     }
 
     // Whether the library is read whole: not before the first scan is over,
@@ -311,19 +317,50 @@ impl Window {
     }
 
     // Writes the copy of a kept smart playlist with the tracks that its
-    // `query` picks now, carried out in a worker
+    // `query` picks now, carried out in a worker. Not while a music folder
+    // that has tracks is away, as a drive that isn't plugged in: its tracks
+    // would be left out, as they can't play, and a sync tool would delete
+    // them from the phone. The copy waits for the end of a scan then, see
+    // `write_smart_copies()`, as one starts when a drive is plugged in,
+    // unless the user asked for it now, `force` or `first`. The folders are
+    // looked at as the rule is carried out, rather than taken from the last
+    // reload of the albums, which a drive just plugged in can be ahead of
     fn send_smart_write(&self, name: &str, query: Query, force: bool, first: bool) {
         let name = name.to_string();
-        let kept = &self.imp().kept_copies;
+        let imp = self.imp();
+        let kept = &imp.kept_copies;
         let number = kept.next_smart_write.get() + 1;
         kept.next_smart_write.set(number);
         kept.smart_writes.borrow_mut().insert(name.clone(), number);
+        let sources = library::SearchSources::of_folders(&imp.settings);
+        let folders = library::music_folders(&imp.settings);
+        let waits_for_folders = !force && !first;
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
-                let Ok(tracks) = win.rule_tracks(query).await else {
-                    return;
+                let picked = gio::spawn_blocking(move || {
+                    let roots = library::roots(&folders);
+                    if waits_for_folders && library::has_tracks_in(&roots.unavailable) {
+                        return Err(());
+                    }
+                    Ok(library::rule_tracks(
+                        &query,
+                        Some(&sources),
+                        &roots.hidden(),
+                        None,
+                    ))
+                })
+                .await
+                .unwrap_or(Ok(None));
+                let tracks = match picked {
+                    Ok(Some(tracks)) => tracks,
+                    Ok(None) => return,
+                    Err(()) => {
+                        debug!("The copy of “{name}” waits for the music folders that are away");
+                        win.imp().kept_copies.smart_pending.set(true);
+                        return;
+                    }
                 };
                 // Renamed, deleted or no longer kept meanwhile, or written
                 // again since, after the rename's or the removal's job

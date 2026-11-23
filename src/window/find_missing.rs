@@ -253,10 +253,13 @@ impl Window {
         let imp = self.imp();
         if imp.following_renames.finish() {
             self.follow_renames();
-        } else if imp.arrivals_after_renames.take() {
+            return;
+        }
+        if imp.arrivals_after_renames.take() {
             self.take_arrivals();
             self.take_playlist_arrivals();
         }
+        self.put_waiting_helping();
     }
 
     // After a scan: the renames are followed before the new tracks are

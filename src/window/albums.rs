@@ -592,6 +592,7 @@ impl Window {
                 } else {
                     win.take_arrivals();
                     win.take_playlist_arrivals();
+                    win.put_waiting_helping();
                 }
                 win.read_offer_after_scan();
                 win.library_scanned(n_changed, first);

@@ -357,25 +357,31 @@ pub(super) fn path_of_bytes(bytes: &[u8]) -> Cow<'_, Path> {
 }
 
 // A condition that leaves out the tracks whose file is in one of the
-// folders, and its parameters: the paths in a folder sort between its path
-// with a slash, and with the character after the slash, '0'
+// folders, and its parameters, see `folder_range()`
 pub(super) fn hidden_condition(column: &str, hidden: &[PathBuf]) -> (String, Vec<Vec<u8>>) {
     let mut sql = String::new();
     let mut params = Vec::new();
     for folder in hidden {
-        let mut start = path_bytes(folder).to_vec();
-        if start.last() != Some(&b'/') {
-            start.push(b'/');
-        }
-        let mut end = start.clone();
-        if let Some(last) = end.last_mut() {
-            *last += 1;
-        }
+        let (start, end) = folder_range(folder);
         sql.push_str(&format!(" AND NOT ({column} >= ? AND {column} < ?)"));
         params.push(start);
         params.push(end);
     }
     (sql, params)
+}
+
+// The paths in a folder sort from its path with a slash, included, to its
+// path with the character after the slash, '0', left out
+pub(super) fn folder_range(folder: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut start = path_bytes(folder).to_vec();
+    if start.last() != Some(&b'/') {
+        start.push(b'/');
+    }
+    let mut end = start.clone();
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    (start, end)
 }
 
 // The placeholders of `n` values in a list of SQL, e.g. "?, ?"

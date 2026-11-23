@@ -2878,6 +2878,38 @@ fn trash_and_hidden_folders_are_not_read() {
 }
 
 #[test]
+fn the_tracks_of_a_folder_are_found_by_their_files() {
+    use super::query_has_tracks_in;
+
+    let conn = test_db();
+    for (path, file) in [
+        ("/m/A/One.flac", "/m/A/One.flac"),
+        // A track of a CUE sheet, by the file that plays
+        ("/m/C/Album.cue/track01", "/c/Album.flac"),
+    ] {
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added)
+                 VALUES (?1, ?2, 0, 0, 0, 0)",
+            rusqlite::params![path.as_bytes(), file.as_bytes()],
+        )
+        .unwrap();
+    }
+    let has = |folders: &[&str]| {
+        let folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+        query_has_tracks_in(&conn, &folders).unwrap()
+    };
+
+    assert!(has(&["/m/A"]));
+    assert!(has(&["/m/A/"]));
+    assert!(has(&["/e", "/c"]));
+    // Not a folder of /m/A, nor one only a path is under
+    assert!(!has(&["/m/Ab"]));
+    assert!(!has(&["/m/C"]));
+    assert!(!has(&["/m/A/One"]));
+    assert!(!has(&[]));
+}
+
+#[test]
 fn the_albums_of_hidden_folders_are_left_out() {
     use super::query_albums;
 

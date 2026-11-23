@@ -758,7 +758,10 @@ impl Window {
     // with which it never ends. Nor while the renames are followed, as a
     // track of the queue under its old path would be lacked under its new
     // one, and be there twice once it's moved; it's asked again at the next
-    // position, well before the end. This is asked at each position, so it
+    // position, well before the end. During a scan, which ends with them,
+    // the tracks are picked, and wait for them, see `put_helping()`, rather
+    // than asked for later, as the music could run out meanwhile, and no
+    // position would ask again. This is asked at each position, so it
     // looks at what the window has before what the settings and the rule's
     // file have
     pub(super) fn top_up_when_due(&self, remaining: u64) {
@@ -840,10 +843,7 @@ impl Window {
                 let files: Vec<gio::File> = found.map_or_default(|found| files_of(found.paths));
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
-                    win.after_loads(move |win| {
-                        win.imp().topping_up.set(false);
-                        win.put_helping(&following, tracks, playing);
-                    });
+                    win.after_loads(move |win| win.put_helping(following, tracks, playing));
                 });
             }
         ));
@@ -854,18 +854,39 @@ impl Window {
     // helping that can't be put in is asked for again, once the queue is
     // selected and plays again. The music goes on if it ran out meanwhile,
     // when it was `playing` as they were asked for, and not if they were
-    // asked for long after it ended, as for a track moved to another file
-    fn put_helping(&self, read: &Following, tracks: Vec<Track>, playing: bool) {
+    // asked for long after it ended, as for a track moved to another file.
+    // While the library is scanned, or the renames are followed, they wait
+    // for the end of both, see `put_waiting_helping()`: they can have been
+    // picked from a library that has a file of the queue under its new
+    // path, which the queue has under its old one until it's moved, and
+    // would have twice then. Once it's moved, `put_lacked()` leaves it out
+    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool) {
+        let imp = self.imp();
+        if self.library_scanning() || imp.following_renames.running() {
+            let put = move |win: &Self| win.put_helping(read, tracks, playing);
+            imp.waiting_helping.replace(Some(Box::new(put)));
+            return;
+        }
+        imp.topping_up.set(false);
         if !self
             .following()
-            .is_some_and(|following| following.same_as(read))
+            .is_some_and(|following| following.same_as(&read))
             || !self.selected_playlist().is_empty()
         {
-            self.imp().topped_up_for.take();
+            imp.topped_up_for.take();
             return;
         }
         if self.put_lacked(tracks, None) > 0 && playing {
             self.player().play_on();
+        }
+    }
+
+    // Once a scan that follows no renames ends, or following them does,
+    // the tracks an endless smart playlist picked meanwhile, see
+    // `put_helping()`, which wait again if the other is still going
+    pub(super) fn put_waiting_helping(&self) {
+        if let Some(put) = self.imp().waiting_helping.take() {
+            self.after_loads(put);
         }
     }
 

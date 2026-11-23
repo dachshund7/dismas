@@ -378,6 +378,9 @@ mod imp {
         // see `top_up_queue()`
         pub(super) topping_up: Cell<bool>,
         pub(super) topped_up_for: RefCell<Option<String>>,
+        // The tracks it picked, waiting to be put in until the scan and
+        // following the renames are over, see `put_helping()`
+        pub(super) waiting_helping: RefCell<Option<Deferred>>,
         // Whether the queue follows an endless smart playlist, as last
         // shown, which spares reading the setting at every tick of the
         // position, see `show_following()`
@@ -917,6 +920,7 @@ mod imp {
                 taking_arrivals: utils::Rerun::default(),
                 topping_up: Cell::new(false),
                 topped_up_for: RefCell::default(),
+                waiting_helping: RefCell::default(),
                 follows_endless: Cell::new(false),
                 taking_playlist_arrivals: utils::Rerun::default(),
                 following_renames: utils::Rerun::default(),

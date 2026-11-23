@@ -1170,6 +1170,16 @@ fn plays_are_counted_in_a_time_back_from_now() {
     assert!(needs.listens && !needs.stats);
     let needs = rule("pick:-plays@-26w limit:3").rule_needs();
     assert!(needs.listens && !needs.stats);
+    // Either way a play counts, and the one going on is saved first
+    for text in [
+        "plays@-26w:3",
+        "sort:plays@-1w",
+        "plays:3..",
+        "played:..2024",
+    ] {
+        assert!(rule(text).rule_needs().any_plays(), "{text}");
+    }
+    assert!(!rule("composer:bach sort:added").rule_needs().any_plays());
 }
 
 #[test]
