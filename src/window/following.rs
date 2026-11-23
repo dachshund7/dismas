@@ -848,14 +848,19 @@ impl Window {
         let following = self.check_following().filter(Following::is_endless)?;
         if self.player().queue().n_tracks() >= MAX_ENDLESS_TRACKS {
             self.stop_following();
-            self.add_toast(i18n_k(
-                // Translators: `{playlist}` and `{count}` must be left
+            // The limit, not the queue's length, which a last helping can
+            // have taken past it
+            self.add_toast(ni18n_k(
+                // Translators: `{playlist}` and `{n}` must be left
                 // unmodified; they're expanded to the name of a smart
-                // playlist and to a number of tracks, e.g. 10000
-                "No more tracks from “{playlist}” are added, as the queue has {count}",
+                // playlist, and to the length at which a queue stops taking
+                // more of its tracks, e.g. 10000
+                "No more tracks from “{playlist}” are added, as the queue has reached one track",
+                "No more tracks from “{playlist}” are added, as the queue has reached {n} tracks",
+                MAX_ENDLESS_TRACKS,
                 &[
                     ("playlist", &following.name),
-                    ("count", &MAX_ENDLESS_TRACKS.to_string()),
+                    ("n", &MAX_ENDLESS_TRACKS.to_string()),
                 ],
             ));
             return None;
