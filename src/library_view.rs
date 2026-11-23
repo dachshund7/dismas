@@ -39,7 +39,7 @@ use crate::{
         ThumbnailUpdate, TrackFilter,
     },
     play_stats,
-    search_query::{Field, IsFlag, Mode, Query, Unit},
+    search_query::{Field, IsFlag, Mode, Needs, Query, Unit},
     utils,
     work_sections::{WorkSectionModel, same_section_of},
     zoom::{self, Zoom},
@@ -1374,14 +1374,34 @@ impl LibraryView {
     // as they do for a new search
     pub(crate) fn favorite_tracks_changed(&self) {
         self.imp().favorite_tracks.replace(None);
-        // A search for the favorites finds them, or leaves them out
-        let searched = TrackFilter::query(&self.imp().search_entry.text())
-            .is_some_and(|query| query.needs().favorites);
-        if searched {
-            self.update_search();
-        } else if self.heart_filters(LibraryItems::Tracks) {
+        if !self.search_favorites_changed(|needs| needs.favorites)
+            && self.heart_filters(LibraryItems::Tracks)
+        {
             self.update_album_matches();
         }
+    }
+
+    // Follows works and recordings marked as favorites or unmarked: the
+    // hearts of the Works page, and a search for the favorite works
+    pub(crate) fn favorite_works_changed(&self) {
+        if !self.search_favorites_changed(|needs| needs.favorite_works) {
+            self.refresh_favorites();
+        }
+    }
+
+    // A favorite was marked or unmarked, of a kind the search reads when
+    // `needed` says so of what it needs: if it does, it finds the favorite,
+    // or leaves it out, in the albums and the works, and this tells whether
+    // it did. The works are read again although their search is the same,
+    // as they'd otherwise be kept, see `update_works()`
+    fn search_favorites_changed(&self, needed: impl Fn(&Needs) -> bool) -> bool {
+        let searched = TrackFilter::query(&self.imp().search_entry.text())
+            .is_some_and(|query| needed(&query.needs()));
+        if searched {
+            self.refresh_favorites();
+            self.update_album_matches();
+        }
+        searched
     }
 
     // Looks for the albums with a track that the search matches, like
@@ -1610,7 +1630,9 @@ impl LibraryView {
         }
         self.apply_favorite_albums();
         // The albums the heart shows changed
-        if self.heart_filters(LibraryItems::Albums) {
+        if !self.search_favorites_changed(|needs| needs.favorite_albums)
+            && self.heart_filters(LibraryItems::Albums)
+        {
             self.update_album_matches();
         }
         if !favorite {

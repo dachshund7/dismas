@@ -935,8 +935,8 @@ impl LibraryView {
         ));
     }
 
-    // Reads the works again, after a work or a recording was marked as a
-    // favorite or unmarked
+    // Reads the works again, after a favorite was marked or unmarked, which
+    // the hearts of the works or their search can show
     pub(crate) fn refresh_favorites(&self) {
         let generation = &self.imp().works_generation;
         generation.set(generation.get().wrapping_add(1));

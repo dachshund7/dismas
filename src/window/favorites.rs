@@ -41,23 +41,33 @@ impl Window {
     // Marks a work as a favorite, or unmarks it; the Works page shows it
     pub(super) fn mark_favorite_work(&self, key: &str, favorite: bool) {
         play_stats::set_favorite_work(key, favorite);
-        self.imp().library_view.refresh_favorites();
+        self.favorite_works_changed();
     }
 
     // Marks a recording as a favorite, or unmarks it; the Works page shows
     // it with a heart, on its work and on its cover
     pub(super) fn mark_favorite_recording(&self, recording: &FavoriteRecording, favorite: bool) {
         play_stats::set_favorite_recording(recording, favorite);
-        self.imp().library_view.refresh_favorites();
+        self.favorite_works_changed();
+    }
+
+    // A favorite recording makes its work one, so both are followed alike,
+    // and a search for the favorite works finds them, or leaves them out
+    fn favorite_works_changed(&self) {
+        let imp = self.imp();
+        imp.library_view.favorite_works_changed();
+        imp.queue_filter.favorites_changed();
     }
 
     // Marks albums as favorites, or unmarks them; their covers in the grid
-    // show it, and so does the album pane if it shows one of them
+    // show it, and so does the album pane if it shows one of them, and a
+    // search for the favorite albums finds them, or leaves them out
     pub(super) fn mark_favorite_albums(&self, ids: &[String], favorite: bool) {
         play_stats::set_favorite_albums(ids, favorite);
         let imp = self.imp();
         imp.library_view.favorite_albums_changed(ids, favorite);
         imp.album_tracks.show_favorite(ids, favorite);
+        imp.queue_filter.favorites_changed();
     }
 
     // The item of a menu that marks a work as a favorite or unmarks it,

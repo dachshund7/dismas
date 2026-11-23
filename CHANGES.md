@@ -138,6 +138,11 @@ All notable changes to this project will be documented in this file.
   cursor and the selection, and screen readers name it. In Preferences,
   Pre-amp and Path in Exported Playlists had all of their text selected
   the same way, and now keep the cursor and the selection too
+- A search for the favorites, with is:favorite, is:favorite-album or
+  is:favorite-work, didn't find a favorite just marked, or kept one just
+  unmarked, until the search changed: in the queue and on the Albums page
+  after a heart on an album, a work or a recording, and on the Works page
+  after one on a track or an album
 
 ### Removed
 
