@@ -232,11 +232,6 @@ fn fits_file_name(name: &str) -> bool {
     name.len() + ".".len() + extension + TEMPORARY_SUFFIX.len() <= 255
 }
 
-// Creates an empty playlist; the name has been checked with `check_name()`
-pub(crate) fn create(name: &str) -> std::io::Result<()> {
-    create_with_tracks(name, &[])
-}
-
 // Creates a playlist of the tracks; the name has been checked with
 // `check_name()`. A playlist that took the name since is kept, with its
 // order from before it was shuffled, and the new one isn't made, which
@@ -251,7 +246,7 @@ fn create_in(dir: &Path, name: &str, files: &[gio::File]) -> std::io::Result<()>
     // An order left from a playlist of the same name, e.g. deleted outside
     // the app, doesn't make the new one shuffled
     if let Some(unshuffled) = path_in(&dir.join("unshuffled"), name)
-        && let Err(e) = remove_if_exists(&unshuffled)
+        && let Err(e) = utils::remove_if_exists(&unshuffled)
     {
         warn!("Unable to remove the order of the playlist '{name}' before shuffling: {e}");
     }
@@ -274,7 +269,7 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let result = if unshuffled.is_file() {
         std::fs::rename(unshuffled, new_unshuffled)
     } else {
-        remove_if_exists(&new_unshuffled)
+        utils::remove_if_exists(&new_unshuffled)
     };
     if let Err(e) = result {
         warn!("Unable to rename the order of the playlist '{name}' before shuffling: {e}");
@@ -319,7 +314,7 @@ pub(crate) fn drop_unshuffled(name: &str) {
     let Some(path) = unshuffled_path(name) else {
         return;
     };
-    if let Err(e) = remove_if_exists(&path) {
+    if let Err(e) = utils::remove_if_exists(&path) {
         warn!("Unable to remove the order of the playlist '{name}' before shuffling: {e}");
     }
 }
@@ -347,17 +342,10 @@ fn retain_unshuffled_in(dir: &Path, names: &[String]) {
     for name in names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {
         if !names.contains(&name)
             && let Some(path) = path_in(&unshuffled_dir, &name)
-            && let Err(e) = remove_if_exists(&path)
+            && let Err(e) = utils::remove_if_exists(&path)
         {
             warn!("Unable to remove the order of the playlist '{name}' before shuffling: {e}");
         }
-    }
-}
-
-fn remove_if_exists(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
     }
 }
 

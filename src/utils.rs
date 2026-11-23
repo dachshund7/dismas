@@ -25,6 +25,42 @@ use crate::{
 // the document portal
 pub(crate) const ATTRIBUTE_HOST_PATH: &str = "xattr::document-portal.host-path";
 
+// Work on the main thread that runs one at a time, and once more after a
+// run if it was asked for meanwhile: `busy()` says whether a run is going,
+// and asks for another then, `start()` starts one, and `finish()` ends it,
+// saying whether another was asked for
+#[derive(Default)]
+pub(crate) struct Rerun {
+    running: Cell<bool>,
+    asked: Cell<bool>,
+}
+
+impl Rerun {
+    pub(crate) fn busy(&self) -> bool {
+        if self.running.get() {
+            self.asked.set(true);
+        }
+        self.running.get()
+    }
+
+    pub(crate) fn start(&self) {
+        self.running.set(true);
+    }
+
+    pub(crate) fn ask(&self) {
+        self.set_asked(true);
+    }
+
+    pub(crate) fn set_asked(&self, asked: bool) {
+        self.asked.set(asked);
+    }
+
+    pub(crate) fn finish(&self) -> bool {
+        self.running.set(false);
+        self.asked.take()
+    }
+}
+
 // The part of a list that changed, past the items it has in common at its
 // start and at its end, which `same(old, new)` compares: where it starts,
 // the number of old items removed there, and the number of new ones put in

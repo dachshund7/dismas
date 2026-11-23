@@ -41,6 +41,14 @@ pub(crate) fn remove_old_files(dir: &std::path::Path, age: std::time::Duration) 
     }
 }
 
+// Removes a file, which can be gone already
+pub(crate) fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 // Opens a file that anyone could have put there, such as a cover next to
 // the tracks or a track of a playlist, if it's a regular file. Opening a
 // named pipe would wait for something to write to it, which stopped the

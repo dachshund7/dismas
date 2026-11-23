@@ -41,7 +41,7 @@ impl LibraryView {
                     favorites,
                 ) = gio::spawn_blocking(move || {
                     let roots = library::roots(&folders);
-                    let hidden = [roots.unavailable.as_slice(), &roots.excluded].concat();
+                    let hidden = roots.hidden();
                     let albums = library::albums(&hidden);
                     // Only asked while there's no album to show: with
                     // only the folders left out hidden, the albums found

@@ -241,6 +241,14 @@ pub(crate) struct Roots {
     pub(crate) excluded: Vec<PathBuf>,
 }
 
+impl Roots {
+    // The folders whose tracks are hidden: those that aren't there, and
+    // those left out
+    pub(crate) fn hidden(&self) -> Vec<PathBuf> {
+        [self.unavailable.as_slice(), &self.excluded].concat()
+    }
+}
+
 // The music folders, without those in another one; this blocks
 pub(crate) fn roots(folders: &[MusicFolder]) -> Roots {
     let keyed = folders

@@ -583,12 +583,10 @@ impl Window {
             self,
             move |_, uris, uris_without_cover, n_changed, requested| {
                 win.reload_changed_tracks(uris, uris_without_cover);
-                // The files that came in can be new tracks for the queue,
-                // and those that waited are read once the library is whole
                 // The playlists and the play stats follow the files renamed
                 // since, and after the first scan of a session, which retries
                 // a move that failed; and then the new tracks come in
-                let first = !win.imp().renames_followed.replace(true);
+                let first = !win.imp().scanned.replace(true);
                 if n_changed > 0 || first {
                     win.follow_renames_then_arrivals();
                 } else {
@@ -596,7 +594,7 @@ impl Window {
                     win.take_playlist_arrivals();
                 }
                 win.read_offer_after_scan();
-                win.library_scanned(n_changed);
+                win.library_scanned(n_changed, first);
                 if requested {
                     let msg = if n_changed == 0 {
                         i18n("No changes found in the music folders")
@@ -669,7 +667,7 @@ impl Window {
         })
         .await
         .ok()?;
-        Some(paths.into_iter().map(gio::File::for_path).collect())
+        Some(files_of(paths))
     }
 
     // Opens the folder of an album, with its first track selected, or its

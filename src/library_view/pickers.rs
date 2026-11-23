@@ -256,15 +256,21 @@ impl LibraryView {
     // only the favorites
     pub(crate) fn clear_picks(&self) {
         let imp = self.imp();
-        imp.composer.replace(None);
-        imp.performer.replace(None);
-        self.update_picks();
+        self.forget_picks();
         if imp.favorites_button.is_active() {
             // Which searches again
             imp.favorites_button.set_active(false);
         } else {
             self.update_search();
         }
+    }
+
+    // No composer or performer is picked, without searching again
+    pub(super) fn forget_picks(&self) {
+        let imp = self.imp();
+        imp.composer.replace(None);
+        imp.performer.replace(None);
+        self.update_picks();
     }
 
     // The composer and the performer whose albums are shown are under the

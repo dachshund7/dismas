@@ -619,11 +619,20 @@ impl Window {
         entry.select_region(0, -1);
     }
 
+    // Makes the file of a playlist of the tracks, see
+    // `playlists::create_with_tracks()`. What's left of one of its name,
+    // deleted outside the app, goes, as its order from before a shuffle
+    // does: the smart playlist it followed
+    pub(super) fn make_playlist(&self, name: &str, files: &[gio::File]) -> std::io::Result<()> {
+        playlists::create_with_tracks(name, files)?;
+        self.playlist_following_deleted(name);
+        Ok(())
+    }
+
     // Creates an empty playlist, and selects it to add tracks to it
     fn create_playlist(&self, name: &str) {
-        match playlists::create(name) {
+        match self.make_playlist(name, &[]) {
             Ok(()) => {
-                self.playlist_made(name);
                 self.set_playlists_visible(false);
                 self.select_playlist(name);
             }
@@ -649,7 +658,7 @@ impl Window {
             };
             let result = files
                 .ok_or_else(|| std::io::Error::other("Unable to read the queue"))
-                .and_then(|files| playlists::create_with_tracks(&name, &files));
+                .and_then(|files| win.make_playlist(&name, &files));
             match result {
                 Ok(()) => {
                     // Shuffled like the queue, to put back the same order,
@@ -659,7 +668,6 @@ impl Window {
                     ResumePoints::update(&win.imp().settings, |points| points.copy("", &name));
                     // And takes in the new tracks of the smart playlist the
                     // queue follows, if any
-                    win.playlist_made(&name);
                     win.queue_following_copied(&name);
                     win.update_playlists_page();
                     win.update_playlists_menu();
@@ -803,12 +811,11 @@ impl Window {
         }
 
         let name = playlists::free_name(&stem);
-        if let Err(e) = playlists::create_with_tracks(&name, &found) {
+        if let Err(e) = self.make_playlist(&name, &found) {
             log::warn!("Unable to import the playlist '{name}': {e}");
             self.add_toast(i18n("Unable to import the playlist"));
             return;
         }
-        self.playlist_made(&name);
         self.update_playlists_page();
         self.update_playlists_menu();
 

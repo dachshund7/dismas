@@ -264,6 +264,12 @@ pub(crate) fn load(name: &str) -> Result<SmartRule, LoadError> {
     load_in(&playlists::data_dir(), name)
 }
 
+// The rule of a smart playlist to carry out, none when its file can't be
+// read or its rule can't be carried out, see `SmartRule::query()`
+pub(crate) fn load_query(name: &str) -> Option<Query> {
+    load(name).ok()?.query().ok()
+}
+
 fn load_in(dir: &Path, name: &str) -> Result<SmartRule, LoadError> {
     let path = path_in(dir, name).ok_or(LoadError::Unreadable)?;
     let contents = match utils::read_up_to(&path, MAX_FILE_SIZE as u64) {

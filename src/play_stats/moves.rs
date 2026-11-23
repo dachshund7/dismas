@@ -143,18 +143,18 @@ fn has_any(conn: &Connection, moves: &[UriMove]) -> rusqlite::Result<bool> {
     Ok(false)
 }
 
-// What one side of a move had: its totals, and when it was marked a
-// favorite
+// What one side of a move had: its totals, its plays, the seconds heard
+// and its last play, and when it was marked a favorite
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Side {
-    totals: Option<(i64, i64, i64)>,
+    totals: Option<[i64; 3]>,
     favorited: Option<i64>,
 }
 
 fn side(tx: &rusqlite::Transaction, uri: &str) -> rusqlite::Result<Side> {
     let totals = tx
         .prepare_cached("SELECT plays, heard, last_played FROM totals WHERE uri = ?1")?
-        .query_row([uri], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .query_row([uri], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))
         .optional()?;
     let favorited = tx
         .prepare_cached("SELECT added FROM favorites WHERE uri = ?1")?
@@ -229,7 +229,7 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
             )?;
         }
         match (before.totals, after.totals) {
-            (Some((plays, heard, last)), Some(_)) => {
+            (Some([plays, heard, last]), Some(_)) => {
                 exec(
                     "UPDATE totals SET plays = plays + ?2, heard = heard + ?3,
                          last_played = MAX(last_played, ?4)
@@ -281,8 +281,7 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let part =
-            |side: Side, i: usize| side.totals.map(|totals| [totals.0, totals.1, totals.2][i]);
+        let part = |side: Side, i: usize| side.totals.map(|totals| totals[i]);
         exec(
             "INSERT INTO uri_moves (run, moved, old_uri, new_uri,
                  old_plays, old_heard, old_last_played, old_favorited,

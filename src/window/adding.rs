@@ -194,9 +194,8 @@ impl Window {
     }
 
     fn create_playlist_with(&self, name: &str, files: &[gio::File]) {
-        match playlists::create_with_tracks(name, files) {
+        match self.make_playlist(name, files) {
             Ok(()) => {
-                self.playlist_made(name);
                 self.update_playlists_page();
                 self.update_playlists_menu();
                 self.add_added_to_playlist_toast(name, files.len());

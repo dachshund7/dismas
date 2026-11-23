@@ -21,7 +21,10 @@ use std::{
 use adw::prelude::*;
 
 use super::*;
-use crate::kept_copies::{self as copies, CopyConfig, Job, Outcome, Report, Writer};
+use crate::{
+    kept_copies::{self as copies, CopyConfig, Job, Outcome, Report, Writer},
+    search_query::Query,
+};
 
 // How long after a playlist's last change its copy is written
 const SETTLE_TIME: Duration = Duration::from_secs(3);
@@ -47,10 +50,8 @@ pub(crate) struct KeptCopies {
     told_changed: RefCell<HashSet<String>>,
     told_missing: Cell<bool>,
     // The play stats' `writes()` when the copies of the smart playlists
-    // whose rules read them were last written, and whether a scan finished
-    // since the app started, after which they're all written
+    // whose rules read them were last written
     stats_written: Cell<u64>,
-    scanned: Cell<bool>,
     // The last write asked for each smart playlist, by a number that goes
     // up, so that the tracks its rule picked earlier, if they come later,
     // aren't written over them, see `send_write()`
@@ -129,7 +130,7 @@ impl Window {
                     let writes = play_stats::writes();
                     let kept = &win.imp().kept_copies;
                     if kept.stats_written.replace(writes) != writes {
-                        win.write_smart_copies(true);
+                        win.write_stats_copies();
                     }
                     glib::ControlFlow::Continue
                 }
@@ -179,36 +180,41 @@ impl Window {
     }
 
     // Writes the copies of the smart playlists kept, with the tracks their
-    // rules pick now, or only those whose rules read the play stats,
-    // `by_stats`, as they change. After a scan, and once the first one is
-    // done, as the library is whole then
-    pub(super) fn write_smart_copies(&self, by_stats: bool) {
+    // rules pick now, once the library is whole, see `library_whole()`, if
+    // they were `asked` to be now or before. After a scan that changed the
+    // library, and after the first one, as the library is whole then
+    pub(super) fn write_smart_copies(&self, asked: bool) {
         let kept = &self.imp().kept_copies;
+        if asked {
+            kept.smart_pending.set(true);
+        }
         // A scan that changed the library can end with another one starting
         // at once, as files changed while it read them, and the write waits
-        // for its end. Without one waiting, after a scan, all wait for it
-        if !by_stats && !kept.smart_pending.get() {
+        // for its end
+        if !kept.smart_pending.get() || !self.library_whole() {
             return;
         }
-        if !self.library_whole() {
-            if !by_stats {
-                kept.smart_pending.set(true);
+        kept.smart_pending.set(false);
+        for name in copies::kept_smart_playlists(&self.imp().settings) {
+            if let Some(query) = kept_rule(&name) {
+                self.send_smart_write(&name, query, false, false);
             }
-            return;
         }
-        if !by_stats {
-            kept.smart_pending.set(false);
+    }
+
+    // Writes the copies of the smart playlists kept whose rules read the
+    // play stats, as they change
+    fn write_stats_copies(&self) {
+        if !self.library_whole() {
+            return;
         }
         for name in copies::kept_smart_playlists(&self.imp().settings) {
-            let reads_stats = rule_files::load(&name)
-                .ok()
-                .and_then(|rule| rule.query().ok())
-                .is_some_and(|query| {
-                    let needs = query.rule_needs();
-                    needs.stats || needs.listens || needs.any_favorites()
-                });
-            if !by_stats || reads_stats {
-                self.send_write(&name, false, false);
+            let Some(query) = kept_rule(&name) else {
+                continue;
+            };
+            let needs = query.rule_needs();
+            if needs.stats || needs.listens || needs.any_favorites() {
+                self.send_smart_write(&name, query, false, false);
             }
         }
     }
@@ -218,19 +224,14 @@ impl Window {
     // its schema; a smart playlist's copy written from it then would be
     // sent half, until the scan's end writes it again
     fn library_whole(&self) -> bool {
-        self.imp().kept_copies.scanned.get() && !self.library_scanning()
+        self.imp().scanned.get() && !self.library_scanning()
     }
 
     // A scan finished: the copies of the smart playlists are written again
-    // when it changed the library, and after the first one, which reads
+    // when it changed the library, and after the `first` one, which reads
     // what changed while Dismas was closed
-    pub(super) fn library_scanned(&self, n_changed: u32) {
-        let kept = &self.imp().kept_copies;
-        let first = !kept.scanned.replace(true);
-        if n_changed > 0 || first {
-            kept.smart_pending.set(true);
-        }
-        self.write_smart_copies(false);
+    pub(super) fn library_scanned(&self, n_changed: u32, first: bool) {
+        self.write_smart_copies(n_changed > 0 || first);
     }
 
     // A smart playlist's rule was saved: its copy is written again with
@@ -253,7 +254,7 @@ impl Window {
         }
         // Written with the others once the library is whole
         if !self.library_whole() {
-            self.imp().kept_copies.smart_pending.set(true);
+            self.write_smart_copies(true);
             return;
         }
         self.send_write(name, false, false);
@@ -304,14 +305,14 @@ impl Window {
             });
             return;
         }
-        let Some(query) = rule_files::load(name)
-            .ok()
-            .filter(|rule| !rule.picks_at_random())
-            .and_then(|rule| rule.query().ok())
-        else {
-            return;
-        };
-        let (sources, hidden) = self.rule_library();
+        if let Some(query) = kept_rule(name) {
+            self.send_smart_write(name, query, force, first);
+        }
+    }
+
+    // Writes the copy of a kept smart playlist with the tracks that its
+    // `query` picks now, carried out in a worker
+    fn send_smart_write(&self, name: &str, query: Query, force: bool, first: bool) {
         let name = name.to_string();
         let kept = &self.imp().kept_copies;
         let number = kept.next_smart_write.get() + 1;
@@ -321,13 +322,7 @@ impl Window {
             #[weak(rename_to = win)]
             self,
             async move {
-                let tracks = gio::spawn_blocking(move || {
-                    library::rule_tracks(&query, Some(&sources), &hidden, None)
-                })
-                .await
-                .ok()
-                .flatten();
-                let Some(tracks) = tracks else {
+                let Ok(tracks) = win.rule_tracks(query).await else {
                     return;
                 };
                 // Renamed, deleted or no longer kept meanwhile, or written
@@ -337,7 +332,7 @@ impl Window {
                 if !win.is_kept_smart(&name) || !latest {
                     return;
                 }
-                let files = tracks.paths.into_iter().map(gio::File::for_path).collect();
+                let files = files_of(tracks.paths);
                 win.send_copy_job(|config| Job::WriteTracks {
                     name,
                     files,
@@ -365,8 +360,7 @@ impl Window {
         let names = copies::kept_playlists(&self.imp().settings);
         self.imp().kept_copies.dirty.borrow_mut().extend(names);
         self.write_dirty_copies();
-        self.imp().kept_copies.smart_pending.set(true);
-        self.write_smart_copies(false);
+        self.write_smart_copies(true);
     }
 
     // At startup, only the copies that are behind their playlists, so that
@@ -628,4 +622,15 @@ impl Window {
         );
         dialog.present(Some(self));
     }
+}
+
+// The rule of a kept smart playlist to carry out for its copy: none for one
+// that picks at random, whose copy isn't kept, see
+// `Window::kept_smart_playlist_changed()`
+fn kept_rule(name: &str) -> Option<Query> {
+    rule_files::load(name)
+        .ok()
+        .filter(|rule| !rule.picks_at_random())?
+        .query()
+        .ok()
 }

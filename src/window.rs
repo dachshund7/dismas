@@ -372,25 +372,28 @@ mod imp {
         // Whether the new tracks of the smart playlist the queue follows
         // are being taken in, and whether they were asked for again
         // meanwhile, see `take_arrivals()`
-        pub(super) taking_arrivals: Cell<bool>,
-        pub(super) arrivals_asked: Cell<bool>,
+        pub(super) taking_arrivals: utils::Rerun,
         // Whether an endless smart playlist is picking more tracks for the
         // queue, and the URI of the current track it last picked them for,
         // see `top_up_queue()`
         pub(super) topping_up: Cell<bool>,
         pub(super) topped_up_for: RefCell<Option<String>>,
+        // Whether the queue follows an endless smart playlist, as last
+        // shown, which spares reading the setting at every tick of the
+        // position, see `show_following()`
+        pub(super) follows_endless: Cell<bool>,
         // The same as `taking_arrivals` for the saved playlists that follow
         // a smart playlist, see `take_playlist_arrivals()`
-        pub(super) taking_playlist_arrivals: Cell<bool>,
-        pub(super) playlist_arrivals_asked: Cell<bool>,
+        pub(super) taking_playlist_arrivals: utils::Rerun,
         // Whether the playlists are following the files renamed since the
         // last scan, and whether that was asked for again meanwhile, see
         // `follow_renames()`
-        pub(super) following_renames: Cell<bool>,
-        pub(super) renames_asked: Cell<bool>,
-        // Whether they were followed since the app started, and whether the
-        // new tracks wait for them to be, see `follow_renames_then_arrivals()`
-        pub(super) renames_followed: Cell<bool>,
+        pub(super) following_renames: utils::Rerun,
+        // Whether a scan finished since the app started, after which the
+        // renames are followed and the copies of the smart playlists are
+        // written, and whether the new tracks wait for the renames to be
+        // followed, see `follow_renames_then_arrivals()`
+        pub(super) scanned: Cell<bool>,
         pub(super) arrivals_after_renames: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
         // window to show
@@ -401,8 +404,7 @@ mod imp {
         // for their numbers, and asked for again meanwhile, see
         // `read_offer()`
         pub(super) offered_arrivals: RefCell<Option<following::Offer>>,
-        pub(super) reading_offer: Cell<bool>,
-        pub(super) offer_asked: Cell<bool>,
+        pub(super) reading_offer: utils::Rerun,
         // Whether the toast about them waits for them to be read, see
         // `offer_arrivals()`, and how many adds of them are going, see
         // `following::OfferAdding`
@@ -912,21 +914,18 @@ mod imp {
                 undo_toast: glib::WeakRef::new(),
                 queue_undo: RefCell::default(),
                 sort_toast: glib::WeakRef::new(),
-                taking_arrivals: Cell::new(false),
-                arrivals_asked: Cell::new(false),
+                taking_arrivals: utils::Rerun::default(),
                 topping_up: Cell::new(false),
                 topped_up_for: RefCell::default(),
-                taking_playlist_arrivals: Cell::new(false),
-                playlist_arrivals_asked: Cell::new(false),
-                following_renames: Cell::new(false),
-                renames_asked: Cell::new(false),
-                renames_followed: Cell::new(false),
+                follows_endless: Cell::new(false),
+                taking_playlist_arrivals: utils::Rerun::default(),
+                following_renames: utils::Rerun::default(),
+                scanned: Cell::new(false),
                 arrivals_after_renames: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
                 offered_arrivals: RefCell::default(),
-                reading_offer: Cell::new(false),
-                offer_asked: Cell::new(false),
+                reading_offer: utils::Rerun::default(),
                 offer_toast_asked: Cell::new(false),
                 adding_offer: Cell::new(0),
                 handlers: RefCell::default(),
@@ -1848,4 +1847,8 @@ fn shown_scrolled_window(widget: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
         child = widget.next_sibling();
     }
     None
+}
+
+fn files_of(paths: Vec<std::path::PathBuf>) -> Vec<gio::File> {
+    paths.into_iter().map(gio::File::for_path).collect()
 }

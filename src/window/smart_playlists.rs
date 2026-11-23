@@ -42,7 +42,7 @@ impl Window {
 
     // The tracks a rule picks from the library now, in a separate thread;
     // none when the library can't be read, with why
-    async fn rule_tracks(&self, query: Query) -> Result<library::RuleTracks, String> {
+    pub(super) async fn rule_tracks(&self, query: Query) -> Result<library::RuleTracks, String> {
         let (sources, hidden) = self.rule_library();
         let tracks = gio::spawn_blocking(move || {
             library::rule_tracks(&query, Some(&sources), &hidden, None)
@@ -162,10 +162,6 @@ impl Window {
         request
     }
 
-    // Saves the tracks a smart playlist made by the user picks now as a
-    // playlist, where the user picks, as Export… does a playlist's. They're
-    // picked first, so that a rule that finds nothing says so, rather than
-    // asking where to save nothing
     // Open as a Search, in a smart playlist's menu: the album pages search
     // for the terms of its rule, the page that plays what its `by:` takes:
     // the Albums page whole albums, with the Tracks toggle on, the tracks
@@ -174,10 +170,7 @@ impl Window {
     // works. The rule's order and limit aren't searched for, as the grid
     // has its own order, so a rule with a limit can show more than it plays
     pub(super) fn search_user_smart_playlist(&self, name: &str) {
-        let Some(query) = rule_files::load(name)
-            .ok()
-            .and_then(|rule| rule.query().ok())
-        else {
+        let Some(query) = rule_files::load_query(name) else {
             self.add_toast(i18n("Unable to open the smart playlist"));
             return;
         };
@@ -193,6 +186,10 @@ impl Window {
         view.search_for(&query.terms_text(), tracks_only);
     }
 
+    // Saves the tracks a smart playlist made by the user picks now as a
+    // playlist, where the user picks, as Export… does a playlist's. They're
+    // picked first, so that a rule that finds nothing says so, rather than
+    // asking where to save nothing
     pub(super) async fn export_user_smart_playlist(&self, name: &str) {
         let picked = self.user_smart_playlist_files(name).await;
         if let Some(picked) = self.ok_or_toast(picked) {
@@ -224,13 +221,14 @@ impl Window {
         self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
         self.kept_playlist_deleted(name);
         self.update_user_smart_playlists();
-        // The queue and the saved playlists no longer take in its new tracks
-        if self
-            .following()
-            .is_some_and(|following| following.name == name)
-        {
-            self.stop_following();
-        }
+        self.followed_rules_changed();
+    }
+
+    // A smart playlist's rule changed or went: the queue and the saved
+    // playlists no longer take in the new tracks of a rule that's another
+    // now, or gone
+    fn followed_rules_changed(&self) {
+        self.check_following();
         self.check_playlist_followings();
     }
 
@@ -339,10 +337,7 @@ impl Window {
             }
             if old_name.is_some() {
                 self.shown_user_smart_playlist_changed(&name);
-                // The queue and the saved playlists no longer take in the
-                // new tracks of a rule that's another now
-                self.check_following();
-                self.check_playlist_followings();
+                self.followed_rules_changed();
                 self.kept_smart_playlist_changed(&name);
             }
         }
@@ -408,7 +403,7 @@ impl Window {
                 };
                 let message = announce(items, &picked.name, picked.part.as_ref());
                 last_random(&win, items).replace(Some(picked.id));
-                let files = picked.paths.into_iter().map(gio::File::for_path).collect();
+                let files = files_of(picked.paths);
                 win.play_announced_in_place_of_queue(files, Some(message));
             }
         ));
@@ -476,10 +471,6 @@ pub(super) struct UserPicked {
     pub(super) caption: String,
     pub(super) files: Vec<gio::File>,
     pub(super) following: Option<Following>,
-}
-
-fn files_of(paths: Vec<PathBuf>) -> Vec<gio::File> {
-    paths.into_iter().map(gio::File::for_path).collect()
 }
 
 // The built-in smart playlists, made of the tracks they pick by the play

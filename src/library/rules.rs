@@ -335,11 +335,7 @@ fn read_rule(
         among,
         context,
     } = run;
-    let (library_id, last_arrival): (String, i64) = conn.query_row(
-        "SELECT library_id, last_arrival FROM library_state",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (library_id, last_arrival) = seen::last_arrival(conn)?;
     let last_arrival = if library_id == *settled_id {
         last_arrival.min(*settled)
     } else {

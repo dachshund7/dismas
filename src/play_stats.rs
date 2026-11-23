@@ -449,13 +449,9 @@ pub(crate) fn clear_history() -> rusqlite::Result<()> {
     // Each is tried, and the first that couldn't be removed is told
     let mut failed = None;
     for path in moves::copy_files(&data_dir()) {
-        match std::fs::remove_file(&path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => {
-                warn!("Unable to remove {path:?}: {e}");
-                failed.get_or_insert(path);
-            }
+        if let Err(e) = crate::utils::remove_if_exists(&path) {
+            warn!("Unable to remove {path:?}: {e}");
+            failed.get_or_insert(path);
         }
     }
     failed.map_or(Ok(()), |path| Err(rusqlite::Error::InvalidPath(path)))

@@ -1311,9 +1311,7 @@ impl LibraryView {
     fn clear_search(&self) {
         let imp = self.imp();
         imp.search_entry.set_text("");
-        imp.composer.replace(None);
-        imp.performer.replace(None);
-        self.update_picks();
+        self.forget_picks();
         imp.favorites_button.set_active(false);
         self.set_search_matches(TrackFilter::default(), None);
     }
@@ -1711,9 +1709,7 @@ impl LibraryView {
     pub(crate) fn search_for(&self, text: &str, tracks_only: bool) {
         let imp = self.imp();
         self.set_tracks_only(tracks_only);
-        imp.composer.replace(None);
-        imp.performer.replace(None);
-        self.update_picks();
+        self.forget_picks();
         // Which searches again with what's typed
         imp.favorites_button.set_active(false);
         imp.search_entry.set_text(text);

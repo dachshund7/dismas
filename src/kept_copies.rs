@@ -125,14 +125,7 @@ pub(crate) fn update_kept_smart_playlists(
     settings: &gio::Settings,
     change: impl FnOnce(&mut Vec<String>),
 ) {
-    let old = kept_smart_playlists(settings);
-    let mut names = old.clone();
-    change(&mut names);
-    if names != old
-        && let Err(e) = settings.set("kept-smart-playlists", names.to_variant())
-    {
-        warn!("Unable to store the smart playlists whose copies are kept: {e}");
-    }
+    update_names(settings, "kept-smart-playlists", change);
 }
 
 // Changes which playlists' copies are kept, and stores them if they
@@ -141,13 +134,17 @@ pub(crate) fn update_kept_playlists(
     settings: &gio::Settings,
     change: impl FnOnce(&mut Vec<String>),
 ) {
-    let old = kept_playlists(settings);
+    update_names(settings, "kept-playlists", change);
+}
+
+fn update_names(settings: &gio::Settings, key: &str, change: impl FnOnce(&mut Vec<String>)) {
+    let old = settings.get::<Vec<String>>(key);
     let mut names = old.clone();
     change(&mut names);
     if names != old
-        && let Err(e) = settings.set("kept-playlists", names.to_variant())
+        && let Err(e) = settings.set(key, names.to_variant())
     {
-        warn!("Unable to store the playlists whose copies are kept: {e}");
+        warn!("Unable to store the names of the playlists in {key}: {e}");
     }
 }
 

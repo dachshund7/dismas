@@ -57,9 +57,8 @@ mod imp {
         // The rows of the queue and the saved playlists, by their names,
         // empty for the queue
         pub(crate) playlist_rows: RefCell<Vec<(String, adw::ActionRow)>>,
-        // Whether the queue is the selected playlist, and the line its row
-        // has while it follows a smart playlist, see `set_queue_following()`
-        pub(crate) queue_selected: Cell<bool>,
+        // The line the Queue's row has while it follows a smart playlist,
+        // see `set_queue_following()`
         pub(crate) queue_following: RefCell<Option<String>>,
         // The menu of the Queue's row, and how many new tracks its Add New
         // Tracks adds, see `set_queue_offer()`
@@ -169,7 +168,6 @@ impl PlaylistsPage {
         }
         imp.queue_menu.replace(queue_menu);
         queue_row.add_suffix(&queue_button);
-        imp.queue_selected.set(selected.is_empty());
         show_following_line(
             &queue_row,
             selected.is_empty(),
@@ -191,7 +189,8 @@ impl PlaylistsPage {
                 name.clone(),
                 stop_following_action(&row, &row_actions, name, following.is_some()),
             );
-            show_following_line(&row, name == selected, following_line(following).as_deref());
+            let line = following.map(following_line);
+            show_following_line(&row, name == selected, line.as_deref());
             list.append(&row);
             rows.push((name.clone(), row));
         }
@@ -225,17 +224,12 @@ impl PlaylistsPage {
                     &[("playlist", name)],
                 )
             } else {
-                // Translators: `{playlist}` must be left unmodified; it is
-                // expanded to the name of a smart playlist, whose rule picks
-                // the new tracks of the library that are added to the queue
-                i18n_k(
-                    "New tracks from “{playlist}” are added",
-                    &[("playlist", name)],
-                )
+                following_line(name)
             }
         });
         if let Some((_, row)) = imp.playlist_rows.borrow().first() {
-            show_following_line(row, imp.queue_selected.get(), line.as_deref());
+            let selected = imp.selected.borrow().is_empty();
+            show_following_line(row, selected, line.as_deref());
         }
         imp.queue_following.replace(line);
     }
@@ -265,11 +259,8 @@ impl PlaylistsPage {
         let selected = imp.selected.borrow();
         for (name, row) in imp.playlist_rows.borrow().iter().skip(1) {
             let following = followings.get(name).map(String::as_str);
-            show_following_line(
-                row,
-                name == &*selected,
-                following_line(following).as_deref(),
-            );
+            let line = following.map(following_line);
+            show_following_line(row, name == &*selected, line.as_deref());
             if let Some(action) = imp.stop_following_actions.borrow().get(name) {
                 action.set_enabled(following.is_some());
             }
@@ -528,22 +519,17 @@ fn playlist_menu_button(title: &str, name: &str, selected: bool) -> gtk::MenuBut
         "win.find-missing-tracks",
         &target,
     );
-    if name.is_empty() {
-        // Only there while the queue follows a smart playlist, which the
-        // action is on for. The last item, see `show_queue_offer()`
-        let stop = gio::MenuItem::new(
-            Some(&i18n("Stop Adding _New Tracks")),
-            Some("win.stop-adding-new-tracks"),
-        );
-        stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-        menu.append_item(&stop);
+    // Only there while the playlist follows a smart playlist, which the
+    // action is on for. The queue's last item, see `show_queue_offer()`
+    let stop_action = if name.is_empty() {
+        "win.stop-adding-new-tracks"
     } else {
-        let stop = gio::MenuItem::new(
-            Some(&i18n("Stop Adding _New Tracks")),
-            Some("playlist.stop-following"),
-        );
-        stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-        menu.append_item(&stop);
+        "playlist.stop-following"
+    };
+    let stop = gio::MenuItem::new(Some(&i18n("Stop Adding _New Tracks")), Some(stop_action));
+    stop.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    menu.append_item(&stop);
+    if !name.is_empty() {
         menu_item(&menu, &i18n("_Delete…"), "win.delete-playlist", &target);
     }
 
@@ -639,16 +625,14 @@ fn stop_following_action(
 
 // The line of a saved playlist's row while it follows the smart playlist
 // `name`, if it does
-fn following_line(name: Option<&str>) -> Option<String> {
-    name.map(|name| {
-        // Translators: `{playlist}` must be left unmodified; it is
-        // expanded to the name of a smart playlist, whose rule picks the
-        // new tracks of the library that are added to a playlist
-        i18n_k(
-            "New tracks from “{playlist}” are added",
-            &[("playlist", name)],
-        )
-    })
+fn following_line(name: &str) -> String {
+    // Translators: `{playlist}` must be left unmodified; it is expanded to
+    // the name of a smart playlist, whose rule picks the new tracks of the
+    // library that are added to the queue or a playlist
+    i18n_k(
+        "New tracks from “{playlist}” are added",
+        &[("playlist", name)],
+    )
 }
 
 // The item of the Queue row's menu that adds the new tracks that wait, if

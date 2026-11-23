@@ -192,19 +192,15 @@ pub(crate) fn rename_lookups(
         let identity = file_status(path).ok()?.identity;
         Some((i64::try_from(identity.inode).ok()?, identity.created?))
     };
-    let (inside, outside): (Vec<&PathBuf>, Vec<&PathBuf>) = paths
+    let inside: Vec<PathBuf> = paths
         .iter()
-        .partition(|path| within.iter().any(|folder| path.starts_with(folder)));
-    let inside: Vec<PathBuf> = inside.into_iter().cloned().collect();
+        .filter(|path| within.iter().any(|folder| path.starts_with(folder)))
+        .cloned()
+        .collect();
     let mut lookups: HashMap<PathBuf, Lookup> =
         query_renamed_to(conn, &inside, &identity, &inodes_last)?
             .into_iter()
             .collect();
-    lookups.extend(
-        outside
-            .into_iter()
-            .map(|path| (path.clone(), Lookup::OutsideMusicFolders)),
-    );
     Ok(paths
         .iter()
         .map(|path| {
@@ -448,7 +444,7 @@ fn numbering() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
 }
 
 // The id of the library through `conn`, and the last arrival number it gave
-fn last_arrival(conn: &Connection) -> rusqlite::Result<(String, i64)> {
+pub(super) fn last_arrival(conn: &Connection) -> rusqlite::Result<(String, i64)> {
     conn.query_row(
         "SELECT library_id, last_arrival FROM library_state",
         [],

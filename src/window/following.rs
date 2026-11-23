@@ -104,8 +104,7 @@ impl Following {
     // For a smart playlist made by the user that plays now, whose rule,
     // `query`, written `rule`, picked its tracks from the library of
     // `tracks.library_id`, up to its arrival number then; none for a rule
-    // with a limit, as a track that came in would have to push another out,
-    // unless it's `endless`, see `SmartRule::is_endless()`
+    // that can't be followed, see `followable()`
     pub(super) fn of_played(
         name: &str,
         rule: &str,
@@ -113,7 +112,7 @@ impl Following {
         tracks: &library::RuleTracks,
         endless: bool,
     ) -> Option<Self> {
-        (!query.directives().is_limited() || endless).then(|| Self {
+        followable(query, endless).then(|| Self {
             name: name.to_string(),
             rule: rule.to_string(),
             library_id: tracks.library_id.clone(),
@@ -179,13 +178,11 @@ impl Following {
     // Whether it still follows the smart playlist whose rule is now `rule`,
     // none when it's gone or can't be read, and which is `endless` or not: a
     // rule changed from Bach to Handel mustn't feed Handel into a queue of
-    // Bach, nor one given a limit take in anything, unless it's endless. The
-    // rules are compared as they're read, not as their text, so that a
-    // change to how rules are written out doesn't end it
+    // Bach, nor one given a limit take in anything, unless it's endless, see
+    // `followable()`. The rules are compared as they're read, not as their
+    // text, so that a change to how rules are written out doesn't end it
     fn holds(&self, rule: Option<&Query>, endless: bool) -> bool {
-        rule.is_some_and(|rule| {
-            (!rule.directives().is_limited() || endless) && *rule == self.query()
-        })
+        rule.is_some_and(|rule| followable(rule, endless) && *rule == self.query())
     }
 
     // Whether it's an endless smart playlist's, whose rule has a limit
@@ -200,10 +197,16 @@ impl Following {
     // only the queue follows
     fn copied(&self) -> Option<Self> {
         (!self.is_endless()).then(|| Self {
-            last_arrival: self.offered.map_or(self.last_arrival, |(after, _)| after),
+            last_arrival: self.first_needed(),
             offered: None,
             ..self.clone()
         })
+    }
+
+    // The arrival number past which it takes in tracks: the number before
+    // those that wait, or else the last that came in
+    fn first_needed(&self) -> i64 {
+        self.offered.map_or(self.last_arrival, |(after, _)| after)
     }
 
     // Whether it follows the same smart playlist by the same rule as
@@ -296,11 +299,7 @@ impl Followings {
             .keys()
             .filter_map(|playlist| self.get(playlist))
             .filter(|following| !following.is_endless())
-            .map(|following| {
-                following
-                    .offered
-                    .map_or(following.last_arrival, |(after, _)| after)
-            })
+            .map(|following| following.first_needed())
             .min()
     }
 
@@ -422,18 +421,33 @@ impl Window {
         Followings::load(&self.imp().settings).get(playlist)
     }
 
-    // Keeps what a saved playlist follows, see `set_following()` for the
-    // queue's
-    fn set_playlist_following(&self, playlist: &str, following: Option<&Following>) {
+    // Changes what the playlists follow, and keeps it, unless it's the same
+    fn change_followings(&self, change: impl FnOnce(&mut Followings)) {
         let settings = &self.imp().settings;
         let mut followings = Followings::load(settings);
-        followings.set(playlist, following);
-        if let Err(e) = followings.store(settings) {
-            log::warn!("Unable to store the smart playlist '{playlist}' follows: {e}");
+        let before = followings.variant();
+        change(&mut followings);
+        if followings.variant() != before
+            && let Err(e) = followings.store(settings)
+        {
+            log::warn!("Unable to store the smart playlists the playlists follow: {e}");
         }
+    }
+
+    // Keeps what a playlist follows, empty for the queue. Once it stops, at
+    // once, so that a crash can't leave a smart playlist's rule feeding
+    // another playlist
+    fn store_following(&self, playlist: &str, following: Option<&Following>) {
+        self.change_followings(|followings| followings.set(playlist, following));
         if following.is_none() {
             gio::Settings::sync();
         }
+    }
+
+    // Keeps what a saved playlist follows, see `set_following()` for the
+    // queue's
+    fn set_playlist_following(&self, playlist: &str, following: Option<&Following>) {
+        self.store_following(playlist, following);
         self.show_following();
     }
 
@@ -457,31 +471,12 @@ impl Window {
 
     // Before the rows are made again, which go by what's shown then
     pub(super) fn playlist_following_renamed(&self, playlist: &str, new_name: &str) {
-        let settings = &self.imp().settings;
-        let mut followings = Followings::load(settings);
-        followings.rename(playlist, new_name);
-        if let Err(e) = followings.store(settings) {
-            log::warn!("Unable to store the smart playlist '{new_name}' follows: {e}");
-        }
+        self.change_followings(|followings| followings.rename(playlist, new_name));
         self.show_following();
     }
 
-    // A playlist was made, or found gone at startup: what's left of one of
-    // its name, deleted outside the app, goes
-    pub(super) fn playlist_made(&self, playlist: &str) {
-        self.playlist_following_deleted(playlist);
-    }
-
     pub(super) fn retain_playlist_followings(&self, names: &[String]) {
-        let settings = &self.imp().settings;
-        let mut followings = Followings::load(settings);
-        let before = followings.0.len();
-        followings.retain_playlists(names);
-        if followings.0.len() != before
-            && let Err(e) = followings.store(settings)
-        {
-            log::warn!("Unable to store the smart playlists the playlists follow: {e}");
-        }
+        self.change_followings(|followings| followings.retain_playlists(names));
     }
 
     pub(super) fn playlist_following_deleted(&self, playlist: &str) {
@@ -490,29 +485,12 @@ impl Window {
         }
     }
 
-    // The saved playlists that follow a smart playlist, and its name
-    fn playlist_followings(&self) -> HashMap<String, String> {
-        Followings::load(&self.imp().settings)
-            .of_playlists()
-            .into_iter()
-            .map(|(playlist, following)| (playlist, following.name))
-            .collect()
-    }
-
-    // Keeps what the queue follows. Once it stops, at once, so that a crash
-    // can't leave a smart playlist's rule feeding another queue. The files
+    // Keeps what the queue follows, see `store_following()`. The files
     // read for the tracks that waited for something else go, and those of
     // the tracks that wait for it are read, if they aren't
     pub(super) fn set_following(&self, following: Option<&Following>) {
         let imp = self.imp();
-        let mut followings = Followings::load(&imp.settings);
-        followings.set("", following);
-        if let Err(e) = followings.store(&imp.settings) {
-            log::warn!("Unable to store the smart playlist the queue follows: {e}");
-        }
-        if following.is_none() {
-            gio::Settings::sync();
-        }
+        self.store_following("", following);
         let stale = |offer: &Offer| following.is_none_or(|following| !offer.is_for(following));
         if imp.offered_arrivals.borrow().as_ref().is_some_and(stale) {
             imp.offered_arrivals.take();
@@ -529,28 +507,38 @@ impl Window {
     // is selected too. The toasts' buttons are those actions, see
     // `arrivals_toast()`
     pub(super) fn show_following(&self) {
-        let following = self.following();
+        let imp = self.imp();
+        let followings = Followings::load(&imp.settings);
+        let following = followings.get("");
         let offered = following.as_ref().and_then(|following| {
-            let offer = self.imp().offered_arrivals.borrow();
+            let offer = imp.offered_arrivals.borrow();
             let offer = offer
                 .as_ref()
                 .filter(|offer| offer.is_for(following) && !offer.files.is_empty())?;
             Some(offer.files.len())
         });
-        let can_add = self.imp().adding_offer.get() == 0
+        let can_add = imp.adding_offer.get() == 0
             && following
                 .as_ref()
                 .is_some_and(|following| self.can_take_arrivals(following));
         self.action_set_enabled("win.stop-adding-new-tracks", following.is_some());
         self.action_set_enabled("win.add-new-tracks", offered.is_some() && can_add);
-        self.update_changes_after();
-        let page = &self.imp().playlists_page;
-        page.set_playlist_followings(&self.playlist_followings());
-        page.set_queue_following(
-            following
-                .as_ref()
-                .map(|following| (following.name.as_str(), following.is_endless())),
-        );
+        imp.library_view
+            .set_changes_after(followings.changes_after());
+        // The saved playlists that follow a smart playlist, and its name
+        let playlist_followings = followings
+            .of_playlists()
+            .into_iter()
+            .map(|(playlist, following)| (playlist, following.name))
+            .collect();
+        let page = &imp.playlists_page;
+        page.set_playlist_followings(&playlist_followings);
+        let shown = following
+            .as_ref()
+            .map(|following| (following.name.as_str(), following.is_endless()));
+        imp.follows_endless
+            .set(shown.is_some_and(|(_, endless)| endless));
+        page.set_queue_following(shown);
         page.set_queue_offer(offered);
     }
 
@@ -630,12 +618,15 @@ impl Window {
             following.name = new_name.to_string();
             self.set_following(Some(&following));
         }
-        for (playlist, mut following) in Followings::load(&self.imp().settings).of_playlists() {
-            if following.name == name {
-                following.name = new_name.to_string();
-                self.set_playlist_following(&playlist, Some(&following));
+        self.change_followings(|followings| {
+            for (playlist, mut following) in followings.of_playlists() {
+                if following.name == name {
+                    following.name = new_name.to_string();
+                    followings.set(&playlist, Some(&following));
+                }
             }
-        }
+        });
+        self.show_following();
     }
 
     // A smart playlist was changed or deleted: the saved playlists that
@@ -646,9 +637,7 @@ impl Window {
             .of_playlists()
             .into_iter()
             .filter(|(playlist, following)| {
-                let rule = rule_files::load(&following.name)
-                    .ok()
-                    .and_then(|rule| rule.query().ok());
+                let rule = rule_files::load_query(&following.name);
                 let holds = following.holds(rule.as_ref(), false);
                 if !holds {
                     debug!("'{playlist}' no longer follows '{}'", following.name);
@@ -710,8 +699,7 @@ impl Window {
     // counted as new, see `lacked_by_queue()`
     pub(super) fn take_arrivals(&self) {
         let imp = self.imp();
-        if imp.taking_arrivals.get() {
-            imp.arrivals_asked.set(true);
+        if imp.taking_arrivals.busy() {
             return;
         }
         // The scan ends with another run, see `scan-finished`. Read in the
@@ -729,7 +717,7 @@ impl Window {
         if !self.can_take_arrivals(&following) {
             return;
         }
-        imp.taking_arrivals.set(true);
+        imp.taking_arrivals.start();
         let run = ArrivalsRun(self.downgrade());
         let query = following.query();
         let sources = library::SearchSources::of_folders(&imp.settings);
@@ -775,6 +763,7 @@ impl Window {
         let player = self.player();
         let queue = player.queue();
         if imp.topping_up.get()
+            || !imp.follows_endless.get()
             || (remaining >= ENDLESS_AHEAD && !queue.is_last_track())
             || queue.repeat_mode() != RepeatMode::Consecutive
             || !self.selected_playlist().is_empty()
@@ -844,9 +833,7 @@ impl Window {
                 .await
                 .ok()
                 .flatten();
-                let files: Vec<gio::File> = found.map_or_default(|found| {
-                    found.paths.into_iter().map(gio::File::for_path).collect()
-                });
+                let files: Vec<gio::File> = found.map_or_default(|found| files_of(found.paths));
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
                     win.after_loads(move |win| {
@@ -873,32 +860,9 @@ impl Window {
             self.imp().topped_up_for.take();
             return;
         }
-        if self.put_at_end(tracks) > 0 && playing {
+        if self.put_lacked(tracks, None) > 0 && playing {
             self.player().play_on();
         }
-    }
-
-    // Puts the tracks that the selected playlist lacks at its end, and at
-    // the end of its order from before a shuffle, which is kept first, as
-    // for the arrivals, see `put_arrived_tracks()`. How many it lacked
-    fn put_at_end(&self, tracks: Vec<Track>) -> usize {
-        let queue = self.player().queue();
-        let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
-        let tracks: Vec<Track> = tracks
-            .into_iter()
-            .filter(|track| had.insert(track.uri()))
-            .collect();
-        if tracks.is_empty() {
-            return 0;
-        }
-        let playlist = self.selected_playlist();
-        let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
-        if let Err(e) = playlists::append_missing_unshuffled(&playlist, &files) {
-            log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");
-        }
-        queue.add_tracks(&tracks);
-        self.store_queue();
-        tracks.len()
     }
 
     // The saved playlists that follow a smart playlist take in its new tracks
@@ -914,15 +878,14 @@ impl Window {
         if self.library_scanning() {
             return;
         }
-        if imp.taking_playlist_arrivals.get() {
-            imp.playlist_arrivals_asked.set(true);
+        if imp.taking_playlist_arrivals.busy() {
             return;
         }
         let followings = self.check_playlist_followings();
         if followings.is_empty() {
             return;
         }
-        imp.taking_playlist_arrivals.set(true);
+        imp.taking_playlist_arrivals.start();
         let sources = library::SearchSources::of_folders(&imp.settings);
         let folders = library::music_folders(&imp.settings);
         glib::spawn_future_local(clone!(
@@ -966,9 +929,7 @@ impl Window {
                         for (playlist, following, arrivals, tracks) in read {
                             win.put_playlist_arrivals(&playlist, &following, arrivals, tracks);
                         }
-                        let imp = win.imp();
-                        imp.taking_playlist_arrivals.set(false);
-                        if imp.playlist_arrivals_asked.take() {
+                        if win.imp().taking_playlist_arrivals.finish() {
                             win.take_playlist_arrivals();
                         }
                     });
@@ -991,7 +952,7 @@ impl Window {
     ) {
         let selected = self.selected_playlist() == playlist;
         if self.following_of(playlist).as_ref() != Some(read) || selected != tracks.is_some() {
-            self.imp().playlist_arrivals_asked.set(true);
+            self.imp().taking_playlist_arrivals.ask();
             return;
         }
         let Arrivals {
@@ -1004,14 +965,19 @@ impl Window {
             last_arrival,
             ..read.clone()
         };
+        // Nothing came in, as after most scans: the playlist and its copy
+        // are left as they are
+        if paths.is_empty() {
+            if taken != *read {
+                self.set_playlist_following(playlist, Some(&taken));
+            }
+            return;
+        }
         let added = if let Some(tracks) = tracks {
-            self.put_at_end(tracks)
+            self.put_lacked(tracks, None)
         } else {
             let had = playlists::load(playlist).unwrap_or_default();
-            let files: Vec<gio::File> = lacked(paths, &had)
-                .into_iter()
-                .map(gio::File::for_path)
-                .collect();
+            let files = files_of(lacked(paths, &had));
             if let Err(e) = playlists::append_missing_unshuffled(playlist, &files) {
                 log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");
             }
@@ -1050,9 +1016,7 @@ impl Window {
     }
 
     fn end_taking_arrivals(&self) {
-        let imp = self.imp();
-        imp.taking_arrivals.set(false);
-        if imp.arrivals_asked.take() {
+        if self.imp().taking_arrivals.finish() {
             self.take_arrivals();
         }
     }
@@ -1073,7 +1037,7 @@ impl Window {
         // things are now, unless it stopped
         let following = self.following();
         if following.as_ref() != Some(&read) {
-            self.imp().arrivals_asked.set(following.is_some());
+            self.imp().taking_arrivals.set_asked(following.is_some());
             return;
         }
         let Arrivals {
@@ -1089,7 +1053,7 @@ impl Window {
         if taken.library_id != read.library_id {
             taken.offered = None;
         }
-        let files: Vec<gio::File> = paths.into_iter().map(gio::File::for_path).collect();
+        let files = files_of(paths);
         if files.is_empty() {
             if taken != read {
                 self.set_following(Some(&taken));
@@ -1151,7 +1115,7 @@ impl Window {
         };
         if changed {
             if let Arriving::Run { .. } = arriving {
-                self.imp().arrivals_asked.set(true);
+                self.imp().taking_arrivals.ask();
             }
             return;
         }
@@ -1161,14 +1125,14 @@ impl Window {
         // take them in now
         if self.selected_playlist().is_empty() != tracks.is_some() {
             match arriving {
-                Arriving::Run { .. } => self.imp().arrivals_asked.set(true),
+                Arriving::Run { .. } => self.imp().taking_arrivals.ask(),
                 Arriving::Offered { .. } => self.add_offered_arrivals(),
             }
             return;
         }
         let mixes_in = following.mixes_in(playlists::is_shuffled(""));
         let added = match tracks {
-            Some(tracks) => self.put_arrived_tracks(tracks, mixes_in),
+            Some(tracks) => self.put_lacked(tracks, mixes_in),
             // Mixing them in waits until the queue is loaded, see
             // `can_take_arrivals()`
             None if mixes_in.is_some() => return,
@@ -1193,13 +1157,14 @@ impl Window {
         }
     }
 
-    // Puts the tracks the queue lacks among those it has: at its end, or
-    // mixed in, with every unit weighing the same when `mixes_in` says so.
-    // The order from before a shuffle gets them at its end, before the
-    // queue is saved, as a shuffle keeps it first: a crash in between leaves
-    // paths there that the queue lacks, which Unshuffle leaves out, and the
-    // queue's number not yet moved, so they come in again. How many came in
-    fn put_arrived_tracks(&self, tracks: Vec<Track>, mixes_in: Option<bool>) -> usize {
+    // Puts the tracks that the selected playlist lacks among those it has:
+    // at its end, or mixed in, with every unit weighing the same when
+    // `mixes_in` says so. The order from before a shuffle gets them at its
+    // end, before the queue is saved, as a shuffle keeps it first: a crash in
+    // between leaves paths there that the queue lacks, which Unshuffle
+    // leaves out, and the queue's number not yet moved, so they come in
+    // again. How many it lacked
+    fn put_lacked(&self, tracks: Vec<Track>, mixes_in: Option<bool>) -> usize {
         let queue = self.player().queue();
         let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
         let tracks: Vec<Track> = tracks
@@ -1209,12 +1174,13 @@ impl Window {
         if tracks.is_empty() {
             return 0;
         }
+        let playlist = self.selected_playlist();
+        let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
+        if let Err(e) = playlists::append_missing_unshuffled(&playlist, &files) {
+            log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");
+        }
         match mixes_in {
             Some(equal) => {
-                let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
-                if let Err(e) = playlists::append_missing_unshuffled("", &files) {
-                    log::warn!("Unable to keep the order of the queue: {e}");
-                }
                 let now = (!equal).then(play_stats::now);
                 queue.mix_in(&tracks, play_stats::track_stats, now, &mut rand::rng());
             }
@@ -1329,11 +1295,10 @@ impl Window {
         if read {
             return;
         }
-        if imp.reading_offer.get() {
-            imp.offer_asked.set(true);
+        if imp.reading_offer.busy() {
             return;
         }
-        imp.reading_offer.set(true);
+        imp.reading_offer.start();
         let query = following.query();
         let sources = library::SearchSources::of_folders(&imp.settings);
         let folders = library::music_folders(&imp.settings);
@@ -1359,15 +1324,13 @@ impl Window {
                 })
                 .await;
                 let (paths, whole) = read.unwrap_or((None, false));
-                let imp = win.imp();
-                imp.reading_offer.set(false);
                 // Asked again, as at the end of a scan, or read in the
                 // middle of one
-                if imp.offer_asked.take() || win.library_scanning() {
+                if win.imp().reading_offer.finish() || win.library_scanning() {
                     win.read_offer();
                     return;
                 }
-                let files = paths.map(|paths| paths.into_iter().map(gio::File::for_path).collect());
+                let files = paths.map(files_of);
                 win.offer_read(&following, files, whole);
             }
         ));
@@ -1551,6 +1514,13 @@ fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
     toast
 }
 
+// Whether a queue can follow a rule: not one with a limit, as a track that
+// came in would have to push another out, unless it's `endless`, which
+// takes more of its tracks as the queue ends, see `SmartRule::is_endless()`
+fn followable(rule: &Query, endless: bool) -> bool {
+    !rule.directives().is_limited() || endless
+}
+
 // The folders whose tracks a rule leaves out, as the next reload of the
 // albums leaves them out, and whether none of them is a music folder
 // that's away, as a drive that isn't plugged in, whose tracks come back
@@ -1558,11 +1528,7 @@ fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
 // This blocks, see `library::roots()`
 fn hidden_folders(folders: &[library::MusicFolder]) -> (Vec<PathBuf>, bool) {
     let roots = library::roots(folders);
-    let whole = roots.unavailable.is_empty();
-    (
-        [roots.unavailable.as_slice(), &roots.excluded].concat(),
-        whole,
-    )
+    (roots.hidden(), roots.unavailable.is_empty())
 }
 
 // The paths, among those of the tracks that came in, of the tracks that

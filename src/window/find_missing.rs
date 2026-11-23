@@ -135,29 +135,13 @@ impl Window {
     async fn find_missing_in_file(&self, name: &str) -> Option<Found> {
         let missing = {
             let name = name.to_string();
-            gio::spawn_blocking(move || {
-                let missing: Vec<PathBuf> = playlists::load(&name)?
-                    .iter()
-                    .filter_map(gio::File::path)
-                    .filter(|path| !file_exists(path))
-                    .collect();
-                Some(missing)
-            })
-            .await
-            .ok()
-            .flatten()?
+            gio::spawn_blocking(move || Some(missing_paths(&playlists::load(&name)?)))
+                .await
+                .ok()
+                .flatten()?
         };
         let n_missing = missing.len();
-        let moved = find_moved(missing).await;
-        let uris: HashMap<String, gio::File> = moved
-            .into_iter()
-            .map(|(old, new)| {
-                (
-                    gio::File::for_path(old).uri().to_string(),
-                    gio::File::for_path(new),
-                )
-            })
-            .collect();
+        let uris = moved_uris(find_moved(missing).await);
         if !uris.is_empty() {
             // The load this counts as kept appends and switches out since
             // the file was read, so it's read again as it is now
@@ -191,10 +175,10 @@ impl Window {
     // asked for meanwhile
     pub(super) fn follow_renames(&self) {
         let imp = self.imp();
-        if imp.following_renames.replace(true) {
-            imp.renames_asked.set(true);
+        if imp.following_renames.busy() {
             return;
         }
+        imp.following_renames.start();
         // Once the queue's tracks are in, as at startup, when they're read
         // after the first scan can end, but looked for outside a load, as
         // the files are looked at one by one, which a slow drive makes long,
@@ -267,8 +251,7 @@ impl Window {
 
     fn end_following_renames(&self) {
         let imp = self.imp();
-        imp.following_renames.set(false);
-        if imp.renames_asked.take() {
+        if imp.following_renames.finish() {
             self.follow_renames();
         } else if imp.arrivals_after_renames.take() {
             self.take_arrivals();
@@ -312,11 +295,7 @@ impl Window {
                 let Some(files) = playlists::load(&name) else {
                     continue;
                 };
-                let missing: Vec<PathBuf> = files
-                    .iter()
-                    .filter_map(gio::File::path)
-                    .filter(|path| !file_exists(path))
-                    .collect();
+                let missing = missing_paths(&files);
                 if !missing.is_empty() {
                     gone.extend(missing);
                     playlists.push(name);
@@ -330,17 +309,8 @@ impl Window {
         if moved.is_empty() {
             return None;
         }
-        let uris = moved
-            .into_iter()
-            .map(|(old, new)| {
-                (
-                    gio::File::for_path(old).uri().to_string(),
-                    gio::File::for_path(new),
-                )
-            })
-            .collect();
         Some(Renamed {
-            uris,
+            uris: moved_uris(moved),
             playlists,
             selected,
         })
@@ -518,4 +488,26 @@ fn found_message(found: &Found) -> String {
             &[("found", &found_text), ("n", &n)],
         )
     }
+}
+
+// The paths of the `files` that aren't there. This blocks
+fn missing_paths(files: &[gio::File]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter_map(gio::File::path)
+        .filter(|path| !file_exists(path))
+        .collect()
+}
+
+// The files that tracks moved to, by the URIs they had
+fn moved_uris(moved: impl IntoIterator<Item = (PathBuf, PathBuf)>) -> HashMap<String, gio::File> {
+    moved
+        .into_iter()
+        .map(|(old, new)| {
+            (
+                gio::File::for_path(old).uri().to_string(),
+                gio::File::for_path(new),
+            )
+        })
+        .collect()
 }

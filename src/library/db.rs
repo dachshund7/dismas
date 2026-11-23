@@ -232,9 +232,7 @@ pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
             for suffix in ["", "-wal", "-shm"] {
                 let mut file = path.as_os_str().to_owned();
                 file.push(suffix);
-                if let Err(e) = std::fs::remove_file(&file)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
+                if let Err(e) = utils::remove_if_exists(Path::new(&file)) {
                     warn!("Unable to remove {file:?}: {e}");
                 }
             }
