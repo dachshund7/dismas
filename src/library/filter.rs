@@ -103,6 +103,9 @@ impl SearchSources {
 pub(crate) struct Reading {
     pub(super) context: Context,
     pub(super) stats: Arc<PathStats>,
+    // The favorite works of `stats`, with the works that are one with them
+    // on the Works page, see `WorkListings::widen()`, read with the tracks
+    pub(super) favorite_works: Arc<HashSet<String>>,
 }
 
 // What `dismas_match()` matches a track with, bound to each statement, so
@@ -113,6 +116,8 @@ pub(super) struct Matcher {
     query: Query,
     context: Context,
     stats: Arc<PathStats>,
+    // The keys that `is:favorite-work` finds, see `Reading`
+    favorite_works: Arc<HashSet<String>>,
     shown_folders: Vec<(PathBuf, PathBuf)>,
     stats_paths: HashMap<PathBuf, PathBuf>,
 }
@@ -128,7 +133,8 @@ pub(super) struct PathStats {
     // When each favorite track was marked
     pub(super) favorites: HashMap<PathBuf, i64>,
     favorite_albums: BTreeSet<String>,
-    favorite_works: HashSet<String>,
+    // As plays.db has them, see `Reading::favorite_works`
+    pub(super) favorite_works: Arc<HashSet<String>>,
 }
 
 impl From<play_stats::SearchStats> for PathStats {
@@ -151,7 +157,7 @@ impl From<play_stats::SearchStats> for PathStats {
                 .filter_map(|(uri, marked)| Some((by_path(&uri)?, marked)))
                 .collect(),
             favorite_albums: stats.favorite_albums,
-            favorite_works: stats.favorite_works,
+            favorite_works: Arc::new(stats.favorite_works),
         }
     }
 }
@@ -204,13 +210,18 @@ impl Matcher {
     fn new(query: &Arc<Query>, sources: Option<&SearchSources>) -> Self {
         let reading = sources.and_then(|sources| sources.reading.as_ref());
         let context = reading.map_or_else(Context::now, |reading| reading.context);
+        let stats = reading.map_or_else(
+            || search_stats(&query.needs()),
+            |reading| Arc::clone(&reading.stats),
+        );
         Self {
             query: query.at(&context),
             context,
-            stats: reading.map_or_else(
-                || search_stats(&query.needs()),
-                |reading| Arc::clone(&reading.stats),
+            favorite_works: reading.map_or_else(
+                || Arc::clone(&stats.favorite_works),
+                |reading| Arc::clone(&reading.favorite_works),
             ),
+            stats,
             shown_folders: sources.map_or_default(|sources| sources.shown_folders.clone()),
             stats_paths: sources.map_or_default(|sources| sources.stats_paths.clone()),
         }
@@ -326,8 +337,7 @@ pub(super) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
                 listens: listens.map_or(&[], Vec::as_slice),
                 favorite_album: text(5)
                     .is_some_and(|id| matcher.stats.favorite_albums.contains(id)),
-                favorite_work: text(6)
-                    .is_some_and(|key| matcher.stats.favorite_works.contains(key)),
+                favorite_work: text(6).is_some_and(|key| matcher.favorite_works.contains(key)),
             };
             Ok(matcher.query.matches(&candidate, &matcher.context))
         },

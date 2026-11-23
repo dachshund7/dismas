@@ -4615,6 +4615,27 @@ fn arrangements_are_listed_under_the_works_they_arrange() {
             work("partita", 5, &["busoni", "lute", "pianos"]),
         ]
     );
+    // `is:favorite-work` goes by the same groups, see `WorkListings`
+    let listings = super::query_work_listings(&conn, &[]).unwrap();
+    for (key, _, arrangements) in works(&TrackFilter::default()) {
+        assert_eq!(listings.listed_under(&key), arrangements, "{key}");
+    }
+    let widened = |favorites: &[&str]| {
+        let favorites = favorites.iter().map(ToString::to_string).collect();
+        let mut widened: Vec<String> = listings.widen(&favorites).into_iter().collect();
+        widened.sort();
+        widened
+    };
+    assert!(widened(&[]).is_empty());
+    assert_eq!(widened(&["adagio"]), ["adagio"]);
+    assert_eq!(widened(&["missing"]), ["missing"]);
+    let partita = ["busoni", "lute", "partita", "pianos"];
+    assert_eq!(widened(&["partita"]), partita);
+    assert_eq!(widened(&["pianos"]), partita);
+    assert_eq!(
+        widened(&["song-arr", "op11"]),
+        ["collection", "op11", "song-arr"]
+    );
     // A search that only finds the arrangement finds the work it's
     // listed under
     let trio = TrackFilter {

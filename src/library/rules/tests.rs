@@ -1480,13 +1480,11 @@ fn a_search_saved_from_the_works_page_takes_only_works() {
     std::fs::remove_dir_all(&music).unwrap();
 }
 
-// The Works page counts a work as a favorite when an arrangement listed
-// under it is one, and shows all its recordings, where `is:favorite-work`
-// goes by each track's own work, so the rule saved with the heart on finds
-// only the arrangement's
-#[test]
-fn the_heart_of_the_works_page_finds_more_through_an_arrangement() {
-    let mut conn = crate::library::tests::test_db();
+// A partita, Busoni's arrangement of it, and an arrangement of that for two
+// pianos, which the Works page lists under the partita, each on an album
+// of its own; and a suite of the same composer, on its own
+fn arranged_partita() -> rusqlite::Connection {
+    let conn = crate::library::tests::test_db();
     let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
     for (path, key, of_id, label) in [
         ("/m/violin/01", "partita", None, None),
@@ -1496,13 +1494,20 @@ fn the_heart_of_the_works_page_finds_more_through_an_arrangement() {
             Some("partita"),
             Some("for piano, Busoni"),
         ),
+        (
+            "/m/pianos/01",
+            "pianos",
+            Some("busoni"),
+            Some("for two pianos"),
+        ),
+        ("/m/cello/01", "suite", None, None),
     ] {
         let album = path.split('/').nth(2).unwrap();
         conn.execute(
             "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, track,
                                  work_key, work, work_composers, fields,
                                  work_arrangement_of, work_arrangement, work_arrangement_of_id)
-             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, ?3, 'Partita', ?4, 'wk\tpartita\n',
+             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, ?3, ?3, ?4, 'wk\tpartita\n',
                      ?5, ?6, ?7)",
             rusqlite::params![
                 path.as_bytes(),
@@ -1516,27 +1521,97 @@ fn the_heart_of_the_works_page_finds_more_through_an_arrangement() {
         )
         .unwrap();
     }
-    let favorite_works = HashSet::from(["busoni".to_string()]);
-    crate::library::TEST_SEARCH_STATS.set(SearchStats {
-        favorite_works: favorite_works.clone(),
-        ..SearchStats::default()
-    });
-    let page = page_tracks(
-        &conn,
-        LibraryItems::Works,
-        &TrackFilter::default(),
-        Some(&favorite_works),
-    );
-    assert_eq!(
-        page,
-        BTreeSet::from([PathBuf::from("/m/violin/01"), PathBuf::from("/m/piano/01")])
-    );
+    conn
+}
+
+fn paths(paths: &[&str]) -> BTreeSet<PathBuf> {
+    paths.iter().map(PathBuf::from).collect()
+}
+
+// The Works page counts a work as a favorite when it, or a work listed
+// under it, is one, and shows all their recordings; `is:favorite-work`
+// counts the same works, so the rule saved with the heart on finds what the
+// page shows, whichever of them is the favorite
+#[test]
+fn the_heart_of_the_works_page_and_its_saved_search_agree() {
+    let mut conn = arranged_partita();
+    let group = paths(&["/m/violin/01", "/m/piano/01", "/m/pianos/01"]);
     let rule = search_rule("", None, None, true, LibraryItems::Works).unwrap();
     assert_eq!(rule, "is:favorite-work has:work by:whole-work");
-    assert_eq!(
-        saved_search_tracks(&mut conn, &rule),
-        BTreeSet::from([PathBuf::from("/m/piano/01")])
-    );
+    for favorite in ["partita", "busoni", "pianos"] {
+        let favorite_works = HashSet::from([favorite.to_string()]);
+        crate::library::TEST_SEARCH_STATS.set(SearchStats {
+            favorite_works: favorite_works.clone(),
+            ..SearchStats::default()
+        });
+        let page = page_tracks(
+            &conn,
+            LibraryItems::Works,
+            &TrackFilter::default(),
+            Some(&favorite_works),
+        );
+        assert_eq!(page, group, "{favorite}");
+        assert_eq!(saved_search_tracks(&mut conn, &rule), page, "{favorite}");
+        for by in ["track", "work"] {
+            assert_eq!(
+                saved_search_tracks(&mut conn, &format!("is:favorite-work by:{by}")),
+                group,
+                "{favorite} by:{by}"
+            );
+        }
+        assert_eq!(
+            saved_search_tracks(&mut conn, "-is:favorite-work by:track"),
+            paths(&["/m/cello/01"]),
+            "{favorite}"
+        );
+    }
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+}
+
+// With the partita's album in a hidden folder, Busoni's arrangement is on
+// its own on the Works page, with the one listed under it, and the rule
+// goes by the same
+#[test]
+fn a_hidden_folder_splits_the_works_of_the_heart_as_on_the_page() {
+    use crate::library::{query_work_recordings, query_works};
+
+    let mut conn = arranged_partita();
+    let hidden = [PathBuf::from("/m/violin")];
+    let rule = search_rule("", None, None, true, LibraryItems::Works).unwrap();
+    for (favorite, found) in [
+        ("partita", paths(&[])),
+        ("busoni", paths(&["/m/piano/01", "/m/pianos/01"])),
+    ] {
+        let favorite_works = HashSet::from([favorite.to_string()]);
+        crate::library::TEST_SEARCH_STATS.set(SearchStats {
+            favorite_works: favorite_works.clone(),
+            ..SearchStats::default()
+        });
+        let all = TrackFilter::default();
+        let page: BTreeSet<PathBuf> = query_works(&conn, &all, &hidden)
+            .unwrap()
+            .into_iter()
+            .filter(|work| work.is_among(&favorite_works))
+            .flat_map(|work| query_work_recordings(&conn, &work.keys(), &all, &hidden).unwrap())
+            .flat_map(|recording| recording.paths)
+            .collect();
+        assert_eq!(page, found, "{favorite}");
+        let query = Query::parse(&rule, Mode::Rule);
+        let tracks = query_rule_tracks(
+            &mut conn,
+            &query,
+            None,
+            &hidden,
+            Context { now: NOW },
+            &mut StdRng::seed_from_u64(0),
+        )
+        .unwrap();
+        assert_eq!(
+            tracks.paths.into_iter().collect::<BTreeSet<_>>(),
+            found,
+            "{favorite}"
+        );
+    }
     crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
 }
 
@@ -1611,6 +1686,34 @@ fn changed(conn: &rusqlite::Connection, row: &Row, number: i64, search: &str) {
         [number],
     )
     .unwrap();
+}
+
+// The album of a work that comes in after an arrangement of it, which is a
+// favorite, makes the work one with the arrangement, so a queue that
+// follows the favorite works takes in its tracks
+#[test]
+fn the_work_of_a_favorite_arrangement_arrives_with_it() {
+    let mut conn = arranged_partita();
+    let id = library_id(&conn);
+    arrived(
+        &conn,
+        &[
+            ("/m/piano/01", 1),
+            ("/m/pianos/01", 2),
+            ("/m/cello/01", 3),
+            ("/m/violin/01", 4),
+        ],
+    );
+    crate::library::TEST_SEARCH_STATS.set(SearchStats {
+        favorite_works: HashSet::from(["busoni".to_string()]),
+        ..SearchStats::default()
+    });
+    let rule = "is:favorite-work has:work by:whole-work";
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, rule, &id, 3)),
+        ["violin1"]
+    );
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
 }
 
 // A file tagged again comes in once the rule takes it, and it didn't

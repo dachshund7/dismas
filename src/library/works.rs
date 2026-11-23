@@ -310,62 +310,7 @@ pub(super) struct ListedWork {
 // it, see `listed_under()`, and their recordings count as its own. The
 // `dates` are read as `recordings_of_works()` needs them
 pub(super) fn listed_works(rows: &[WorkRow], dates: &mut RecordingDates) -> Vec<ListedWork> {
-    // How often each of the names of a work is given, by all its tracks
-    #[derive(Default)]
-    struct Seen<'a> {
-        names: HashMap<&'a str, usize>,
-        titles: HashMap<&'a str, usize>,
-        collections: HashMap<&'a str, usize>,
-        composers: HashMap<&'a str, usize>,
-        arrangements_of: HashMap<&'a str, usize>,
-        arrangements: HashMap<&'a str, usize>,
-        arrangement_of_ids: HashMap<&'a str, usize>,
-    }
-    fn count_some<'a>(counts: &mut HashMap<&'a str, usize>, value: Option<&'a str>) {
-        if let Some(value) = value {
-            *counts.entry(value).or_default() += 1;
-        }
-    }
-
-    let mut seen: HashMap<&str, Seen> = HashMap::new();
-    for row in rows {
-        let work = seen.entry(&row.work).or_default();
-        count_some(&mut work.names, row.name.as_deref());
-        count_some(&mut work.titles, row.title.as_deref());
-        count_some(&mut work.collections, row.collection.as_deref());
-        count_some(&mut work.composers, row.composers.as_deref());
-        count_some(&mut work.arrangements_of, row.arrangement_of.as_deref());
-        count_some(&mut work.arrangements, row.arrangement.as_deref());
-        count_some(
-            &mut work.arrangement_of_ids,
-            row.arrangement_of_id.as_deref(),
-        );
-    }
-
-    let most = |counts: HashMap<&str, usize>| Some(most_common(counts)).filter(|s| !s.is_empty());
-    let mut works: HashMap<&str, WorkInfo> = seen
-        .into_iter()
-        .map(|(key, seen)| {
-            let composers = most(seen.composers).map_or_default(|entries| work_composers(&entries));
-            let work = WorkInfo {
-                key: key.to_owned(),
-                name: most(seen.names).unwrap_or_default(),
-                title: most(seen.titles),
-                collection: most(seen.collections),
-                arrangement: most(seen.arrangements_of).map(|of| Arrangement {
-                    of,
-                    of_id: most(seen.arrangement_of_ids),
-                    label: most(seen.arrangements),
-                }),
-                arrangements: Vec::new(),
-                composers,
-                recordings: 0,
-                favorite: false,
-            };
-            (key, work)
-        })
-        .collect();
-
+    let mut works = work_infos(rows);
     let listed = listed_under(rows, &works);
     // The recordings of each work, by the work they're listed under
     let mut recordings: HashMap<&str, Vec<RecordingRows>> = HashMap::new();
@@ -404,6 +349,66 @@ pub(super) fn listed_works(rows: &[WorkRow], dates: &mut RecordingDates) -> Vec<
         info,
     })
     .collect()
+}
+
+// The works of the rows by their keys, each with what the most of its
+// tracks say of it, and without its recordings and arrangements, which
+// `listed_works()` counts
+fn work_infos(rows: &[WorkRow]) -> HashMap<&str, WorkInfo> {
+    // How often each of the names of a work is given, by all its tracks
+    #[derive(Default)]
+    struct Seen<'a> {
+        names: HashMap<&'a str, usize>,
+        titles: HashMap<&'a str, usize>,
+        collections: HashMap<&'a str, usize>,
+        composers: HashMap<&'a str, usize>,
+        arrangements_of: HashMap<&'a str, usize>,
+        arrangements: HashMap<&'a str, usize>,
+        arrangement_of_ids: HashMap<&'a str, usize>,
+    }
+    fn count_some<'a>(counts: &mut HashMap<&'a str, usize>, value: Option<&'a str>) {
+        if let Some(value) = value {
+            *counts.entry(value).or_default() += 1;
+        }
+    }
+
+    let mut seen: HashMap<&str, Seen> = HashMap::new();
+    for row in rows {
+        let work = seen.entry(&row.work).or_default();
+        count_some(&mut work.names, row.name.as_deref());
+        count_some(&mut work.titles, row.title.as_deref());
+        count_some(&mut work.collections, row.collection.as_deref());
+        count_some(&mut work.composers, row.composers.as_deref());
+        count_some(&mut work.arrangements_of, row.arrangement_of.as_deref());
+        count_some(&mut work.arrangements, row.arrangement.as_deref());
+        count_some(
+            &mut work.arrangement_of_ids,
+            row.arrangement_of_id.as_deref(),
+        );
+    }
+
+    let most = |counts: HashMap<&str, usize>| Some(most_common(counts)).filter(|s| !s.is_empty());
+    seen.into_iter()
+        .map(|(key, seen)| {
+            let composers = most(seen.composers).map_or_default(|entries| work_composers(&entries));
+            let work = WorkInfo {
+                key: key.to_owned(),
+                name: most(seen.names).unwrap_or_default(),
+                title: most(seen.titles),
+                collection: most(seen.collections),
+                arrangement: most(seen.arrangements_of).map(|of| Arrangement {
+                    of,
+                    of_id: most(seen.arrangement_of_ids),
+                    label: most(seen.arrangements),
+                }),
+                arrangements: Vec::new(),
+                composers,
+                recordings: 0,
+                favorite: false,
+            };
+            (key, work)
+        })
+        .collect()
 }
 
 // The arrangements among the works, by key, each with the work it's listed
@@ -470,6 +475,64 @@ fn listed_under<'a>(
             Some((key, under))
         })
         .collect()
+}
+
+// The works that the Works page lists under another, see `listed_under()`:
+// each with the work it's listed under, and the other way. A work and those
+// listed under it are one work for the page's heart, see
+// `WorkInfo::is_among()`, so they're one for `is:favorite-work` too. They
+// depend on the hidden folders, which a work's album can be in, so they're
+// read for each search that needs them rather than kept in the library
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorkListings {
+    under: HashMap<String, String>,
+    // In the order of their keys
+    listed: HashMap<String, Vec<String>>,
+}
+
+impl WorkListings {
+    // The keys of the works that are one with one of the `favorites`: the
+    // work each is listed under, or itself, and every work listed under
+    // that. A key of a work that isn't in the library is kept as it is
+    pub(crate) fn widen(&self, favorites: &HashSet<String>) -> HashSet<String> {
+        let mut widened = favorites.clone();
+        for key in favorites {
+            let head = self.under.get(key).unwrap_or(key);
+            widened.insert(head.clone());
+            widened.extend(self.listed.get(head).into_iter().flatten().cloned());
+        }
+        widened
+    }
+
+    // The works listed under the work of `key`
+    #[cfg(test)]
+    pub(super) fn listed_under(&self, key: &str) -> &[String] {
+        self.listed.get(key).map_or(&[], Vec::as_slice)
+    }
+}
+
+// The works listed under others among the works of the albums, without the
+// tracks in the `hidden` folders, as the Works page lists them: over all the
+// tracks of the works, whatever a search matches
+pub(super) fn query_work_listings(
+    conn: &Connection,
+    hidden: &[PathBuf],
+) -> rusqlite::Result<WorkListings> {
+    let rows = query_work_rows(conn, &TrackFilter::default(), &[], hidden, Lengths::Skip)?;
+    let mut listed: Vec<(&str, &str)> = listed_under(&rows, &work_infos(&rows))
+        .into_iter()
+        .collect();
+    listed.sort_unstable();
+    let mut listings = WorkListings::default();
+    for (key, under) in listed {
+        listings.under.insert(key.to_owned(), under.to_owned());
+        listings
+            .listed
+            .entry(under.to_owned())
+            .or_default()
+            .push(key.to_owned());
+    }
+    Ok(listings)
 }
 
 // The work a track's recording is one of, with the arrangements `listed`

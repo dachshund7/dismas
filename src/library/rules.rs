@@ -374,13 +374,25 @@ fn read_rule(
         || arriving
             .as_ref()
             .is_some_and(|arriving| arriving.is_empty() && !changed);
+    let needs = query.rule_needs();
+    let stats = if finds_nothing {
+        Arc::default()
+    } else {
+        search_stats(&needs)
+    };
+    // A favorite work makes those that are one with it on the Works page
+    // favorites, as its heart shows them, read in the snapshot of the
+    // tracks: the statements of the rule then agree with the units, which
+    // `listed_works()` makes from the same groups
+    let favorite_works = if finds_nothing || !needs.favorite_works {
+        Arc::default()
+    } else {
+        Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
+    };
     let reading = Reading {
         context,
-        stats: if finds_nothing {
-            Arc::default()
-        } else {
-            search_stats(&query.rule_needs())
-        },
+        stats,
+        favorite_works,
     };
     let mut units = Units {
         found: Vec::new(),
@@ -484,8 +496,11 @@ fn arriving_tracks(
 // they will once it's over. A track joining a unit that the following has,
 // as one tagged into an album that came in whole, doesn't come in, as the
 // unit was in. A row of a file whose tags couldn't be read, which is in no
-// album, never matched, as the rule takes no such track. `units` are those
-// the rule gives now, with the tracks in the `hidden` folders left out
+// album, never matched, as the rule takes no such track. What a row matched
+// before goes by the play stats and the favorites of now, and by the works
+// that are one now (`WorkListings`), for `is:favorite-work` on a row's
+// work. `units` are those the rule gives now, with the tracks in the
+// `hidden` folders left out
 fn with_changed(
     conn: &Connection,
     filter: &TrackFilter,

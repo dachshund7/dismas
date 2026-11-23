@@ -114,10 +114,9 @@ impl LibraryItems {
 // too. None while nothing is searched for or picked,
 // as the rule would be every track, or while the search has an error, as
 // printing it drops the term with the error, and the rule would find more.
-// Not carried over: the order the grid is sorted in, as the rule plays in
-// the albums' order, and on the Works page, a work that the heart shows
-// for an arrangement listed under it, which `is:favorite-work` doesn't
-// count for the work
+// The heart of the Works page and `is:favorite-work` count a work and those
+// listed under it as one, see `WorkListings`. Not carried over: the order
+// the grid is sorted in, as the rule plays in the albums' order
 pub(crate) fn search_rule(
     search: &str,
     composer: Option<&str>,
