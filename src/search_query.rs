@@ -731,7 +731,9 @@ pub(crate) enum IsFlag {
     Favorite,
     // In a favorite album
     FavoriteAlbum,
-    // A part of a favorite work, or of a work with a favorite recording
+    // A part of a favorite work, or of a work with a favorite recording,
+    // where a work and those the Works page lists under it are one, see
+    // `WorkListings`
     FavoriteWork,
     // A flag the fields keep, see `FieldCode::Is`
     Tagged(Flag),
@@ -772,9 +774,9 @@ impl IsFlag {
         match self {
             Self::Favorite => i18n("Tracks marked with the heart"),
             Self::FavoriteAlbum => i18n("Tracks of albums marked with the heart"),
-            Self::FavoriteWork => {
-                i18n("Tracks of works marked with the heart, or of their marked recordings")
-            }
+            Self::FavoriteWork => i18n(
+                "Tracks of works marked with the heart, or of their marked recordings, with the arrangements listed under them",
+            ),
             Self::Tagged(Flag::Movement) => i18n("Movements of a larger work"),
             Self::Tagged(Flag::Arrangement) => i18n("Arrangements of another work"),
             Self::Tagged(Flag::Live) => i18n("Live recordings"),

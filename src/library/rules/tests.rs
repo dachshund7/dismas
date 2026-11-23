@@ -1156,6 +1156,40 @@ fn time_rules() {
     for kind in crate::window::SmartPlaylist::ALL {
         time_rule(&mut conn, kind.rule());
     }
+
+    // A favorite work, which a rule and each statement of a search widen
+    // by reading every track of a work, see `WorkListings`
+    crate::library::TEST_SEARCH_STATS.with_borrow_mut(|stats| {
+        stats.favorite_works = HashSet::from(["partita".to_string()]);
+    });
+    let median = |run: &dyn Fn()| {
+        let mut times: Vec<std::time::Duration> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run();
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        times[2].as_secs_f64() * 1000.0
+    };
+    let listings = median(&|| {
+        crate::library::query_work_listings(&conn, &[]).unwrap();
+    });
+    println!("the works listed under others: {listings:.0} ms");
+    time_rule(&mut conn, "is:favorite-work by:whole-work");
+    let filter = TrackFilter {
+        query: TrackFilter::query("is:favorite-work"),
+        ..TrackFilter::default()
+    };
+    let albums = median(&|| {
+        assert!(
+            !crate::library::query_search_albums(&conn, &filter, &[])
+                .unwrap()
+                .is_empty()
+        );
+    });
+    println!("the album search for is:favorite-work: {albums:.0} ms");
 }
 
 // Prints the median time of five runs of a rule, see `time_rules()`
@@ -1564,6 +1598,43 @@ fn the_heart_of_the_works_page_and_its_saved_search_agree() {
             paths(&["/m/cello/01"]),
             "{favorite}"
         );
+    }
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+}
+
+// The searches of the album pages count the works of the heart as one too,
+// so that `is:favorite-work` typed there finds what the rule does, and on
+// the Works page lists the work with all its recordings
+#[test]
+fn the_searches_of_the_pages_find_the_works_of_the_heart() {
+    use crate::library::{query_matching_tracks, query_works};
+
+    let conn = arranged_partita();
+    let filter = TrackFilter {
+        query: TrackFilter::query("is:favorite-work"),
+        ..TrackFilter::default()
+    };
+    for favorite in ["partita", "pianos"] {
+        crate::library::TEST_SEARCH_STATS.set(SearchStats {
+            favorite_works: HashSet::from([favorite.to_string()]),
+            ..SearchStats::default()
+        });
+        let found: BTreeSet<PathBuf> = query_matching_tracks(&conn, &filter, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            found,
+            paths(&["/m/violin/01", "/m/piano/01", "/m/pianos/01"]),
+            "{favorite}"
+        );
+        let works: Vec<(String, u32)> = query_works(&conn, &filter, &[])
+            .unwrap()
+            .into_iter()
+            .map(|work| (work.key, work.recordings))
+            .collect();
+        assert_eq!(works, [("partita".to_string(), 3)], "{favorite}");
     }
     crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
 }

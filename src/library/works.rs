@@ -511,14 +511,22 @@ impl WorkListings {
     }
 }
 
-// The works listed under others among the works of the albums, without the
-// tracks in the `hidden` folders, as the Works page lists them: over all the
-// tracks of the works, whatever a search matches
+// The works listed under others among the works of the albums, see
+// `WorkListings`, from all the tracks, as the queue's search reads them, see
+// `track_entries()`: a queue can have the tracks of a folder that's away
+pub(crate) fn work_listings() -> WorkListings {
+    query_or_default("read the works listed under others", |conn| {
+        query_work_listings(conn, &[])
+    })
+}
+
+// The same, without the tracks in the `hidden` folders, as the Works page
+// lists them: over all the tracks of the works, whatever a search matches
 pub(super) fn query_work_listings(
     conn: &Connection,
     hidden: &[PathBuf],
 ) -> rusqlite::Result<WorkListings> {
-    let rows = query_work_rows(conn, &TrackFilter::default(), &[], hidden, Lengths::Skip)?;
+    let rows = query_listing_rows(conn, hidden)?;
     let mut listed: Vec<(&str, &str)> = listed_under(&rows, &work_infos(&rows))
         .into_iter()
         .collect();
@@ -533,6 +541,49 @@ pub(super) fn query_work_listings(
             .push(key.to_owned());
     }
     Ok(listings)
+}
+
+// The tracks of the works with only what `listed_under()` and the
+// arrangements of `work_infos()` read of them, a fraction of what
+// `query_work_rows()` reads, as each search for the favorite works reads
+// them all
+fn query_listing_rows(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<Vec<WorkRow>> {
+    let (hidden_sql, hidden_params) = hidden_condition("file", hidden);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT work_key, movement_order IS NOT NULL, work_composers, work_arrangement_of,
+                work_arrangement_of_id, work_part_ids
+         FROM tracks
+         WHERE album_id IS NOT NULL AND work_key IS NOT NULL{hidden_sql}"
+    ))?;
+    stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
+        Ok(WorkRow {
+            album_id: String::new(),
+            path: PathBuf::new(),
+            work: row.get(0)?,
+            // Only whether it's a movement
+            order: row.get::<_, bool>(1)?.then(Vec::new),
+            matching: false,
+            name: None,
+            title: None,
+            collection: None,
+            composers: row.get(2)?,
+            album: None,
+            dates: Default::default(),
+            performers: None,
+            arrangement_of: row.get(3)?,
+            arrangement: None,
+            arrangement_of_id: row.get(4)?,
+            part_ids: part_ids(row.get(5)?),
+            length: None,
+            added: 0,
+        })
+    })?
+    .collect()
+}
+
+// The ids of the parts of a work, as the library keeps them, one a line
+fn part_ids(ids: Option<String>) -> Vec<String> {
+    ids.map_or_default(|ids| ids.lines().map(ToString::to_string).collect())
 }
 
 // The work a track's recording is one of, with the arrangements `listed`
@@ -808,7 +859,7 @@ pub(super) fn query_work_rows(
         },
         hidden_condition("file", hidden).0
     ))?;
-    let mut params = filter_values(filter, hidden);
+    let mut params = filter_values(conn, filter, hidden)?;
     params.extend(
         keys.iter()
             .map(|key| Param::from(rusqlite::types::Value::Text(key.clone()))),
@@ -839,9 +890,7 @@ pub(super) fn query_work_rows(
             arrangement_of: row.get(17)?,
             arrangement: row.get(18)?,
             arrangement_of_id: row.get(19)?,
-            part_ids: row
-                .get::<_, Option<String>>(20)?
-                .map_or_default(|ids| ids.lines().map(ToString::to_string).collect()),
+            part_ids: part_ids(row.get(20)?),
             length: row
                 .get::<_, Option<i64>>(21)?
                 .and_then(|length| u64::try_from(length).ok()),

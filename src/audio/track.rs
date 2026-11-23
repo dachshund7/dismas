@@ -1050,7 +1050,7 @@ impl Track {
                         |id| stats.is_some_and(|stats| stats.favorite_albums.contains(id)),
                     ),
                     favorite_work: entry.and_then(|entry| entry.work_key.as_ref()).is_some_and(
-                        |key| stats.is_some_and(|stats| stats.favorite_works.contains(key)),
+                        |key| sources.is_some_and(|sources| sources.favorite_works.contains(key)),
                     ),
                 };
             query.matches(&candidate, context)

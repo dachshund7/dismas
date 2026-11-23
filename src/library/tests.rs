@@ -2297,7 +2297,7 @@ fn a_rule_sorts_like_the_queue() {
 
 // The tracks the library finds with a filter, by their paths
 fn library_finds(conn: &rusqlite::Connection, filter: &super::TrackFilter) -> Vec<PathBuf> {
-    let (conditions, values) = filter.conditions();
+    let (conditions, values) = filter.conditions(conn, &[]).unwrap();
     let mut paths: Vec<PathBuf> = conn
         .prepare(&format!("SELECT path FROM tracks WHERE 1{conditions}"))
         .unwrap()
@@ -2394,6 +2394,81 @@ fn the_queue_and_the_library_find_the_same_tracks() {
         assert_eq!(queue, library, "{text}");
         assert_eq!(library.len(), found, "{text}: {library:?}");
     }
+
+    std::fs::remove_dir_all(&music).unwrap();
+}
+
+// The queue's search counts a work and the ones listed under it as one for
+// `is:favorite-work`, as the library's searches do, whichever of them is
+// the favorite
+#[test]
+fn the_queue_and_the_library_find_the_same_favorite_works() {
+    use gtk::gio::prelude::FileExt;
+
+    let (music, files) = tagged_test_files("favorite-works");
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    let receiver =
+        crate::audio::load_tracks(files.iter().map(gtk::gio::File::for_path).collect(), false);
+    let tracks: Vec<crate::audio::Track> = std::iter::from_fn(|| receiver.recv_blocking().ok())
+        .flatten()
+        .map(crate::audio::Track::new)
+        .collect();
+
+    // The concerto of one of them, and an arrangement of it, by the same
+    // composer, on an album that isn't in the queue
+    let (path, work): (Vec<u8>, String) = conn
+        .query_row(
+            "SELECT path, work_key FROM tracks WHERE work_key IS NOT NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let concerto = path_from_bytes(path);
+    conn.execute(
+        "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, track,
+                             work_key, work, work_composers, fields, work_arrangement_of,
+                             work_arrangement, work_arrangement_of_id)
+         SELECT ?2, ?2, 0, 0, 0, 0, 'piano', 'piano', 1, 'arrangement', work, work_composers,
+                '', work, 'for piano', work_key
+         FROM tracks WHERE work_key = ?1",
+        rusqlite::params![work, b"/m/piano/01".as_slice()],
+    )
+    .unwrap();
+    let listings = super::query_work_listings(&conn, &[]).unwrap();
+    assert_eq!(listings.listed_under(&work), ["arrangement"]);
+
+    let query = super::TrackFilter::query("is:favorite-work").unwrap();
+    let filter = super::TrackFilter {
+        query: Some(query.clone()),
+        ..Default::default()
+    };
+    let context = crate::search_query::Context::now();
+    for favorite in [work.as_str(), "arrangement"] {
+        let stats = crate::play_stats::SearchStats {
+            favorite_works: [favorite.to_string()].into(),
+            ..Default::default()
+        };
+        super::TEST_SEARCH_STATS.set(stats.clone());
+        let library = library_finds(&conn, &filter);
+        let mut both = vec![concerto.clone(), PathBuf::from("/m/piano/01")];
+        both.sort();
+        assert_eq!(library, both, "{favorite}");
+
+        let sources = crate::search::QueueSources::of_library(
+            stats,
+            super::query_track_entries(&conn).unwrap(),
+            super::query_work_listings(&conn, &[]).unwrap(),
+        );
+        let queue: Vec<PathBuf> = tracks
+            .iter()
+            .filter(|track| track.matches_query(&query, &context, Some(&sources)))
+            .map(|track| track.file().path().unwrap())
+            .collect();
+        assert_eq!(queue, std::slice::from_ref(&concerto), "{favorite}");
+    }
+    super::TEST_SEARCH_STATS.set(Default::default());
 
     std::fs::remove_dir_all(&music).unwrap();
 }

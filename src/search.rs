@@ -13,7 +13,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     time::Duration,
@@ -23,7 +23,7 @@ use gtk::{glib, prelude::*, subclass::prelude::*};
 
 use crate::{
     i18n::i18n,
-    library::{self, TrackEntry},
+    library::{self, TrackEntry, WorkListings},
     play_stats::{self, SearchStats},
     search_query::{Context, Mode, Needs, Problem, Query},
 };
@@ -36,6 +36,13 @@ pub(crate) struct QueueSources {
     pub(crate) stats: SearchStats,
     // From the library, by path
     pub(crate) tracks: HashMap<PathBuf, TrackEntry>,
+    // The works the library lists under others, and the keys that
+    // `is:favorite-work` finds: the favorite works of `stats`, with those
+    // that are one with them, as the library's searches find them, see
+    // `WorkListings`. Kept, so that a work marked a favorite is widened
+    // without reading the library again
+    listings: WorkListings,
+    pub(crate) favorite_works: HashSet<String>,
     // What they were read for, and plays.db's `writes()` then
     needs: Needs,
     writes: u64,
@@ -43,16 +50,45 @@ pub(crate) struct QueueSources {
 
 impl QueueSources {
     fn read(needs: &Needs) -> Self {
+        let writes = play_stats::writes();
+        let stats = play_stats::search_stats(needs);
+        let (tracks, listings) = if needs.library_entry() {
+            let listings = needs
+                .favorite_works
+                .then(library::work_listings)
+                .unwrap_or_default();
+            (library::track_entries(), listings)
+        } else {
+            Default::default()
+        };
+        Self::of(stats, tracks, listings, *needs, writes)
+    }
+
+    fn of(
+        stats: SearchStats,
+        tracks: HashMap<PathBuf, TrackEntry>,
+        listings: WorkListings,
+        needs: Needs,
+        writes: u64,
+    ) -> Self {
         Self {
-            writes: play_stats::writes(),
-            stats: play_stats::search_stats(needs),
-            tracks: if needs.library_entry() {
-                library::track_entries()
-            } else {
-                HashMap::new()
-            },
-            needs: *needs,
+            favorite_works: listings.widen(&stats.favorite_works),
+            stats,
+            tracks,
+            listings,
+            needs,
+            writes,
         }
+    }
+
+    // As `read()` reads them, from the library of `tracks` and `listings`
+    #[cfg(test)]
+    pub(crate) fn of_library(
+        stats: SearchStats,
+        tracks: HashMap<PathBuf, TrackEntry>,
+        listings: WorkListings,
+    ) -> Self {
+        Self::of(stats, tracks, listings, Needs::default(), 0)
     }
 
     // Whether they have what a search that needs `needs` reads, as they
@@ -192,6 +228,7 @@ impl SearchFilter {
         if let Some(sources) = imp.sources.borrow_mut().as_mut() {
             sources.writes = play_stats::writes();
             sources.stats = play_stats::search_stats(&sources.needs);
+            sources.favorite_works = sources.listings.widen(&sources.stats.favorite_works);
         }
         self.changed(gtk::FilterChange::Different);
     }

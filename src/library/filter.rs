@@ -15,17 +15,23 @@ pub(crate) struct TrackEntry {
 
 pub(crate) fn track_entries() -> HashMap<PathBuf, TrackEntry> {
     query_or_default("read the tracks for a search", |conn| {
-        let mut stmt = conn.prepare("SELECT path, added, album_id, work_key FROM tracks")?;
-        stmt.query_map([], |row| {
-            let entry = TrackEntry {
-                added: row.get(1)?,
-                album_id: row.get(2)?,
-                work_key: row.get(3)?,
-            };
-            Ok((path_from_bytes(row.get(0)?), entry))
-        })?
-        .collect()
+        query_track_entries(conn)
     })
+}
+
+pub(super) fn query_track_entries(
+    conn: &Connection,
+) -> rusqlite::Result<HashMap<PathBuf, TrackEntry>> {
+    let mut stmt = conn.prepare("SELECT path, added, album_id, work_key FROM tracks")?;
+    stmt.query_map([], |row| {
+        let entry = TrackEntry {
+            added: row.get(1)?,
+            album_id: row.get(2)?,
+            work_key: row.get(3)?,
+        };
+        Ok((path_from_bytes(row.get(0)?), entry))
+    })?
+    .collect()
 }
 
 // What the tracks taken from albums match: a search in the search syntax,
@@ -207,24 +213,39 @@ pub(super) fn search_stats(_needs: &Needs) -> Arc<PathStats> {
 }
 
 impl Matcher {
-    fn new(query: &Arc<Query>, sources: Option<&SearchSources>) -> Self {
+    // Without a `Reading`, the favorite works are widened to those that are
+    // one with them, read with `conn` without the `hidden` folders, as the
+    // Works page has them, see `WorkListings`. Only when the search needs
+    // them, as that reads every track of a work; a read that fails, as one
+    // that's stopped does, fails the statement rather than finding less
+    fn new(
+        query: &Arc<Query>,
+        sources: Option<&SearchSources>,
+        conn: &Connection,
+        hidden: &[PathBuf],
+    ) -> rusqlite::Result<Self> {
         let reading = sources.and_then(|sources| sources.reading.as_ref());
         let context = reading.map_or_else(Context::now, |reading| reading.context);
+        let needs = query.needs();
         let stats = reading.map_or_else(
-            || search_stats(&query.needs()),
+            || search_stats(&needs),
             |reading| Arc::clone(&reading.stats),
         );
-        Self {
+        let favorite_works = match reading {
+            Some(reading) => Arc::clone(&reading.favorite_works),
+            None if needs.favorite_works && !stats.favorite_works.is_empty() => {
+                Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
+            }
+            None => Arc::clone(&stats.favorite_works),
+        };
+        Ok(Self {
             query: query.at(&context),
             context,
-            favorite_works: reading.map_or_else(
-                || Arc::clone(&stats.favorite_works),
-                |reading| Arc::clone(&reading.favorite_works),
-            ),
+            favorite_works,
             stats,
             shown_folders: sources.map_or_default(|sources| sources.shown_folders.clone()),
             stats_paths: sources.map_or_default(|sources| sources.stats_paths.clone()),
-        }
+        })
     }
 }
 
@@ -363,17 +384,30 @@ impl TrackFilter {
 
     // The SQL conditions on a track, each after " AND ", and their values;
     // a track without search text, composers, performers or a work matches
-    // nothing
-    pub(super) fn conditions(&self) -> (String, Vec<Param>) {
-        self.conditions_with(true)
+    // nothing. The search's matcher reads plays.db, and the library with
+    // `conn`, without the tracks in the `hidden` folders, see
+    // `Matcher::new()`
+    pub(super) fn conditions(
+        &self,
+        conn: &Connection,
+        hidden: &[PathBuf],
+    ) -> rusqlite::Result<(String, Vec<Param>)> {
+        let (sql, mut values) = self.conditions_without_matcher();
+        // Its condition is the last
+        if let Some(query) = &self.query {
+            let matcher = Matcher::new(query, self.sources.as_deref(), conn, hidden)?;
+            values.push(Param::Matcher(Rc::new(matcher)));
+        }
+        Ok((sql, values))
     }
 
     // The conditions alone, without reading what the values need
     pub(super) fn conditions_sql(&self) -> String {
-        self.conditions_with(false).0
+        self.conditions_without_matcher().0
     }
 
-    fn conditions_with(&self, with_values: bool) -> (String, Vec<Param>) {
+    // The conditions, and their values but the search's matcher
+    fn conditions_without_matcher(&self) -> (String, Vec<Param>) {
         use rusqlite::types::Value;
 
         let mut sql = String::new();
@@ -440,13 +474,6 @@ impl TrackFilter {
                 column(needs.favorite_albums, "album_id"),
                 column(needs.favorite_works, "work_key"),
             ));
-            // Made only for the values, as it reads plays.db
-            if with_values {
-                values.push(Param::Matcher(Rc::new(Matcher::new(
-                    query,
-                    self.sources.as_deref(),
-                ))));
-            }
         }
         (sql, values)
     }
@@ -460,18 +487,23 @@ impl TrackFilter {
 }
 
 // The values of a statement that has the filter's `matches_sql()` before
-// the condition on the `hidden` folders, see `hidden_condition()`
-pub(super) fn filter_values(filter: &TrackFilter, hidden: &[PathBuf]) -> Vec<Param> {
+// the condition on the `hidden` folders, see `hidden_condition()`, read
+// with `conn`, see `TrackFilter::conditions()`
+pub(super) fn filter_values(
+    conn: &Connection,
+    filter: &TrackFilter,
+    hidden: &[PathBuf],
+) -> rusqlite::Result<Vec<Param>> {
     use rusqlite::types::Value;
 
-    let (_, values) = filter.conditions();
+    let (_, values) = filter.conditions(conn, hidden)?;
     let (_, hidden_params) = hidden_condition("file", hidden);
-    values
+    Ok(values
         .into_iter()
         .chain(
             hidden_params
                 .into_iter()
                 .map(|path| Value::Blob(path).into()),
         )
-        .collect()
+        .collect())
 }

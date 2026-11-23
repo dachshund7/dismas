@@ -105,7 +105,9 @@ fn read_entries_with<const N: usize>(
         filter.matches_sql(),
         hidden_condition("file", hidden).0
     ))?;
-    let mut rows = stmt.query(rusqlite::params_from_iter(filter_values(filter, hidden)))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(filter_values(
+        conn, filter, hidden,
+    )?))?;
     while let Some(row) = rows.next()? {
         let mut others = [None; N];
         for (i, other) in others.iter_mut().enumerate() {

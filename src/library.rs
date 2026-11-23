@@ -295,7 +295,9 @@ fn query_search_albums(
         filter.matches_sql(),
         hidden_condition("file", hidden).0
     ))?;
-    let values = filter_values(filter, hidden).into_iter().chain(works);
+    let values = filter_values(conn, filter, hidden)?
+        .into_iter()
+        .chain(works);
     stmt.query_map(rusqlite::params_from_iter(values), |row| {
         Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
     })?
@@ -438,7 +440,7 @@ fn query_matching_tracks(
         hidden_condition("file", hidden).0
     ))?;
     stmt.query_map(
-        rusqlite::params_from_iter(filter_values(filter, hidden)),
+        rusqlite::params_from_iter(filter_values(conn, filter, hidden)?),
         |row| Ok((path_from_bytes(row.get(0)?), row.get(1)?)),
     )?
     .collect()
@@ -548,7 +550,7 @@ fn query_album_tracks(
     let params = std::iter::once(Param::from(rusqlite::types::Value::Text(
         album_id.to_string(),
     )))
-    .chain(filter_values(filter, hidden));
+    .chain(filter_values(conn, filter, hidden)?);
     let mut tracks = stmt
         .query_map(rusqlite::params_from_iter(params), |row| {
             let path = path_from_bytes(row.get(0)?);

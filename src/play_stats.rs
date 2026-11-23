@@ -786,7 +786,8 @@ pub(crate) struct SearchStats {
     // The ids of the favorite albums, for `is:favorite-album`
     pub(crate) favorite_albums: BTreeSet<String>,
     // The keys of the favorite works, and of the works with a favorite
-    // recording, for `is:favorite-work`
+    // recording, for `is:favorite-work`, which widens them to the works
+    // that are one with them, see `library::WorkListings`
     pub(crate) favorite_works: std::collections::HashSet<String>,
 }
 

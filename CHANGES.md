@@ -99,6 +99,11 @@ All notable changes to this project will be documented in this file.
   heard more than a year ago, when fewer than 100 were heard since, and
   Most Played puts the tracks played as often in the order they were last
   heard in, even for less than a play
+- is:favorite-work counts a work and the arrangements that the Works
+  page lists under it as one, as the heart of the Works page does: it
+  finds the arrangements of a favorite work, and the work and the other
+  arrangements of a favorite arrangement. So a search saved from the
+  Works page with the heart on plays what the page shows
 
 ### Fixed
 

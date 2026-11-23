@@ -384,11 +384,12 @@ fn read_rule(
     // favorites, as its heart shows them, read in the snapshot of the
     // tracks: the statements of the rule then agree with the units, which
     // `listed_works()` makes from the same groups
-    let favorite_works = if finds_nothing || !needs.favorite_works {
-        Arc::default()
-    } else {
-        Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
-    };
+    let favorite_works =
+        if finds_nothing || !needs.favorite_works || stats.favorite_works.is_empty() {
+            Arc::default()
+        } else {
+            Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
+        };
     let reading = Reading {
         context,
         stats,
@@ -534,7 +535,7 @@ fn with_changed(
         })),
         ..filter.clone()
     };
-    let (conditions, mut values) = before_filter.conditions();
+    let (conditions, mut values) = before_filter.conditions(conn, hidden)?;
     values.push(Value::Integer(after).into());
     let mut stmt = conn.prepare(&format!(
         "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
@@ -731,7 +732,7 @@ fn track_rows(
         "SELECT album_id, path, disc, track, added, dismas_length(fields) FROM tracks
          WHERE album_id IS NOT NULL{condition}{hidden_sql}"
     ))?;
-    let mut values = filter_values(filter, hidden);
+    let mut values = filter_values(conn, filter, hidden)?;
     if tracks == Tracks::OfMatchingAlbums {
         values.extend(
             hidden_params
