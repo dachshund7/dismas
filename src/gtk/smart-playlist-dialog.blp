@@ -11,8 +11,9 @@ template $DismasSmartPlaylistDialog: Adw.Dialog {
   content-width: 480;
   // The size is kept from when the dialog shows, so it has room for the
   // lines under the fields, which come and go as they're typed in; a long
-  // problem scrolls
-  content-height: 420;
+  // problem scrolls. Tall enough for Keep Going and the description under
+  // what a rule finds, where they were missed below the edge
+  content-height: 580;
 
   child: Adw.ToastOverlay toast_overlay {
     child: Adw.ToolbarView {
