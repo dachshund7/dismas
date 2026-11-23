@@ -274,13 +274,19 @@ impl Shared {
         ));
     }
 
-    fn publish(&self) {
+    // The tray takes the snapshot as it is once it has the tray's lock, not
+    // as it was when this was called: updates waiting for the lock, which
+    // the tray's thread holds while it answers the host, can take it in
+    // any order, and an older snapshot would then stay
+    fn publish(self: &Rc<Self>) {
         let Some(handle) = self.handle.borrow().clone() else {
             return;
         };
-        let snapshot = self.snapshot.borrow().clone();
+        let shared = Rc::clone(self);
         glib::spawn_future_local(async move {
-            handle.update(move |tray| tray.snapshot = snapshot).await;
+            handle
+                .update(move |tray| tray.snapshot = shared.snapshot.borrow().clone())
+                .await;
         });
     }
 }
