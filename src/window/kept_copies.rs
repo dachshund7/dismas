@@ -240,11 +240,7 @@ impl Window {
         if !self.is_kept_smart(name) {
             return;
         }
-        // Written with the others once the library is whole
-        if !self.library_whole() {
-            self.imp().kept_copies.smart_pending.set(true);
-            return;
-        }
+        // First, as it doesn't read the library
         if rule_files::load(name).is_ok_and(|rule| rule.picks_at_random()) {
             self.stop_keeping(name);
             self.add_toast(i18n_k(
@@ -253,6 +249,11 @@ impl Window {
                 "The copy of “{playlist}” is no longer kept up to date, as its rule picks at random",
                 &[("playlist", name)],
             ));
+            return;
+        }
+        // Written with the others once the library is whole
+        if !self.library_whole() {
+            self.imp().kept_copies.smart_pending.set(true);
             return;
         }
         self.send_write(name, false, false);

@@ -571,57 +571,39 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
         .all_equal()
 }
 
-// What plays.db's `uris` are to the library, see
-// `play_stats::move_tracks()`: how many aren't files, how many are its
-// tracks, and the lookups of the others, see `renamed_to()`, which decide.
-// Leaving the library's tracks out first only spares looking up the most.
-// Through `conn`, which can be a copy of the library's. This blocks
-pub(crate) struct StatLookups {
-    #[allow(dead_code, reason = "only the dry run of the moves says how many")]
-    pub(crate) not_files: usize,
-    #[allow(dead_code, reason = "only the dry run of the moves says how many")]
-    pub(crate) library_tracks: usize,
-    pub(crate) lookups: Vec<(String, Lookup)>,
-}
-
-pub(crate) fn stat_lookups(conn: &Connection, uris: &[String]) -> rusqlite::Result<StatLookups> {
+// The lookups of plays.db's `uris` that aren't the library's tracks, see
+// `renamed_to()`, which decide, with the music folders `within`; leaving
+// the library's tracks out first only spares looking up the most. Through
+// `conn`, which can be a copy of the library's. This blocks
+pub(crate) fn stat_lookups(
+    conn: &Connection,
+    uris: &[String],
+    within: &[PathBuf],
+) -> rusqlite::Result<Vec<(String, Lookup)>> {
     let tracks: HashSet<PathBuf> = conn
         .prepare("SELECT path FROM tracks")?
         .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut not_files = 0;
-    let mut library_tracks = 0;
-    let mut others: Vec<(String, PathBuf)> = Vec::new();
-    for uri in uris {
-        let path = uri
-            .starts_with("file:")
-            .then(|| gio::File::for_uri(uri).path())
-            .flatten();
-        match path {
-            None => not_files += 1,
-            Some(path) if tracks.contains(&path) => library_tracks += 1,
-            Some(path) => others.push((uri.clone(), path)),
-        }
-    }
+    let others: Vec<(String, PathBuf)> = uris
+        .iter()
+        .filter(|uri| uri.starts_with("file:"))
+        .filter_map(|uri| Some((uri.clone(), gio::File::for_uri(uri).path()?)))
+        .filter(|(_, path)| !tracks.contains(path))
+        .collect();
     let paths: Vec<PathBuf> = others.iter().map(|(_, path)| path.clone()).collect();
-    let lookups = seen::rename_lookups(conn, &paths)?
+    Ok(seen::rename_lookups(conn, &paths, within)?
         .into_iter()
         .zip(others)
         .map(|((_, lookup), (uri, _))| (uri, lookup))
-        .collect();
-    Ok(StatLookups {
-        not_files,
-        library_tracks,
-        lookups,
-    })
+        .collect())
 }
 
 // The moves of the play stats kept by `uris`, which plays.db has, see
 // `stat_lookups()`. This blocks
-pub(crate) fn stat_moves(uris: &[String]) -> Vec<crate::play_stats::UriMove> {
+pub(crate) fn stat_moves(uris: &[String], within: &[PathBuf]) -> Vec<crate::play_stats::UriMove> {
     query_or_default("look up the renamed files of the play stats", |conn| {
-        let found = stat_lookups(conn, uris)?;
-        uri_moves(conn, &found.lookups)
+        let lookups = stat_lookups(conn, uris, within)?;
+        uri_moves(conn, &lookups)
     })
 }
 

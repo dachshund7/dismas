@@ -90,14 +90,23 @@ pub(super) fn move_in(
         !conn.query_row("SELECT EXISTS (SELECT 1 FROM uri_moves)", [], |row| {
             row.get(0)
         })?;
-    let fresh = (journal_empty && !copy.exists()).then(|| dir.join(format!("{COPY}.tmp")));
+    // Made again while nothing has moved, so that it's of the file as it
+    // is before the first move, not as it was at a run that gave up, nor
+    // one a clearing of the history couldn't remove; the rename replaces it
+    let fresh = journal_empty.then(|| dir.join(format!("{COPY}.tmp")));
     if let Some(fresh) = &fresh {
+        // A path that isn't UTF-8 would be written under another name, which
+        // clearing the history wouldn't find
+        let name = fresh
+            .to_str()
+            .ok_or_else(|| rusqlite::Error::InvalidPath(fresh.clone()))?;
         let _ = std::fs::remove_file(fresh);
-        conn.execute("VACUUM INTO ?1", [fresh.to_string_lossy()])?;
+        conn.execute("VACUUM INTO ?1", [name])?;
         std::fs::File::open(fresh)
             .and_then(|file| file.sync_all())
             .map_err(io_error(fresh))?;
     }
+    conn.set_prepared_statement_cache_capacity(32);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != SCHEMA_VERSION || history_generation() != generation {
@@ -108,6 +117,9 @@ pub(super) fn move_in(
     }
     if let Some(fresh) = &fresh {
         std::fs::rename(fresh, &copy).map_err(io_error(&copy))?;
+        std::fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(io_error(dir))?;
     }
     let moved = apply_moves(&tx, moves, now)?;
     tx.commit()?;
@@ -141,16 +153,12 @@ struct Side {
 
 fn side(tx: &rusqlite::Transaction, uri: &str) -> rusqlite::Result<Side> {
     let totals = tx
-        .query_row(
-            "SELECT plays, heard, last_played FROM totals WHERE uri = ?1",
-            [uri],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        .prepare_cached("SELECT plays, heard, last_played FROM totals WHERE uri = ?1")?
+        .query_row([uri], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()?;
     let favorited = tx
-        .query_row("SELECT added FROM favorites WHERE uri = ?1", [uri], |row| {
-            row.get(0)
-        })
+        .prepare_cached("SELECT added FROM favorites WHERE uri = ?1")?
+        .query_row([uri], |row| row.get(0))
         .optional()?;
     Ok(Side { totals, favorited })
 }
@@ -163,12 +171,24 @@ fn side(tx: &rusqlite::Transaction, uri: &str) -> rusqlite::Result<Side> {
 // into one. Each move is in the journal, which loses what's older than
 // the listens it keeps. How many moved
 fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusqlite::Result<usize> {
+    // Each statement is made once for the run, which can move thousands
+    let exec = |sql: &str, params: &[&dyn rusqlite::ToSql]| tx.prepare_cached(sql)?.execute(params);
     let run: i64 = tx.query_row(
         "SELECT COALESCE(MAX(run), 0) + 1 FROM uri_moves",
         [],
         |row| row.get(0),
     )?;
     // The listens, in one pass, as nothing finds them by URI faster
+    // Each old URI comes once, as `stat_uris()` gives each once: twice, its
+    // listens would go with one move and its totals with another
+    debug_assert_eq!(
+        moves
+            .iter()
+            .map(|moved| moved.old.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        moves.len()
+    );
     let old: HashMap<&str, usize> = moves
         .iter()
         .enumerate()
@@ -193,63 +213,68 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
         }
         let before = side(tx, from)?;
         let after = side(tx, to)?;
-        let recordings: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM favorite_recordings WHERE uri = ?1",
-            [from],
-            |row| row.get(0),
-        )?;
-        let albums: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM favorite_albums WHERE uri = ?1",
-            [from],
-            |row| row.get(0),
-        )?;
+        let recordings: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM favorite_recordings WHERE uri = ?1")?
+            .query_row([from], |row| row.get(0))?;
+        let albums: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM favorite_albums WHERE uri = ?1")?
+            .query_row([from], |row| row.get(0))?;
         if before == Side::default() && rows.is_empty() && recordings == 0 && albums == 0 {
             continue;
         }
         for row in &rows {
-            tx.execute(
+            exec(
                 "UPDATE listens SET uri = ?2 WHERE rowid = ?1",
                 params![row, to],
             )?;
         }
         match (before.totals, after.totals) {
             (Some((plays, heard, last)), Some(_)) => {
-                tx.execute(
+                exec(
                     "UPDATE totals SET plays = plays + ?2, heard = heard + ?3,
                          last_played = MAX(last_played, ?4)
                      WHERE uri = ?1",
                     params![to, plays, heard, last],
                 )?;
-                tx.execute("DELETE FROM totals WHERE uri = ?1", [from])?;
+                exec("DELETE FROM totals WHERE uri = ?1", params![from])?;
             }
             (Some(_), None) => {
-                tx.execute("UPDATE totals SET uri = ?2 WHERE uri = ?1", [from, to])?;
+                exec(
+                    "UPDATE totals SET uri = ?2 WHERE uri = ?1",
+                    params![from, to],
+                )?;
             }
             (None, _) => (),
         }
         match (before.favorited, after.favorited) {
             (Some(added), Some(_)) => {
-                tx.execute(
+                exec(
                     "UPDATE favorites SET added = MIN(added, ?2) WHERE uri = ?1",
                     params![to, added],
                 )?;
-                tx.execute("DELETE FROM favorites WHERE uri = ?1", [from])?;
+                exec("DELETE FROM favorites WHERE uri = ?1", params![from])?;
             }
             (Some(_), None) => {
-                tx.execute("UPDATE favorites SET uri = ?2 WHERE uri = ?1", [from, to])?;
+                exec(
+                    "UPDATE favorites SET uri = ?2 WHERE uri = ?1",
+                    params![from, to],
+                )?;
             }
             (None, _) => (),
         }
         // A recording kept already at the new URI stays as it is
-        tx.execute(
+        exec(
             "UPDATE OR IGNORE favorite_recordings SET uri = ?2, album_id = COALESCE(?3, album_id)
              WHERE uri = ?1",
             params![from, to, moved.album_id],
         )?;
-        tx.execute("DELETE FROM favorite_recordings WHERE uri = ?1", [from])?;
-        tx.execute(
+        exec(
+            "DELETE FROM favorite_recordings WHERE uri = ?1",
+            params![from],
+        )?;
+        exec(
             "UPDATE favorite_albums SET uri = ?2 WHERE uri = ?1",
-            [from, to],
+            params![from, to],
         )?;
         let listen_rows = rows
             .iter()
@@ -258,7 +283,7 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
             .join(",");
         let part =
             |side: Side, i: usize| side.totals.map(|totals| [totals.0, totals.1, totals.2][i]);
-        tx.execute(
+        exec(
             "INSERT INTO uri_moves (run, moved, old_uri, new_uri,
                  old_plays, old_heard, old_last_played, old_favorited,
                  new_plays, new_heard, new_last_played, new_favorited,
@@ -285,7 +310,10 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
         moved_count += 1;
     }
     if moved_count > 0 {
-        tx.execute("DELETE FROM uri_moves WHERE moved < ?1", [now - KEPT])?;
+        exec(
+            "DELETE FROM uri_moves WHERE moved < ?1",
+            params![now - KEPT],
+        )?;
     }
     Ok(moved_count)
 }

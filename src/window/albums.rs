@@ -585,15 +585,17 @@ impl Window {
                 win.reload_changed_tracks(uris, uris_without_cover);
                 // The files that came in can be new tracks for the queue,
                 // and those that waited are read once the library is whole
-                win.take_arrivals();
-                win.take_playlist_arrivals();
-                win.read_offer_after_scan();
                 // The playlists and the play stats follow the files renamed
                 // since, and after the first scan of a session, which retries
-                // a move that failed
-                if n_changed > 0 || !win.imp().renames_followed.replace(true) {
-                    win.follow_renames();
+                // a move that failed; and then the new tracks come in
+                let first = !win.imp().renames_followed.replace(true);
+                if n_changed > 0 || first {
+                    win.follow_renames_then_arrivals();
+                } else {
+                    win.take_arrivals();
+                    win.take_playlist_arrivals();
                 }
+                win.read_offer_after_scan();
                 win.library_scanned(n_changed);
                 if requested {
                     let msg = if n_changed == 0 {

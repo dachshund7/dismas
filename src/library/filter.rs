@@ -73,6 +73,11 @@ pub(crate) struct SearchSources {
     // `Reading`; otherwise each statement takes the time and reads the
     // stats as it starts, see `search_stats()`
     pub(crate) reading: Option<Reading>,
+    // The paths that the play stats and the favorites of a track are read
+    // under, when they aren't its own: for what a track renamed since was
+    // before, its new path, as a rename doesn't change what was heard, see
+    // `with_changed()`
+    pub(crate) stats_paths: HashMap<PathBuf, PathBuf>,
 }
 
 impl SearchSources {
@@ -85,6 +90,7 @@ impl SearchSources {
                 .filter_map(|folder| Some((folder.path, folder.host?)))
                 .collect(),
             reading: None,
+            stats_paths: HashMap::new(),
         }
     }
 }
@@ -108,6 +114,7 @@ pub(super) struct Matcher {
     context: Context,
     stats: Arc<PathStats>,
     shown_folders: Vec<(PathBuf, PathBuf)>,
+    stats_paths: HashMap<PathBuf, PathBuf>,
 }
 
 // The play stats and the favorites that a search reads from plays.db, by
@@ -205,6 +212,7 @@ impl Matcher {
                 |reading| Arc::clone(&reading.stats),
             ),
             shown_folders: sources.map_or_default(|sources| sources.shown_folders.clone()),
+            stats_paths: sources.map_or_default(|sources| sources.stats_paths.clone()),
         }
     }
 }
@@ -283,15 +291,15 @@ pub(super) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
                 ValueRef::Blob(path) => Some(path_of_bytes(path)),
                 _ => None,
             };
-            let favorited = path
-                .as_ref()
-                .and_then(|path| matcher.stats.favorites.get(path.as_ref()).copied());
-            let heard = path
-                .as_ref()
-                .and_then(|path| matcher.stats.heard.get(path.as_ref()));
-            let listens = path
-                .as_ref()
-                .and_then(|path| matcher.stats.listens.get(path.as_ref()));
+            let stats_path = path.as_ref().map(|path| {
+                matcher
+                    .stats_paths
+                    .get(path.as_ref())
+                    .map_or(path.as_ref(), PathBuf::as_path)
+            });
+            let favorited = stats_path.and_then(|path| matcher.stats.favorites.get(path).copied());
+            let heard = stats_path.and_then(|path| matcher.stats.heard.get(path));
+            let listens = stats_path.and_then(|path| matcher.stats.listens.get(path));
             let needs = matcher.query.needs();
             let shown = path.as_ref().map(|path| {
                 matcher

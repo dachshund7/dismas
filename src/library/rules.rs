@@ -501,10 +501,30 @@ fn with_changed(
 ) -> rusqlite::Result<HashSet<PathBuf>> {
     use rusqlite::types::Value;
 
-    let (conditions, mut values) = filter.conditions();
-    values.push(Value::Integer(after).into());
     // A track renamed as it changed is matched with the path it had then,
-    // under the name the conditions read
+    // under the name the conditions read, but with the play stats and the
+    // heart of its new one, which the stats of a renamed file move to: so
+    // what it was and what it is read the same stats, whichever was read
+    // after the move
+    let mut renamed = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT old_path, path FROM changed_tracks WHERE number > ?1 AND old_path IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([after])?;
+        while let Some(row) = rows.next()? {
+            renamed.insert(path_from_bytes(row.get(0)?), path_from_bytes(row.get(1)?));
+        }
+    }
+    let before_filter = TrackFilter {
+        sources: Some(Arc::new(SearchSources {
+            stats_paths: renamed,
+            ..filter.sources.as_deref().cloned().unwrap_or_default()
+        })),
+        ..filter.clone()
+    };
+    let (conditions, mut values) = before_filter.conditions();
+    values.push(Value::Integer(after).into());
     let mut stmt = conn.prepare(&format!(
         "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
          FROM (SELECT path AS new_path, coalesce(old_path, path) AS path, number, search,

@@ -604,16 +604,35 @@ fn print_moves() {
     println!("  seen files with an identity: {identities}");
 
     let uris = query_stat_uris(&plays).unwrap();
-    let found = library::stat_lookups(&library, &uris).unwrap();
+    // The music folders as the library read them, as the settings aren't
+    // the copies'; a folder taken out since is still among them
+    let within: Vec<PathBuf> = library
+        .prepare("SELECT path FROM read_folders")
+        .unwrap()
+        .query_map([], |row| {
+            Ok(PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let lookups = library::stat_lookups(&library, &uris, &within).unwrap();
+    let not_files = uris
+        .iter()
+        .filter(|uri| !uri.starts_with("file:") || gio::File::for_uri(uri).path().is_none())
+        .count();
     println!("\n== Funnel");
     println!("URIs in plays.db: {}", uris.len());
-    println!("  not files: {}", found.not_files);
-    println!("  the library's tracks: {}", found.library_tracks);
-    println!("  others: {}", found.lookups.len());
+    println!("  not files: {not_files}");
+    println!(
+        "  the library's tracks: {}",
+        uris.len() - not_files - lookups.len()
+    );
+    println!("  others: {}", lookups.len());
     let mut reasons: std::collections::BTreeMap<&str, usize> = Default::default();
-    for (_, lookup) in &found.lookups {
+    for (_, lookup) in &lookups {
         let reason = match lookup {
             Lookup::Moved(_) => "move",
+            Lookup::OutsideMusicFolders => "not in a music folder",
             Lookup::NeverSeen => "never seen by the library",
             Lookup::NoIdentity => "no identity",
             Lookup::NoneHasIt => "no file has its identity",
@@ -628,7 +647,7 @@ fn print_moves() {
     for (reason, n) in &reasons {
         println!("    {reason}: {n}");
     }
-    for (uri, lookup) in &found.lookups {
+    for (uri, lookup) in &lookups {
         match lookup {
             Lookup::Several(paths) => println!("    several: {uri} -> {paths:?}"),
             Lookup::NotLasting(path) => println!("    not listed: {uri} -> {path:?}"),
@@ -636,7 +655,7 @@ fn print_moves() {
         }
     }
 
-    let moves = library::uri_moves(&library, &found.lookups).unwrap();
+    let moves = library::uri_moves(&library, &lookups).unwrap();
     let path_of = |uri: &str| gio::File::for_uri(uri).path().unwrap_or_default();
     let merge = |moved: &UriMove| {
         totals(&plays, &moved.new).is_some()
@@ -732,8 +751,7 @@ fn print_moves() {
     }
 
     println!("\n== Left behind, with plays or a heart (the 30 most played)");
-    let mut left: Vec<(i64, &String, &Lookup)> = found
-        .lookups
+    let mut left: Vec<(i64, &String, &Lookup)> = lookups
         .iter()
         .filter(|(_, lookup)| !matches!(lookup, Lookup::Moved(_)))
         .filter_map(|(uri, lookup)| {
@@ -842,5 +860,40 @@ fn print_moves() {
             snapshot(&conn) == start,
         );
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// How long one run of 50,000 moves holds the write lock, as a top folder
+// renamed under that many played tracks would: it must stay well under the
+// busy timeout of 5 s, see `open()`
+#[test]
+#[ignore]
+fn time_moves() {
+    let dir = test_dir();
+    let mut conn = test_db();
+    let n = 50_000;
+    {
+        let tx = conn.transaction().unwrap();
+        for i in 0..n {
+            let uri = format!("old/{i}");
+            tx.execute(
+                "INSERT INTO listens (uri, ended, heard, counted) VALUES (?1, ?2, 300, 1)",
+                params![uri, NOW - i],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO totals (uri, plays, heard, last_played) VALUES (?1, 1, 300, ?2)",
+                params![uri, NOW - i],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let moves: Vec<UriMove> = (0..n)
+        .map(|i| to(&format!("old/{i}"), &format!("new/{i}")))
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(run(&mut conn, &dir, &moves), n as usize);
+    println!("{n} moves: {} ms", start.elapsed().as_millis());
     std::fs::remove_dir_all(&dir).unwrap();
 }

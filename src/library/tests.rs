@@ -6180,6 +6180,12 @@ fn a_renamed_file_is_found_by_its_identity() {
     let lone = dir.join("lone.flac");
     seen(&lone, Some(13), Some(100));
     assert_eq!(lookups(&[lone], &twelve, true), [Lookup::NoneHasIt]);
+    // Not in a music folder now, as one taken out since, whose row is from
+    // when it was
+    let outside =
+        super::seen::rename_lookups(&conn, std::slice::from_ref(&old), &[dir.join("music")])
+            .unwrap();
+    assert_eq!(outside, [(old.clone(), Lookup::OutsideMusicFolders)]);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -6234,6 +6240,28 @@ fn a_file_renamed_as_it_is_tagged_keeps_its_rows_from_before() {
     assert_eq!(rows[0].0, path_bytes(&after));
     assert_eq!(rows[0].1.as_deref(), Some(path_bytes(&before)));
     assert!(rows[0].2.contains("unknown"), "{rows:?}");
+    // Renamed again, as it's tagged again: the change kept at its last
+    // path goes with it, with the path it had
+    let third = music.join("Bach - Gigue (2).wav");
+    std::fs::rename(&after, &third).unwrap();
+    tag(&third, "Telemann");
+    scan_roots_keeping(&mut conn, &roots, &sender, 250, Some(0)).unwrap();
+    let mut rows: Vec<(Vec<u8>, Option<Vec<u8>>, String)> = conn
+        .prepare("SELECT path, old_path, search FROM changed_tracks ORDER BY number")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row.0 == path_bytes(&third)),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0].1.as_deref(), Some(path_bytes(&before)));
+    assert_eq!(rows[1].1.as_deref(), Some(path_bytes(&after)));
+    let after = third;
+    rows.clear();
     // Only while something follows
     let other = music.join("Gigue again.wav");
     std::fs::rename(&after, &other).unwrap();

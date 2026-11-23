@@ -135,8 +135,8 @@ fn inodes_last(_path: &Path) -> bool {
 // library's tracks, so a file that now has a sheet in its tags, whose
 // tracks are under it, isn't taken for it. None when the library can't be
 // read. This blocks
-pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
-    with_connection(|conn| rename_lookups(conn, paths)).map_or_else(
+pub(crate) fn renamed_to(paths: &[PathBuf], within: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
+    with_connection(|conn| rename_lookups(conn, paths, within)).map_or_else(
         |e| {
             warn!("Unable to look up the renamed files: {e}");
             HashMap::new()
@@ -158,6 +158,10 @@ pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
     Moved(PathBuf),
+    // Not in a music folder now: the library's row at it is from when it
+    // was, as from a folder taken out since, and another file can have
+    // been there since, whose stats aren't the file's that was
+    OutsideMusicFolders,
     // The library has no row at its path, or one without an inode number
     // and a creation time past 0
     NeverSeen,
@@ -176,17 +180,38 @@ pub(crate) enum Lookup {
     NotLasting(PathBuf),
 }
 
-// The lookups of `paths`, as `renamed_to()` makes them, through `conn`,
-// which can be a copy of the library's opened as it is. This blocks
+// The lookups of `paths`, as `renamed_to()` makes them, of the gone files
+// that were in one of the music folders `within`, through `conn`, which
+// can be a copy of the library's opened as it is. This blocks
 pub(crate) fn rename_lookups(
     conn: &Connection,
     paths: &[PathBuf],
+    within: &[PathBuf],
 ) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
     let identity = |path: &Path| {
         let identity = file_status(path).ok()?.identity;
         Some((i64::try_from(identity.inode).ok()?, identity.created?))
     };
-    query_renamed_to(conn, paths, &identity, &inodes_last)
+    let (inside, outside): (Vec<&PathBuf>, Vec<&PathBuf>) = paths
+        .iter()
+        .partition(|path| within.iter().any(|folder| path.starts_with(folder)));
+    let inside: Vec<PathBuf> = inside.into_iter().cloned().collect();
+    let mut lookups: HashMap<PathBuf, Lookup> =
+        query_renamed_to(conn, &inside, &identity, &inodes_last)?
+            .into_iter()
+            .collect();
+    lookups.extend(
+        outside
+            .into_iter()
+            .map(|path| (path.clone(), Lookup::OutsideMusicFolders)),
+    );
+    Ok(paths
+        .iter()
+        .map(|path| {
+            let lookup = lookups.remove(path).unwrap_or(Lookup::OutsideMusicFolders);
+            (path.clone(), lookup)
+        })
+        .collect())
 }
 
 // The same, with `identity` giving a file's inode number and creation time

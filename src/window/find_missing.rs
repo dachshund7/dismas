@@ -195,14 +195,19 @@ impl Window {
             imp.renames_asked.set(true);
             return;
         }
+        // Once the queue's tracks are in, as at startup, when they're read
+        // after the first scan can end, but looked for outside a load, as
+        // the files are looked at one by one, which a slow drive makes long,
+        // and most scans move nothing; a load turns the queue's actions off
+        // and loses the Undos
+        self.after_startup(|win| win.after_loads(Self::look_for_renames));
+    }
+
+    fn look_for_renames(&self) {
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
-                // Looked for outside a load, as the files are looked at
-                // one by one, which a slow drive makes long, and most scans
-                // move nothing; a load turns the queue's actions off and
-                // loses the Undos
                 let Some(renamed) = win.find_renamed().await else {
                     // The stats of files no playlist has
                     win.move_renamed_stats().await;
@@ -236,9 +241,10 @@ impl Window {
     // `play_stats::move_tracks()`, in a worker; then what shows them is told
     async fn move_renamed_stats(&self) {
         let generation = play_stats::history_generation();
+        let within = library::music_folder_paths();
         let moved = gio::spawn_blocking(move || {
             let uris = play_stats::stat_uris();
-            let moves = library::stat_moves(&uris);
+            let moves = library::stat_moves(&uris, &within);
             play_stats::move_tracks(&moves, generation)
         })
         .await;
@@ -264,7 +270,18 @@ impl Window {
         imp.following_renames.set(false);
         if imp.renames_asked.take() {
             self.follow_renames();
+        } else if imp.arrivals_after_renames.take() {
+            self.take_arrivals();
+            self.take_playlist_arrivals();
         }
+    }
+
+    // After a scan: the renames are followed before the new tracks are
+    // taken in, as a file can be in a playlist under its old path and come
+    // in under its new one, which the playlist would then have twice
+    pub(super) fn follow_renames_then_arrivals(&self) {
+        self.imp().arrivals_after_renames.set(true);
+        self.follow_renames();
     }
 
     // The files of the queue's tracks and of the playlists that were
@@ -284,6 +301,7 @@ impl Window {
             .chain(playlists::names())
             .filter(|name| *name != selected)
             .collect();
+        let within = library::music_folder_paths();
         let (playlists, moved) = gio::spawn_blocking(move || {
             let mut gone: HashSet<PathBuf> = queue_paths
                 .into_iter()
@@ -305,7 +323,7 @@ impl Window {
                 }
             }
             let gone: Vec<PathBuf> = gone.into_iter().collect();
-            (playlists, library::renamed_to(&gone))
+            (playlists, library::renamed_to(&gone, &within))
         })
         .await
         .ok()?;
@@ -449,7 +467,7 @@ async fn find_moved(paths: Vec<PathBuf>) -> HashMap<PathBuf, PathBuf> {
     }
     let music_folders = library::music_folder_paths();
     gio::spawn_blocking(move || {
-        let mut moved = library::renamed_to(&paths);
+        let mut moved = library::renamed_to(&paths, &music_folders);
         let rest: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| !moved.contains_key(path))

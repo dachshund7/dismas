@@ -1746,6 +1746,56 @@ fn a_track_renamed_as_it_changed_goes_by_its_old_path() {
     );
 }
 
+// A track renamed without a change to its tags isn't new to a rule that
+// reads the play stats, whether they're still at its old path or moved
+// to its new one: what it was is read with the stats of its new path, as
+// what it is
+#[test]
+fn a_renamed_track_is_matched_with_its_own_stats_before_and_after() {
+    let rows = [Row::new("A", 1)];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    let old = "/elsewhere/old.flac";
+    conn.execute(
+        "INSERT INTO changed_tracks (path, old_path, number, search, fields, added, album_id)
+         VALUES (?1, ?2, 1, 'all a1', '', 0, 'A')",
+        rusqlite::params![rows[0].path.as_bytes(), old.as_bytes()],
+    )
+    .unwrap();
+    conn.execute("UPDATE library_state SET last_arrival = 1", [])
+        .unwrap();
+    let stats_at = |path: &str| {
+        crate::library::TEST_SEARCH_STATS.set(SearchStats {
+            heard: [(
+                uri(path),
+                TrackStats {
+                    plays: 3,
+                    last_heard: NOW - DAY,
+                },
+            )]
+            .into(),
+            ..Default::default()
+        });
+    };
+    // Not moved yet, and moved
+    for path in [old, rows[0].path.as_str()] {
+        stats_at(path);
+        assert!(
+            arrivals(&mut conn, "plays:0 by:track", &id, 0)
+                .paths
+                .is_empty(),
+            "{path}"
+        );
+        assert!(
+            arrivals(&mut conn, "plays:1.. by:track", &id, 0)
+                .paths
+                .is_empty(),
+            "{path}"
+        );
+    }
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+}
+
 #[test]
 fn a_whole_album_that_starts_to_match_comes_in_whole() {
     let rows = [

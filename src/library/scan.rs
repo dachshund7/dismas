@@ -483,6 +483,12 @@ pub(super) fn scan_with(
                  SELECT ?1, path, ?2, search, fields, added, album_id, work_key
                  FROM tracks WHERE path = ?3",
             )?;
+            // The changes kept of the track at its old path go with it, each
+            // with the path it had then
+            let mut follow_changed = tx.prepare(
+                "UPDATE changed_tracks SET path = ?1, old_path = COALESCE(old_path, path)
+                 WHERE path = ?2",
+            )?;
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO tracks
                  (path, file, mtime, ctime, size, album_id, album, album_artist, artist,
@@ -559,6 +565,8 @@ pub(super) fn scan_with(
                         } else {
                             file.join(rest)
                         };
+                        follow_changed
+                            .execute(params![path_bytes(&new_track), path_bytes(&old_track)])?;
                         keep_moved.execute(params![
                             path_bytes(&new_track),
                             number,

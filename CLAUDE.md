@@ -40,7 +40,7 @@ cargo deny check advisories                 # the dependencies against the RustS
 
 Every source file needs SPDX headers (`SPDX-FileCopyrightText` / `SPDX-License-Identifier`). REUSE.toml covers files that can't carry headers.
 
-Some ignored tests are tools for checking changes on real data: `print_palettes` (cover colors of a music folder), `print_work_splits` (recordings split on the albums of `DISMAS_LIBRARY_DB`), `time_scan`, `time_library_searches`, `time_performers` (opening the Performers picker) and `time_rules` (smart playlists' rules over a whole library). Tests never read the user's music or `plays.db` (the library's tests take their play stats from `TEST_SEARCH_STATS`).
+Some ignored tests are tools for checking changes on real data: `print_palettes` (cover colors of a music folder), `print_work_splits` (recordings split on the albums of `DISMAS_LIBRARY_DB`), `time_scan`, `time_library_searches`, `time_performers` (opening the Performers picker), `time_rules` (smart playlists' rules over a whole library) and `print_moves` (a dry run of moving the play stats of renamed files, on copies of `plays.db` and `library.db` named by `DISMAS_PLAYS_DB` and `DISMAS_LIBRARY_DB`). Tests never read the user's music or `plays.db` (the library's tests take their play stats from `TEST_SEARCH_STATS`).
 
 GitHub Actions (`.github/workflows/`):
 
