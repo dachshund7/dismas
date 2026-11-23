@@ -22,6 +22,9 @@ pub(crate) trait Controller {
     fn set_can_go_next(&self, _can_go_next: bool) {}
     // Whether Previous would do anything now
     fn set_can_go_previous(&self, _can_go_previous: bool) {}
+    // Whether Play waits for more tracks of the endless smart playlist the
+    // queue plays, which the window shows as playing, see `Ended::PlayWaits`
+    fn set_waits_for_tracks(&self, _waits: bool) {}
     // Whether the selected playlist is shuffled, and whether that can be
     // changed now
     fn set_shuffle(&self, _shuffled: bool, _can_change: bool) {}

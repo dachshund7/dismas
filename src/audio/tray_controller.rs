@@ -26,8 +26,18 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 struct Snapshot {
     playing: bool,
+    // Play waits for more tracks of an endless smart playlist, which shows
+    // as playing, as in the window
+    waits_for_tracks: bool,
     track: Option<String>,
     can_go_next: bool,
+}
+
+impl Snapshot {
+    // Whether the tray offers Pause, rather than Play
+    fn shows_pause(&self) -> bool {
+        self.playing || self.waits_for_tracks
+    }
 }
 
 // Translated on the main thread, as the tray runs on a thread of its own
@@ -96,8 +106,11 @@ impl DismasTray {
         }
     }
 
+    // What the tray shows: Pause also stops Play waiting for more tracks.
+    // Play and Pause rather than a toggle, so that a tray that hasn't heard
+    // of a change yet does what it shows, or nothing
     fn play_pause(&self) {
-        if self.snapshot.playing {
+        if self.snapshot.shows_pause() {
             self.send(PlaybackAction::Pause);
         } else {
             self.send(PlaybackAction::Play);
@@ -164,7 +177,7 @@ impl ksni::Tray for DismasTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let play_pause = if self.snapshot.playing {
+        let play_pause = if self.snapshot.shows_pause() {
             &self.labels.pause
         } else {
             &self.labels.play
@@ -363,6 +376,16 @@ impl Controller for TrayController {
         // The queue changes often, e.g. while tracks are added
         let mut snapshot = self.shared.snapshot.borrow_mut();
         if std::mem::replace(&mut snapshot.can_go_next, can_go_next) == can_go_next {
+            return;
+        }
+        drop(snapshot);
+        self.shared.publish();
+    }
+
+    fn set_waits_for_tracks(&self, waits: bool) {
+        // Told at each seek and track change
+        let mut snapshot = self.shared.snapshot.borrow_mut();
+        if std::mem::replace(&mut snapshot.waits_for_tracks, waits) == waits {
             return;
         }
         drop(snapshot);

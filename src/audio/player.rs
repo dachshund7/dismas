@@ -717,8 +717,15 @@ impl AudioPlayer {
 
     fn set_ended(&self, ended: Ended) {
         self.ended.set(ended);
+        let waits = ended == Ended::PlayWaits;
+        // The controllers hear of it before the window, which can answer
+        // from inside that call and set it again; told after, they'd hear
+        // of the two in the wrong order
+        for c in &self.controllers {
+            c.set_waits_for_tracks(waits);
+        }
         // Last, as the window can answer at once, see `set_playback_state()`
-        self.state.set_wants_tracks(ended == Ended::PlayWaits);
+        self.state.set_wants_tracks(waits);
     }
 
     // Whether the queue plays an endless smart playlist, see `tops_up`

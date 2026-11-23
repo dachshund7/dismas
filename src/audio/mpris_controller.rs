@@ -644,6 +644,12 @@ fn setup_signals(
     shared: &Rc<Shared>,
     mpris: &Player,
 ) {
+    // While Play waits for more tracks of an endless smart playlist, see
+    // `Ended::PlayWaits`, the status stays as it was, and Play goes on
+    // waiting, unlike in the window and the tray: as Playing, the last
+    // track would count as playing through the wait, and a media key
+    // pressed again, as nothing is heard yet, would stop it. Pause, Stop
+    // and Previous stop it
     mpris.connect_play_pause(clone!(
         #[strong]
         sender,
