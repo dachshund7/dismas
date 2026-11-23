@@ -43,7 +43,16 @@ use crate::{
 };
 
 // The version of the syntax that saved rules are written in, so that a
-// later one can read them as they were meant
+// later one can read them as they were meant. Once a release has rules in
+// a version, raising it takes three more things, or every file saved
+// before would be unreadable: `rule_files::from_file_text()` reads
+// `1..=SYNTAX_VERSION`, `rule_files::file_text()` writes the lowest
+// version the rule needs (from a new `Query::syntax()`), so that a rule
+// without the new syntax stays readable by the older release, and a test
+// checks a file of rules in the older version against their printed text,
+// so that no later syntax changes what they mean. The tests in
+// `rule_files/tests.rs` that write `"syntax": 1` keep the 1: they stand for
+// the files already saved
 pub(crate) const SYNTAX_VERSION: u32 = 1;
 
 // How deep parentheses can go
