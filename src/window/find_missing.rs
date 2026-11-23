@@ -267,6 +267,20 @@ impl Window {
         self.follow_renames();
     }
 
+    // Whether the new tracks wait for the renames being followed, which
+    // take them in after, see `end_following_renames()`, for the same
+    // reason. Not only after a scan: the queue restored at startup, an Undo
+    // or a playlist selected can ask for them in the meantime, and a file
+    // renamed as it's tagged into a rule is new to it, see `with_changed()`
+    pub(super) fn arrivals_wait_for_renames(&self) -> bool {
+        let imp = self.imp();
+        let waiting = imp.following_renames.running();
+        if waiting {
+            imp.arrivals_after_renames.set(true);
+        }
+        waiting
+    }
+
     // The files of the queue's tracks and of the playlists that were
     // renamed, by the URIs they had, see `library::renamed_to()`, with the
     // playlists whose files have them, and the one whose tracks were in the

@@ -699,7 +699,7 @@ impl Window {
     // counted as new, see `lacked_by_queue()`
     pub(super) fn take_arrivals(&self) {
         let imp = self.imp();
-        if imp.taking_arrivals.busy() {
+        if self.arrivals_wait_for_renames() || imp.taking_arrivals.busy() {
             return;
         }
         // The scan ends with another run, see `scan-finished`. Read in the
@@ -755,7 +755,10 @@ impl Window {
     // in seconds, the current one's rest too: from `ENDLESS_AHEAD` before
     // the end, or on the last track, once for each track that's current,
     // while the queue is selected. Not with Repeat All or Repeat Track,
-    // with which it never ends. This is asked at each position, so it
+    // with which it never ends. Nor while the renames are followed, as a
+    // track of the queue under its old path would be lacked under its new
+    // one, and be there twice once it's moved; it's asked again at the next
+    // position, well before the end. This is asked at each position, so it
     // looks at what the window has before what the settings and the rule's
     // file have
     pub(super) fn top_up_when_due(&self, remaining: u64) {
@@ -764,6 +767,7 @@ impl Window {
         let queue = player.queue();
         if imp.topping_up.get()
             || !imp.follows_endless.get()
+            || imp.following_renames.running()
             || (remaining >= ENDLESS_AHEAD && !queue.is_last_track())
             || queue.repeat_mode() != RepeatMode::Consecutive
             || !self.selected_playlist().is_empty()
@@ -878,7 +882,7 @@ impl Window {
         if self.library_scanning() {
             return;
         }
-        if imp.taking_playlist_arrivals.busy() {
+        if self.arrivals_wait_for_renames() || imp.taking_playlist_arrivals.busy() {
             return;
         }
         let followings = self.check_playlist_followings();

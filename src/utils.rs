@@ -27,8 +27,8 @@ pub(crate) const ATTRIBUTE_HOST_PATH: &str = "xattr::document-portal.host-path";
 
 // Work on the main thread that runs one at a time, and once more after a
 // run if it was asked for meanwhile: `busy()` says whether a run is going,
-// and asks for another then, `start()` starts one, and `finish()` ends it,
-// saying whether another was asked for
+// and asks for another then, `running()` says it without asking, `start()`
+// starts one, and `finish()` ends it, saying whether another was asked for
 #[derive(Default)]
 pub(crate) struct Rerun {
     running: Cell<bool>,
@@ -40,6 +40,10 @@ impl Rerun {
         if self.running.get() {
             self.asked.set(true);
         }
+        self.running.get()
+    }
+
+    pub(crate) fn running(&self) -> bool {
         self.running.get()
     }
 
@@ -274,6 +278,22 @@ pub(crate) fn without_nul(text: impl Into<String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Something that waits for a run looks at it with `running()`, which
+    // mustn't ask for another, as `busy()` does: the new tracks wait for
+    // the renames that way, which would otherwise be followed twice
+    #[test]
+    fn only_busy_asks_for_another_run() {
+        let rerun = Rerun::default();
+        assert!(!rerun.running() && !rerun.busy());
+        rerun.start();
+        assert!(rerun.running());
+        assert!(!rerun.finish());
+        rerun.start();
+        assert!(rerun.busy());
+        assert!(rerun.finish());
+        assert!(!rerun.running());
+    }
+
     #[test]
     fn nul_characters_are_taken_out() {
         assert_eq!(without_nul("Die\0 Forelle\0"), "Die Forelle");

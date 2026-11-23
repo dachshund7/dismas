@@ -392,7 +392,7 @@ mod imp {
         // Whether a scan finished since the app started, after which the
         // renames are followed and the copies of the smart playlists are
         // written, and whether the new tracks wait for the renames to be
-        // followed, see `follow_renames_then_arrivals()`
+        // followed, see `arrivals_wait_for_renames()`
         pub(super) scanned: Cell<bool>,
         pub(super) arrivals_after_renames: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
