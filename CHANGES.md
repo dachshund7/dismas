@@ -137,6 +137,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The name of a work could be missing above its movements in the queue,
+  once Shuffle or Reverse Order put the work first in a queue that
+  started with tracks that are not movements
 - After the queue ended, Previous and then Play started it over from its
   first track, rather than playing the last one again
 - Shuffle froze the window for seconds on a playlist of tens of

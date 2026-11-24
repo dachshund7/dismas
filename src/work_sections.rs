@@ -391,7 +391,12 @@ pub(crate) fn work_header_factory(
         });
         composer_label.set_label(composer.as_deref().unwrap_or_default());
 
-        content.set_visible(separator.is_visible() || disc.is_some() || title.is_visible());
+        // By what the header has to show, rather than by `is_visible()` of
+        // its parts, which is false while the header is hidden: a header
+        // bound to a section with nothing to show, at the top of the queue,
+        // would stay hidden once bound again to a work there, as after a
+        // sort
+        content.set_visible(header.start() > 0 || disc.is_some() || work.is_some());
     });
 
     factory.upcast()
