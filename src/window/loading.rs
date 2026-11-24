@@ -324,9 +324,10 @@ impl Window {
                     }
 
                     // Tracks added only follow a smart playlist when they
-                    // take over from the one the queue follows, as it is
-                    // now that they're read; the toast says so, unless it's
-                    // the same one, which they're more tracks of
+                    // take over from the one the queue follows, or start a
+                    // queue that follows none, as it is now that they're
+                    // read; the toast says so, unless it's the same one,
+                    // which they're more tracks of
                     let followed = win.following();
                     let following = match mode {
                         QueueMode::Add => {
@@ -1211,9 +1212,9 @@ impl Window {
     }
 }
 // The toast of the tracks of a smart playlist that took over from the one
-// the queue followed, `playlist`'s, which picks the tracks that come after
-// them from now on, as the Queue's row says too. The smart playlist comes
-// first, as a narrow window cuts the end
+// the queue followed, if any, `playlist`'s, which picks the tracks that
+// come after them from now on, as the Queue's row says too. The smart
+// playlist comes first, as a narrow window cuts the end
 fn took_over_message(playlist: &str, n_tracks: usize) -> String {
     ni18n_k(
         // Translators: `{playlist}` and `{n}` must be left unmodified; they

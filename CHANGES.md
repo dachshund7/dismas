@@ -84,11 +84,12 @@ All notable changes to this project will be documented in this file.
   stops following. Removing the last of those tracks stops it too, as
   Remove All does, and the toast says so; its Undo puts back both the
   tracks and the following
-- Adding all the tracks of a smart playlist with Keep Going to a queue
-  that keeps going with another one, with Add, Add to Queue or Play Next
-  on its tracks page, makes it the one that picks more tracks from then
-  on, and the toast says so; the tracks of the other one keep their
-  sparkles, and say which smart playlist picked them
+- Adding all the tracks of a smart playlist with Keep Going to the
+  queue, with Add, Add to Queue or Play Next on its tracks page, makes it
+  the one that picks more tracks from then on, and the toast says so,
+  when the queue keeps going with another one, or follows none, as with
+  tracks you put in by hand, which play first. The tracks of the other
+  one keep their sparkles, and say which smart playlist picked them
 - Stop Adding New Tracks is also in the menu of the playlist pane's
   title, next to the tracks, while the playlist shown follows a smart
   playlist

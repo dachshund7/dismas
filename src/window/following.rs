@@ -20,9 +20,9 @@
 //
 // An endless smart playlist, whose rule has a limit, is followed too, and
 // takes in no new files, but picks more tracks as the queue is about to
-// end, see `top_up_queue()`. All the tracks of another endless one added
-// to the queue make it the one the queue follows from then on, see
-// `Window::taking_over()`. The tracks that the smart playlists put in the
+// end, see `top_up_queue()`. All the tracks of an endless one added to a
+// queue that follows another endless one, or none, make it the one the
+// queue follows from then on, see `Window::taking_over()`. The tracks that the smart playlists put in the
 // queue are marked with their names, those of the ones it took over from
 // too, until it follows none, see `Track::picked_by`.
 //
@@ -623,10 +623,11 @@ impl Window {
     // Add, Add to Queue and Play Next on all the tracks of a smart playlist
     // made by the user that its tracks page shows, see
     // `shown_whole_following()`, once they're read: what the queue follows
-    // once they're in it, in place of what it followed, when they take
-    // over from that, see `takes_over()`. The tracks of the one it followed
-    // keep their marks, with its name, until the queue follows none. With
-    // none, they're added as any tracks are, without marks
+    // once they're in it, in place of what it followed, if anything, when
+    // they take over from that, see `takes_over()`. The tracks of the one
+    // it followed keep their marks, with its name, until the queue follows
+    // none. When they don't take over, they're added as any tracks are,
+    // without marks
     pub(super) fn taking_over(&self, following: Following) -> Option<Following> {
         let queue_selected = self.selected_playlist().is_empty();
         takes_over(self.following().as_ref(), &following, queue_selected).then_some(following)
@@ -1900,14 +1901,16 @@ fn lacked(paths: Vec<PathBuf>, queue: &[gio::File]) -> Vec<PathBuf> {
 }
 
 // Whether the tracks of a smart playlist added to the queue, `added`, take
-// over from the one it `followed`: only an endless one, from an endless
-// one, which picks more tracks before the queue runs out, as the one added
-// does from then on, and only while the queue is selected, as it's the only
-// one that picks more. The tracks of one without a limit are only added,
-// as it would take in new tracks instead, as the queue does for the one it
-// plays, and the one it follows picks more after them
+// over from the one it `followed`, if any: only an endless one, which picks
+// more tracks before the queue runs out from then on, and only while the
+// queue is selected, as it's the only one that picks more. It takes over
+// from an endless one, and starts a queue that follows none, whose tracks
+// added by hand play first. The tracks of one without a limit are only
+// added, as it would take in new tracks instead, as the queue does for the
+// one it plays; and so are an endless one's added to a queue that takes
+// in new tracks, which goes on doing so
 fn takes_over(followed: Option<&Following>, added: &Following, queue_selected: bool) -> bool {
-    queue_selected && added.is_endless() && followed.is_some_and(Following::is_endless)
+    queue_selected && added.is_endless() && followed.is_none_or(Following::is_endless)
 }
 
 // Marks the tracks as put in the queue by the rule of the smart playlist
@@ -1992,8 +1995,8 @@ mod tests {
         assert_eq!(picked_among(&queue, &picked), [None, Some("Bach")]);
     }
 
-    // Only an endless smart playlist takes over, from an endless one, while
-    // the queue is selected
+    // Only an endless smart playlist takes over, from an endless one or
+    // from none, while the queue is selected
     #[test]
     fn an_endless_smart_playlist_takes_over_from_another() {
         let endless = following("Bach", "composer:bach limit:2h by:track");
@@ -2004,10 +2007,12 @@ mod tests {
         assert!(takes_over(Some(&endless), &endless, true));
         // One that takes in new tracks only adds its tracks
         assert!(!takes_over(Some(&endless), &open, true));
-        // Nor does one added to a queue that takes in new tracks, or that
-        // follows nothing
+        // Nor does one added to a queue that takes in new tracks
         assert!(!takes_over(Some(&open), &added, true));
-        assert!(!takes_over(None, &added, true));
+        // A queue that follows nothing keeps going with it, but not with
+        // one that takes in new tracks
+        assert!(takes_over(None, &added, true));
+        assert!(!takes_over(None, &open, true));
         // Nor while a saved playlist is selected, whose tracks are added to
         assert!(!takes_over(Some(&endless), &added, false));
     }
