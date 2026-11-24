@@ -134,7 +134,20 @@ fn inodes_last(_path: &Path) -> bool {
 // number under the sheet's new path; either way the new path is one of the
 // library's tracks, so a file that now has a sheet in its tags, whose
 // tracks are under it, isn't taken for it. None when the library can't be
-// read. This blocks
+// read. This blocks.
+//
+// A copy that keeps the inode number and the creation time, as a Btrfs or
+// LVM snapshot or a ZFS clone does, is taken for the file when it's the
+// only other one in the music folders and the file is deleted: the
+// playlists and the play stats go to the copy. The device isn't kept, as
+// a drive can have another number each time it's mounted, see `Identity`;
+// comparing the copy's with that of the gone file's folder would tell it
+// apart, but a file would no longer be followed out of a mount point or a
+// subvolume that was renamed. It's left so: a snapshot in a hidden
+// folder, as Snapper's `.snapshots` and ZFS's `.zfs`, is never scanned;
+// two copies give `Lookup::Several`, which moves nothing; and the copy
+// holds the same music, whose stats are added to its own, with the moves
+// kept in plays.db's journal
 pub(crate) fn renamed_to(paths: &[PathBuf], within: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
     with_connection(|conn| rename_lookups(conn, paths, within)).map_or_else(
         |e| {
