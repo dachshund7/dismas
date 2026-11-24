@@ -1970,6 +1970,48 @@ fn a_renamed_track_is_matched_with_its_own_stats_before_and_after() {
     crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
 }
 
+// Another file at a renamed track's old path since, which changed too, is
+// matched with its own stats before its change, not the renamed track's
+#[test]
+fn a_file_at_a_renamed_tracks_old_path_reads_its_own_stats() {
+    let rows = [Row::new("A", 1), Row::new("B", 1)];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A1 was at B1's path, where another file is since
+    conn.execute(
+        "INSERT INTO changed_tracks (path, old_path, number, search, fields, added, album_id)
+         VALUES (?1, ?2, 1, 'all a1', '', 0, 'A')",
+        rusqlite::params![rows[0].path.as_bytes(), rows[1].path.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO changed_tracks (path, number, search, fields, added, album_id)
+         VALUES (?1, 2, 'all b1', '', 0, 'B')",
+        [rows[1].path.as_bytes()],
+    )
+    .unwrap();
+    conn.execute("UPDATE library_state SET last_arrival = 2", [])
+        .unwrap();
+    // A1 was heard, B1 never was: neither is new to a rule of the unheard
+    crate::library::TEST_SEARCH_STATS.set(SearchStats {
+        heard: [(
+            uri(&rows[0].path),
+            TrackStats {
+                plays: 3,
+                last_heard: NOW - DAY,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    });
+    assert!(
+        arrivals(&mut conn, "plays:0 by:track", &id, 0)
+            .paths
+            .is_empty()
+    );
+    crate::library::TEST_SEARCH_STATS.set(SearchStats::default());
+}
+
 #[test]
 fn a_whole_album_that_starts_to_match_comes_in_whole() {
     let rows = [

@@ -513,7 +513,8 @@ fn with_changed(
     // under the name the conditions read, but with the play stats and the
     // heart of its new one, which the stats of a renamed file move to: so
     // what it was and what it is read the same stats, whichever was read
-    // after the move
+    // after the move. Only the renamed rows: another file can be at the old
+    // path since, whose rows read their own
     let mut renamed = HashMap::new();
     {
         let mut stmt = conn.prepare(
@@ -524,29 +525,41 @@ fn with_changed(
             renamed.insert(path_from_bytes(row.get(0)?), path_from_bytes(row.get(1)?));
         }
     }
-    let before_filter = TrackFilter {
+    let renamed_filter = TrackFilter {
         sources: Some(Arc::new(SearchSources {
             stats_paths: renamed,
             ..filter.sources.as_deref().cloned().unwrap_or_default()
         })),
         ..filter.clone()
     };
-    let (conditions, mut values) = before_filter.conditions(conn, hidden)?;
-    values.push(Value::Integer(after).into());
-    let mut stmt = conn.prepare(&format!(
-        "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
-         FROM (SELECT path AS new_path, coalesce(old_path, path) AS path, number, search,
-                      fields, added, album_id, work_key
-               FROM changed_tracks WHERE number > ?)
-         ORDER BY number"
-    ))?;
+    // Each change, and whether the track matched before it
+    let mut changes: Vec<(i64, PathBuf, bool)> = Vec::new();
+    for (filter, rows) in [
+        (filter, "old_path IS NULL"),
+        (&renamed_filter, "old_path IS NOT NULL"),
+    ] {
+        let (conditions, mut values) = filter.conditions(conn, hidden)?;
+        values.push(Value::Integer(after).into());
+        let mut stmt = conn.prepare(&format!(
+            "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
+             FROM (SELECT path AS new_path, coalesce(old_path, path) AS path, number, search,
+                          fields, added, album_id, work_key
+                   FROM changed_tracks WHERE number > ? AND {rows})"
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            changes.push((
+                row.get(1)?,
+                path_from_bytes(row.get(0)?),
+                row.get::<_, i64>(2)? == 1,
+            ));
+        }
+    }
+    changes.sort_by_key(|(number, _, _)| *number);
     // Each track's first change, and whether it matched before it
     let mut before: HashMap<PathBuf, (i64, bool)> = HashMap::new();
-    let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
-    while let Some(row) = rows.next()? {
-        before
-            .entry(path_from_bytes(row.get(0)?))
-            .or_insert((row.get(1)?, row.get::<_, i64>(2)? == 1));
+    for (number, path, matched) in changes {
+        before.entry(path).or_insert((number, matched));
     }
     let in_window = |path: &PathBuf| before.get(path).is_some_and(|(number, _)| *number <= up_to);
     let mut arriving = new;

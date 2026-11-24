@@ -37,6 +37,18 @@ const SEEK_STEP: Duration = Duration::from_secs(10);
 // than going to the track before
 const PREVIOUS_RESTARTS_AFTER: u64 = 10;
 
+// The position that an ended queue of an endless smart playlist is saved
+// at, see `AudioPlayer::resume_point()`: past any track, as resume points
+// keep whole seconds in 32 bits, and known without the length of its last
+// track, which can be unknown, 0
+const AT_END: u64 = u32::MAX as u64;
+
+// Whether a resume point at `position` is at the end of its track, whose
+// length is `duration`, see `AudioPlayer::resume_at()`
+fn resumes_at_end(position: u64, duration: u64) -> bool {
+    position >= AT_END || (duration > 0 && position >= duration)
+}
+
 // How long the volume has to stay the same to be saved, so that dragging
 // the slider, which changes it many times, saves it once
 const VOLUME_SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -793,7 +805,7 @@ impl AudioPlayer {
             // The queue of an endless smart playlist goes on from its end,
             // see `resume_at()`
             if self.tops_up.get() {
-                return Some((self.state.track()?, self.state.duration()));
+                return Some((self.state.track()?, AT_END));
             }
             let first = self.queue.playable_from(0)?;
             return Some((self.queue.track_at(first)?, 0));
@@ -1096,19 +1108,19 @@ impl AudioPlayer {
     // Shows the track paused at the position of the last session; the
     // backend only gets it ready when it plays
     pub(crate) fn resume_at(&self, position: u64) {
-        let duration = self.state.duration();
+        let at_end = resumes_at_end(position, self.state.duration());
         // The queue of an endless smart playlist that ended stays at its
         // end, from which Play goes on to more of its tracks, see
         // `set_playback_state()`, also when some came after the music
         // stopped. Stopped there as when the track ends, see `play_next()`,
         // with the backend at the start, for the queue starting over
-        if duration > 0 && position >= duration && self.tops_up.get() {
+        if at_end && self.tops_up.get() {
             self.update_position(self.state.length(), false);
             self.set_ended(Ended::Stopped);
             self.announce_state(PlaybackState::Stopped);
             return;
         }
-        let position = if duration > 0 && position >= duration {
+        let position = if at_end {
             // The queue finished in the last session, and starts over
             if self.queue.peek_next_track().is_none() {
                 self.skip_to_first();
@@ -1449,6 +1461,18 @@ pub(super) fn plays_in_album_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An ended endless queue is saved at its end, which is the end also of
+    // a last track whose length isn't known, and comes back as saved
+    #[test]
+    fn an_ended_endless_queue_resumes_at_its_end_without_a_length() {
+        let saved: u32 = AT_END.try_into().unwrap();
+        assert!(resumes_at_end(saved.into(), 0));
+        assert!(resumes_at_end(AT_END, 200));
+        assert!(resumes_at_end(200, 200));
+        assert!(!resumes_at_end(199, 200));
+        assert!(!resumes_at_end(30, 0));
+    }
 
     #[test]
     fn stepping_down_with_pauses_goes_back_to_the_volume_from_before() {

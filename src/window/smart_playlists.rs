@@ -447,14 +447,16 @@ impl Window {
     }
 
     // What was heard of the playing track goes too, and what's heard of it
-    // from now on counts
+    // from now on counts. Its stats are read again either way, as the
+    // history can be gone from plays.db when a copy of it couldn't be
+    // removed, see `play_stats::clear_history()`, which the toast tells,
+    // as the history is still on the disk
     fn clear_play_history(&self) -> String {
         self.player().forget_listen();
-        match play_stats::clear_history() {
-            Ok(()) => {
-                self.player().current_track_stats_changed();
-                i18n("Play history cleared")
-            }
+        let cleared = play_stats::clear_history();
+        self.player().current_track_stats_changed();
+        match cleared {
+            Ok(()) => i18n("Play history cleared"),
             Err(e) => {
                 log::warn!("Unable to clear the play history: {e}");
                 i18n("Unable to clear the play history")

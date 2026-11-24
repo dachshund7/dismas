@@ -265,7 +265,7 @@ fn with_connection<T>(
             Some(conn) => conn,
             None => connection.insert(open()?),
         };
-        counting_writes(conn, query)
+        counting_writes(conn, &WRITES, query)
     })
 }
 
@@ -276,17 +276,19 @@ pub(crate) fn use_test_plays() {
     CONNECTION.set(Some(tests::test_db()));
 }
 
-// Runs `query`, and changes `writes()` if it wrote anything. Once what it
-// wrote is committed, so that what's read with the number from before is
-// never newer than that number
+// Runs `query`, and changes `writes`, which `writes()` reads, if it wrote
+// anything. Once what it wrote is committed, so that what's read with the
+// number from before is never newer than that number. The count is given,
+// so that a test counts in its own, which no other test writes to
 fn counting_writes<T>(
     conn: &mut Connection,
+    writes: &AtomicU64,
     query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
     let changes = conn.total_changes();
     let result = query(conn);
     if conn.total_changes() != changes {
-        WRITES.fetch_add(1, Ordering::SeqCst);
+        writes.fetch_add(1, Ordering::SeqCst);
     }
     result
 }
@@ -1195,16 +1197,16 @@ mod tests {
     #[test]
     fn writes_change_the_number_and_reads_dont() {
         let mut conn = test_db();
-        let before = writes();
-        counting_writes(&mut conn, |conn| {
+        let writes = AtomicU64::new(0);
+        counting_writes(&mut conn, &writes, |conn| {
             conn.query_row("SELECT COUNT(*) FROM totals", [], |row| {
                 row.get::<_, i64>(0)
             })
         })
         .unwrap();
-        assert_eq!(writes(), before);
-        counting_writes(&mut conn, |conn| insert_favorite(conn, "a", 1)).unwrap();
-        assert_ne!(writes(), before);
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        counting_writes(&mut conn, &writes, |conn| insert_favorite(conn, "a", 1)).unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
     }
 
     #[test]
