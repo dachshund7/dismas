@@ -287,6 +287,52 @@ fn a_copy_is_kept_before_the_first_move() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Once there's a journal, a large run, as of a music folder moved whole,
+// makes a copy of its own first, which only the next large run replaces;
+// the first copy stays as it was, and Clear the Play History removes both
+#[test]
+fn a_copy_is_kept_before_a_large_run_of_moves() {
+    let dir = test_dir();
+    let mut conn = test_db();
+    heard(&mut conn, "first", NOW - 30, true);
+    run(&mut conn, &dir, &[to("first", "first-new")]);
+    let first = std::fs::read(dir.join(COPY)).unwrap();
+    let large = dir.join(LARGE_COPY);
+    let olds: Vec<String> = (0..LARGE_RUN).map(|i| format!("old{i}")).collect();
+    for old in &olds {
+        heard(&mut conn, old, NOW - 20, true);
+    }
+    // One short of large
+    let moves: Vec<UriMove> = olds
+        .iter()
+        .map(|old| to(old, &format!("{old}-new")))
+        .collect();
+    assert_eq!(run(&mut conn, &dir, &moves[..LARGE_RUN - 1]), LARGE_RUN - 1);
+    assert!(!large.exists());
+    // Large: the copy has what was there before it
+    heard(&mut conn, "last", NOW - 20, true);
+    let mut moves: Vec<UriMove> = olds
+        .iter()
+        .map(|old| to(&format!("{old}-new"), &format!("{old}-newer")))
+        .collect();
+    moves.pop();
+    moves.push(to("last", "last-new"));
+    assert_eq!(run(&mut conn, &dir, &moves), LARGE_RUN);
+    let copied =
+        Connection::open_with_flags(&large, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(totals(&copied, "old0-new"), Some((1, 300, NOW - 20)));
+    assert_eq!(totals(&copied, "old0-newer"), None);
+    drop(copied);
+    assert!(!dir.join(format!("{LARGE_COPY}.tmp")).exists());
+    assert_eq!(std::fs::read(dir.join(COPY)).unwrap(), first);
+    // A small run leaves it
+    let before = std::fs::read(&large).unwrap();
+    run(&mut conn, &dir, &[to("last-new", "last-newer")]);
+    assert_eq!(std::fs::read(&large).unwrap(), before);
+    assert!(copy_files(&dir).contains(&large) && copy_files(&dir).contains(&dir.join(COPY)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // The history cleared since the moves were worked out: nothing moves, and
 // no copy is left of what was cleared
 #[test]
@@ -593,18 +639,7 @@ fn print_moves() {
     println!("  seen files with an identity: {identities}");
 
     let uris = query_stat_uris(&plays).unwrap();
-    // The music folders as the library read them, as the settings aren't
-    // the copies'; a folder taken out since is still among them
-    let within: Vec<PathBuf> = library
-        .prepare("SELECT path FROM read_folders")
-        .unwrap()
-        .query_map([], |row| {
-            Ok(PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)))
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let lookups = library::stat_lookups(&library, &uris, &within).unwrap();
+    let lookups = library::stat_lookups(&library, &uris).unwrap();
     let not_files = uris
         .iter()
         .filter(|uri| !uri.starts_with("file:") || gio::File::for_uri(uri).path().is_none())
@@ -621,7 +656,6 @@ fn print_moves() {
     for (_, lookup) in &lookups {
         let reason = match lookup {
             Lookup::Moved(_) => "move",
-            Lookup::OutsideMusicFolders => "not in a music folder",
             Lookup::NeverSeen => "never seen by the library",
             Lookup::NoIdentity => "no identity",
             Lookup::NoneHasIt => "no file has its identity",

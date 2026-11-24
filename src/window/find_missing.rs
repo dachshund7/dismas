@@ -162,8 +162,8 @@ impl Window {
     // After a scan that changed the library, and after the first of a
     // session, the tracks of the queue and of the saved playlists whose
     // files were renamed or moved into the music folders follow them, and
-    // then their play stats and favorites, of those moved within them, see
-    // `move_renamed_stats()`, by what the library knows of the files, see
+    // then their play stats and favorites, see `move_renamed_stats()`, by
+    // what the library knows of the files, see
     // `library::renamed_to()`, which is sure, rather than by their names,
     // which Find Missing Tracks guesses by when it's asked: in their files,
     // their orders from before a shuffle, their resume points, and for the
@@ -225,10 +225,9 @@ impl Window {
     // `play_stats::move_tracks()`, in a worker; then what shows them is told
     async fn move_renamed_stats(&self) {
         let generation = play_stats::history_generation();
-        let within = library::music_folder_paths();
         let moved = gio::spawn_blocking(move || {
             let uris = play_stats::stat_uris();
-            let moves = library::stat_moves(&uris, &within);
+            let moves = library::stat_moves(&uris);
             play_stats::move_tracks(&moves, generation)
         })
         .await;

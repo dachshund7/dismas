@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The play stats and the favorites of a track whose file was renamed or
-//! moved within the music folders follow it to its new URI, see
+//! moved into the music folders follow it to its new URI, see
 //! `move_tracks()`, by what the library knows of the file, see
 //! `library::stat_moves()`. plays.db can't be read again from anywhere,
-//! so before the first move a copy of it is kept beside it, and each run
+//! so before the first move a copy of it is kept beside it, and another
+//! before each large run of moves since, see `LARGE_COPY`; and each run
 //! of moves is written in a journal, `uri_moves`, with what each side had
 //! before. A move is a rewrite in place: the rows keep their numbers, which
 //! order the listens and the favorites of one second, and which a listen
@@ -20,6 +21,19 @@ use super::*;
 
 // The copy of plays.db made before its first move, beside it
 const COPY: &str = "plays-before-moves.db";
+
+// The one made before each large run of moves since, as when a music
+// folder was moved whole, the run that changes most of the file at once.
+// The moves are made without a word, so a wrong one can be found long
+// after, when the first copy is older still; and the journal doesn't put
+// back the favorite recordings and albums. Only the next large run
+// replaces it: were every run to, it would soon be of the file after the
+// large one
+const LARGE_COPY: &str = "plays-before-large-move.db";
+
+// How many tracks a run moves for it to be large: more than a tagger
+// renames as it tags a few albums
+const LARGE_RUN: usize = 200;
 
 // A track's stats to move: from the URI plays.db keeps them by, as it has
 // it, to its file's new one, with the album id the library gives the new
@@ -54,8 +68,9 @@ pub(crate) fn query_stat_uris(conn: &Connection) -> rusqlite::Result<Vec<String>
 // since they were worked out, at `generation`, or the file is of another
 // version, which can keep other tables by URI. Nothing is written when
 // nothing is at the old URIs, as a write empties what searches keep of the
-// stats, see `writes()`. Before the first move, a copy of the file is made
-// beside it, and nothing moves if it can't be. How many moved
+// stats, see `writes()`. Before the first move, and before each large run
+// since, see `LARGE_COPY`, a copy of the file is made beside it, and
+// nothing moves if it can't be. How many moved
 pub(crate) fn move_tracks(moves: &[UriMove], generation: u64) -> rusqlite::Result<usize> {
     if moves.is_empty() {
         return Ok(0);
@@ -85,15 +100,23 @@ pub(super) fn move_in(
     if !has_any(conn, moves)? {
         return Ok(0);
     }
-    let copy = dir.join(COPY);
     let journal_empty: bool =
         !conn.query_row("SELECT EXISTS (SELECT 1 FROM uri_moves)", [], |row| {
             row.get(0)
         })?;
     // Made again while nothing has moved, so that it's of the file as it
     // is before the first move, not as it was at a run that gave up, nor
-    // one a clearing of the history couldn't remove; the rename replaces it
-    let fresh = journal_empty.then(|| dir.join(format!("{COPY}.tmp")));
+    // one a clearing of the history couldn't remove; the rename replaces it.
+    // Once there's a journal, before a large run, under a name of its own
+    let name = if journal_empty {
+        Some(COPY)
+    } else if moves.len() >= LARGE_RUN {
+        Some(LARGE_COPY)
+    } else {
+        None
+    };
+    let copy = name.map(|name| dir.join(name));
+    let fresh = name.map(|name| dir.join(format!("{name}.tmp")));
     if let Some(fresh) = &fresh {
         // A path that isn't UTF-8 would be written under another name, which
         // clearing the history wouldn't find
@@ -115,8 +138,8 @@ pub(super) fn move_in(
         }
         return Ok(0);
     }
-    if let Some(fresh) = &fresh {
-        std::fs::rename(fresh, &copy).map_err(io_error(&copy))?;
+    if let (Some(fresh), Some(copy)) = (&fresh, &copy) {
+        std::fs::rename(fresh, copy).map_err(io_error(copy))?;
         std::fs::File::open(dir)
             .and_then(|dir| dir.sync_all())
             .map_err(io_error(dir))?;
@@ -317,12 +340,16 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
     Ok(moved_count)
 }
 
-// The copy and the files SQLite keeps beside one, which Clear the Play
+// The copies and the files SQLite keeps beside one, which Clear the Play
 // History removes, see `clear_history()`
 pub(super) fn copy_files(dir: &Path) -> Vec<PathBuf> {
-    ["", ".tmp", "-wal", "-shm", ".tmp-wal", ".tmp-shm"]
+    [COPY, LARGE_COPY]
         .iter()
-        .map(|end| dir.join(format!("{COPY}{end}")))
+        .flat_map(|name| {
+            ["", ".tmp", "-wal", "-shm", ".tmp-wal", ".tmp-shm"]
+                .iter()
+                .map(move |end| dir.join(format!("{name}{end}")))
+        })
         .collect()
 }
 

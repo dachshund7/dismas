@@ -28,7 +28,7 @@ pub(crate) use moves::{UriMove, move_tracks, stat_uris};
 const SCHEMA_VERSION: i32 = 5;
 
 // Tracks are told apart by their URI, as for the resume points; the stats
-// of a file renamed or moved within the music folders follow it, see
+// of a file renamed or moved into the music folders follow it, see
 // `moves`
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
         uri TEXT NOT NULL,
@@ -442,8 +442,8 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
 
 // Forgets the listens and the totals of the tracks, but not the favorites,
 // which are marked rather than heard; and the journal of the moves of the
-// stats of renamed files, and the copy kept before the first, which have
-// them too, see `moves`
+// stats of renamed files, and the copies kept before the first and the
+// last large run, which have them too, see `moves`
 pub(crate) fn clear_history() -> rusqlite::Result<()> {
     HISTORY_GENERATION.fetch_add(1, Ordering::SeqCst);
     with_connection(delete_history)?;

@@ -598,14 +598,12 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
 }
 
 // The lookups of plays.db's `uris` that aren't the library's tracks, see
-// `seen::rename_lookups()`, which decide, with the music folders
-// `within`; leaving the library's tracks out first only spares looking up
-// the most. Through `conn`, which can be a copy of the library's. This
-// blocks
+// `renamed_to()`, which decide; leaving the library's tracks out first
+// only spares looking up the most. Through `conn`, which can be a copy of
+// the library's. This blocks
 pub(crate) fn stat_lookups(
     conn: &Connection,
     uris: &[String],
-    within: &[PathBuf],
 ) -> rusqlite::Result<Vec<(String, Lookup)>> {
     let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
     let mut others: Vec<(String, PathBuf)> = Vec::new();
@@ -618,7 +616,7 @@ pub(crate) fn stat_lookups(
         }
     }
     let paths: Vec<PathBuf> = others.iter().map(|(_, path)| path.clone()).collect();
-    Ok(seen::rename_lookups(conn, &paths, within)?
+    Ok(seen::rename_lookups(conn, &paths)?
         .into_iter()
         .zip(others)
         .map(|((_, lookup), (uri, _))| (uri, lookup))
@@ -627,9 +625,9 @@ pub(crate) fn stat_lookups(
 
 // The moves of the play stats kept by `uris`, which plays.db has, see
 // `stat_lookups()`. This blocks
-pub(crate) fn stat_moves(uris: &[String], within: &[PathBuf]) -> Vec<crate::play_stats::UriMove> {
+pub(crate) fn stat_moves(uris: &[String]) -> Vec<crate::play_stats::UriMove> {
     query_or_default("look up the renamed files of the play stats", |conn| {
-        let lookups = stat_lookups(conn, uris, within)?;
+        let lookups = stat_lookups(conn, uris)?;
         uri_moves(conn, &lookups)
     })
 }
