@@ -544,18 +544,25 @@ pub(super) fn query_work_listings(
     Ok(listings)
 }
 
+// Read from an index that has all its columns, see `SEARCH_INDEXES`, with
+// the condition on the folders that are hidden, `hidden_sql`, see
+// `hidden_condition()`
+pub(super) fn listing_rows_sql(hidden_sql: &str) -> String {
+    format!(
+        "SELECT work_key, movement_order IS NOT NULL, work_composers, work_arrangement_of,
+                work_arrangement_of_id, work_part_ids
+         FROM tracks
+         WHERE album_id IS NOT NULL AND work_key IS NOT NULL{hidden_sql}"
+    )
+}
+
 // The tracks of the works with only what `listed_under()` and the
 // arrangements of `work_infos()` read of them, a fraction of what
 // `query_work_rows()` reads, as each search for the favorite works reads
 // them all
 fn query_listing_rows(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<Vec<WorkRow>> {
     let (hidden_sql, hidden_params) = hidden_condition("file", hidden);
-    let mut stmt = conn.prepare(&format!(
-        "SELECT work_key, movement_order IS NOT NULL, work_composers, work_arrangement_of,
-                work_arrangement_of_id, work_part_ids
-         FROM tracks
-         WHERE album_id IS NOT NULL AND work_key IS NOT NULL{hidden_sql}"
-    ))?;
+    let mut stmt = conn.prepare(&listing_rows_sql(&hidden_sql))?;
     stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
         Ok(WorkRow {
             work: row.get(0)?,
@@ -819,22 +826,19 @@ pub(super) enum Lengths {
     Skip,
 }
 
-// The tracks of the works, or of the works of `keys`, in the order of
-// their albums; the other tracks of the albums don't split the recordings
-// of a work, see `recordings_of_works()`
-pub(super) fn query_work_rows(
-    conn: &Connection,
+// The statement of `query_work_rows()`, for `keys` keys
+pub(super) fn work_rows_sql(
     filter: &TrackFilter,
-    keys: &[String],
+    keys: usize,
     hidden: &[PathBuf],
     lengths: Lengths,
-) -> rusqlite::Result<Vec<WorkRow>> {
-    let key_sql = if keys.is_empty() {
+) -> String {
+    let key_sql = if keys == 0 {
         String::new()
     } else {
-        format!(" AND work_key IN ({})", placeholders(keys.len()))
+        format!(" AND work_key IN ({})", placeholders(keys))
     };
-    let mut stmt = conn.prepare(&format!(
+    format!(
         "SELECT album_id, path, work_key, movement_order, {},
                 work, work_title, work_collection, work_composers, album, release_sort_date,
                 date_tag_sort_date, original_sort_date, recorded_sort_date, performers,
@@ -848,7 +852,20 @@ pub(super) fn query_work_rows(
             Lengths::Skip => "NULL",
         },
         hidden_condition("file", hidden).0
-    ))?;
+    )
+}
+
+// The tracks of the works, or of the works of `keys`, in the order of
+// their albums; the other tracks of the albums don't split the recordings
+// of a work, see `recordings_of_works()`
+pub(super) fn query_work_rows(
+    conn: &Connection,
+    filter: &TrackFilter,
+    keys: &[String],
+    hidden: &[PathBuf],
+    lengths: Lengths,
+) -> rusqlite::Result<Vec<WorkRow>> {
+    let mut stmt = conn.prepare(&work_rows_sql(filter, keys.len(), hidden, lengths))?;
     let mut params = filter_values(conn, filter, hidden)?;
     params.extend(
         keys.iter()

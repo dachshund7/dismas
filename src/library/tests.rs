@@ -76,6 +76,7 @@ pub(super) fn test_dir(name: &str) -> PathBuf {
 pub(super) fn test_db() -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(super::SCHEMA).unwrap();
+    super::db::add_search_indexes(&conn).unwrap();
     super::add_functions(&conn).unwrap();
     conn
 }
@@ -5739,6 +5740,72 @@ fn a_work_played_again_on_an_album_is_split_only_by_another_date_or_other_perfor
             candidate.info.key
         );
     }
+}
+
+// The queue's search reads what the library keeps of the tracks, and of
+// their works, from indexes that have every column it reads, rather than
+// from the whole table, also with folders hidden; the Works page's
+// statement, with the same condition, still reads the table once, rather
+// than through the index with a lookup in the table for each row. As a
+// test, as the plans can change with SQLite's version
+#[test]
+fn the_queue_search_reads_from_its_indexes() {
+    let conn = test_db();
+    // With its parameters NULL, as it's only planned
+    let plan = |sql: &str| {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
+        stmt.query_map(rusqlite::params_from_iter(nulls), |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .join("; ")
+    };
+    assert_eq!(
+        plan(super::track_entries_sql()),
+        "SCAN tracks USING COVERING INDEX tracks_entries"
+    );
+    let (hidden, _) = super::hidden_condition("file", &[PathBuf::from("/m/hidden")]);
+    for hidden in ["", hidden.as_str()] {
+        let listings = plan(&super::listing_rows_sql(hidden));
+        assert!(
+            listings.contains("USING COVERING INDEX tracks_listings"),
+            "{listings}"
+        );
+    }
+    let works = plan(&super::work_rows_sql(
+        &super::TrackFilter::default(),
+        0,
+        &[],
+        super::Lengths::Skip,
+    ));
+    assert_eq!(works, "SCAN tracks");
+}
+
+// A library made before the indexes of the queue's search gets them when
+// it's opened, without being made again, which would read every file again
+#[test]
+fn a_library_from_before_the_search_indexes_gets_them() {
+    let dir = test_dir("search-indexes");
+    let path = dir.join("library.db");
+    drop(super::open_at(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP INDEX tracks_entries; DROP INDEX tracks_listings;
+         INSERT INTO tracks (path, file, mtime, ctime, size, added) VALUES (x'2f61', x'2f61', 0, 0, 0, 0)",
+    )
+    .unwrap();
+    drop(conn);
+    let conn = super::open_at(&path).unwrap();
+    assert!(super::db::has_search_indexes(&conn).unwrap());
+    let tracks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tracks, 1);
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // Times what the queue's search reads of the library for `added:` and

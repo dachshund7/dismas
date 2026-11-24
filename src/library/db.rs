@@ -262,6 +262,34 @@ pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
     }
 }
 
+// The indexes that the queue's search reads what the library keeps of the
+// tracks from, see `search::QueueSources`, rather than from the whole of
+// `tracks`, whose rows take about a page each: each has all the columns
+// that its statement reads, `track_entries_sql()` and
+// `listing_rows_sql()`. Not partial, so that `query_work_rows()`, whose
+// statement has the same condition, still reads the table once rather
+// than through the index. Not part of `SCHEMA`, so that a library made
+// before them gets them without reading every file again, see
+// `open_at()`; an index whose columns change takes another name
+const SEARCH_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS tracks_entries ON tracks (path, added, album_id, work_key);
+    CREATE INDEX IF NOT EXISTS tracks_listings ON tracks (work_key, movement_order,
+        work_composers, work_arrangement_of, work_arrangement_of_id, work_part_ids, file,
+        album_id)";
+
+pub(super) fn has_search_indexes(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master
+         WHERE type = 'index' AND name IN ('tracks_entries', 'tracks_listings')",
+        [],
+        |row| row.get(0),
+    )
+}
+
+pub(super) fn add_search_indexes(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SEARCH_INDEXES)
+}
+
 pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
     // The scan writes while the UI reads
@@ -271,7 +299,7 @@ pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
     add_functions(&conn)?;
 
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == SCHEMA_VERSION {
+    if version == SCHEMA_VERSION && has_search_indexes(&conn)? {
         return Ok(conn);
     }
 
@@ -289,6 +317,15 @@ pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
         add_cover_files_column(&tx)?;
         seen::fill(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    // Made once, by the thread that opens the library first, which can be
+    // the main one: about half a second for 22,000 tracks
+    if !has_search_indexes(&tx)? {
+        debug!(
+            "Making the indexes of the queue's search, in the thread {:?}",
+            std::thread::current().name()
+        );
+        add_search_indexes(&tx)?;
     }
     tx.commit()?;
 

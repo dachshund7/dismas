@@ -19,10 +19,15 @@ pub(crate) fn track_entries() -> HashMap<PathBuf, TrackEntry> {
     })
 }
 
+// Read from an index that has all its columns, see `SEARCH_INDEXES`
+pub(super) fn track_entries_sql() -> &'static str {
+    "SELECT path, added, album_id, work_key FROM tracks"
+}
+
 pub(super) fn query_track_entries(
     conn: &Connection,
 ) -> rusqlite::Result<HashMap<PathBuf, TrackEntry>> {
-    let mut stmt = conn.prepare("SELECT path, added, album_id, work_key FROM tracks")?;
+    let mut stmt = conn.prepare(track_entries_sql())?;
     stmt.query_map([], |row| {
         let entry = TrackEntry {
             added: row.get(1)?,
