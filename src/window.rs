@@ -378,8 +378,8 @@ mod imp {
         // see `top_up_queue()`
         pub(super) topping_up: Cell<bool>,
         pub(super) topped_up_for: RefCell<Option<String>>,
-        // The tracks it picked, waiting to be put in until the scan and
-        // following the renames are over, see `put_helping()`
+        // A helping that gave nothing while the library changed, waiting
+        // to be picked again once it settles, see `put_helping()`
         pub(super) waiting_helping: RefCell<Option<Deferred>>,
         // Whether the queue follows an endless smart playlist, as last
         // shown, which spares reading the setting at every tick of the
@@ -392,6 +392,9 @@ mod imp {
         // last scan, and whether that was asked for again meanwhile, see
         // `follow_renames()`
         pub(super) following_renames: utils::Rerun,
+        // How many times the library settled after a scan, which tells
+        // whether it changed meanwhile, see `library_settled()`
+        pub(super) library_settles: Cell<u64>,
         // Whether a scan finished since the app started, after which the
         // renames are followed and the copies of the smart playlists are
         // written, and whether the new tracks wait for the renames to be
@@ -924,6 +927,7 @@ mod imp {
                 follows_endless: Cell::new(false),
                 taking_playlist_arrivals: utils::Rerun::default(),
                 following_renames: utils::Rerun::default(),
+                library_settles: Cell::new(0),
                 scanned: Cell::new(false),
                 arrivals_after_renames: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),

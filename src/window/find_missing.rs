@@ -254,8 +254,12 @@ impl Window {
     // No scan runs and no renames are followed any more: what waited for
     // the library to settle goes on, the new tracks too when `arrivals`
     // were asked for, see `follow_renames_then_arrivals()`, and the copies
-    // of the smart playlists that wait, see `write_smart_copies()`
+    // of the smart playlists that wait, see `write_smart_copies()`. Each
+    // time is counted, for what was picked from the library meanwhile, see
+    // `pick_again()`
     pub(super) fn library_settled(&self, arrivals: bool) {
+        let settles = &self.imp().library_settles;
+        settles.set(settles.get().wrapping_add(1));
         if arrivals {
             self.take_arrivals();
             self.take_playlist_arrivals();
@@ -448,6 +452,20 @@ impl Window {
 // This blocks
 fn file_exists(path: &Path) -> bool {
     cue_sheet::location_exists(path) || path.exists()
+}
+
+// The new paths of the files among `paths` that are gone and that the
+// library knows were renamed, see `library::renamed_to()`. This blocks
+pub(super) fn renamed_paths(paths: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let gone: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| !file_exists(path))
+        .cloned()
+        .collect();
+    if gone.is_empty() {
+        return HashSet::new();
+    }
+    library::renamed_to(&gone).into_values().collect()
 }
 
 // Where the files moved, by their old paths, looked for in another thread,

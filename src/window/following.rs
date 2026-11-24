@@ -40,7 +40,7 @@ use std::{
 use adw::prelude::*;
 use glib::variant::FromVariant;
 
-use super::*;
+use super::{find_missing::renamed_paths, *};
 use crate::{
     library::Arrivals,
     search_query::{Mode, Query, SortBy},
@@ -544,8 +544,9 @@ impl Window {
         let player = self.player();
         player.set_tops_up(imp.follows_endless.get() && queue_selected);
         // Once it stops, as by Stop Adding New Tracks, Play that waits
-        // starts over now, rather than when the helping comes, after a
-        // scan. Switching to another playlist ends the wait by its tracks
+        // starts over now, rather than when the helping comes, which can be
+        // after a scan. Switching to another playlist ends the wait by its
+        // tracks
         if queue_selected && !imp.follows_endless.get() {
             player.no_more_tracks();
         }
@@ -773,11 +774,7 @@ impl Window {
         let player = self.player();
         let queue = player.queue();
         if imp.topping_up.get()
-            || !top_up_due(
-                remaining,
-                queue.is_last_track(),
-                imp.following_renames.running(),
-            )
+            || !top_up_due(remaining, queue.is_last_track())
             || !self.may_top_up()
         {
             return;
@@ -806,9 +803,8 @@ impl Window {
     // `AudioPlayer::set_playback_state()`: they're picked as when it's about
     // to end, and play once they're in. With none, or no such playlist, the
     // queue starts over, as Play does after any queue ended, see
-    // `AudioPlayer::no_more_tracks()`. Whatever is picked during the renames
-    // or a scan waits for them, and is picked again if it gave nothing, see
-    // `put_helping()`
+    // `AudioPlayer::no_more_tracks()`. What gives nothing while the library
+    // changes is picked again, see `put_helping()`
     pub(super) fn top_up_for_play(&self) {
         let imp = self.imp();
         // Its helping is the answer, see `put_helping()`
@@ -886,16 +882,26 @@ impl Window {
         // albums, which a drive plugged in or taken out can be ahead of
         let sources = library::SearchSources::of_folders(&imp.settings);
         let folders = library::music_folders(&imp.settings);
-        // Picked from a library that a scan or the renames are changing,
-        // whose helping can come after them without waiting for them
-        let unsettled = self.library_settling();
+        // Whether the library changed while they're picked, see
+        // `put_helping()`
+        let settles = imp.library_settles.get();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
                 let found = gio::spawn_blocking(move || {
                     let (hidden, _) = hidden_folders(&folders);
-                    library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)
+                    let mut found =
+                        library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)?;
+                    // Not the queue's files under the new paths they were
+                    // renamed to, which the queue has under their old ones
+                    // until the renames are followed, and would have twice
+                    // then: a scan writes the files as it reads them, so the
+                    // library can have one before. Looked up once they're
+                    // picked, so that what the scan wrote meanwhile counts
+                    let renamed = renamed_paths(&had);
+                    found.paths.retain(|path| !renamed.contains(path));
+                    Some(found)
                 })
                 .await
                 .ok()
@@ -904,7 +910,7 @@ impl Window {
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
                     win.after_loads(move |win| {
-                        win.put_helping(following, tracks, playing, unsettled);
+                        win.put_helping(following, tracks, playing, settles);
                     });
                 });
             }
@@ -917,25 +923,20 @@ impl Window {
     // selected and plays again, or now if Play waits for it. The music goes
     // on if it ran out meanwhile, when it was `playing` as they were asked
     // for, and not if they were asked for long after it ended, as for a
-    // track moved to another file. While the library is scanned, or the
-    // renames are followed, they wait for the end of both, see
-    // `put_waiting_helping()`: they can have been picked from a library
-    // that has a file of the queue under its new path, which the queue has
-    // under its old one until it's moved, and would have twice then. Once
-    // it's moved, `put_lacked()` leaves it out. A helping that was picked
-    // from a library that changed meanwhile, `stale`, and gives nothing, as
-    // when its only track was such a file, or a scan added the tracks it
-    // would have picked, is picked again, as no position asks again on the
-    // last track, nor once the music stopped. Each time, the player hears
-    // that the looking is over, which plays on or starts over if Play
-    // waits, see `AudioPlayer::no_more_tracks()`
-    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool, stale: bool) {
+    // track moved to another file. They come in while the library is
+    // scanned, or the renames are followed, rather than once that's over,
+    // as the music could run out meanwhile: they leave out the files the
+    // queue has under their old paths, see `top_up_queue()`, and once those
+    // are moved, `put_lacked()` leaves them out. A helping that gives
+    // nothing while the library changes, or after it changed since it was
+    // picked, as `settles` tells, is picked again, see `pick_again()`, as no
+    // position asks again on the last track, nor once the music stopped:
+    // a scan can have added the tracks it would pick, or the renames moved
+    // the files it left out. Each time, the player hears that the looking
+    // is over, which plays on or starts over if Play waits, see
+    // `AudioPlayer::no_more_tracks()`
+    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool, settles: u64) {
         let imp = self.imp();
-        if self.library_settling() {
-            let put = move |win: &Self| win.put_helping(read, tracks, playing, true);
-            imp.waiting_helping.replace(Some(Box::new(put)));
-            return;
-        }
         imp.topping_up.set(false);
         let player = self.player();
         if !self
@@ -951,13 +952,24 @@ impl Window {
             return;
         }
         let put = self.put_lacked(tracks, None);
-        if put == 0
-            && stale
-            && let Some(following) = self.endless_following()
-        {
-            debug!("Picking more tracks again, as the library changed meanwhile");
-            self.top_up_queue(following, playing);
-            return;
+        if put == 0 {
+            match pick_again(settles, imp.library_settles.get(), self.library_settling()) {
+                Some(PickAgain::OnceSettled) => {
+                    debug!("Picking more tracks again once the library settles");
+                    imp.topping_up.set(true);
+                    let put = move |win: &Self| win.put_helping(read, Vec::new(), playing, settles);
+                    imp.waiting_helping.replace(Some(Box::new(put)));
+                    return;
+                }
+                Some(PickAgain::Now) => {
+                    if let Some(following) = self.endless_following() {
+                        debug!("Picking more tracks again, as the library changed meanwhile");
+                        self.top_up_queue(following, playing);
+                        return;
+                    }
+                }
+                None => (),
+            }
         }
         if put > 0 {
             player.play_on(playing);
@@ -966,9 +978,9 @@ impl Window {
         player.no_more_tracks();
     }
 
-    // Once a scan that follows no renames ends, or following them does,
-    // the tracks an endless smart playlist picked meanwhile, see
-    // `put_helping()`, which wait again if the other is still going
+    // Once the library settled, a helping that gave nothing while it
+    // changed, see `put_helping()`, which is then picked again, or waits
+    // again if it's changing again
     pub(super) fn put_waiting_helping(&self) {
         if let Some(put) = self.imp().waiting_helping.take() {
             self.after_loads(put);
@@ -1633,18 +1645,36 @@ fn followable(rule: &Query, endless: bool) -> bool {
 
 // Whether a queue that an endless smart playlist plays in picks more of
 // its tracks, by how long the tracks left last, `remaining`, in seconds,
-// whether the current one is the `last`, and whether the `renames` are
-// being followed: from `ENDLESS_AHEAD` before the end, or on the last
-// track. Not while the renames are followed, before the last track, as a
-// track of the queue under its old path would be lacked under its new
-// one, and picked, to be left out once it's moved, see `put_lacked()`,
-// which leaves the helping short; it's asked again at the next position.
-// On the last track, and during a scan, which ends with them, the tracks
-// are picked, and wait for them, see `put_helping()`, rather than asked
-// for later, as the music could run out meanwhile, and no position would
-// ask again
-fn top_up_due(remaining: u64, last: bool, renames: bool) -> bool {
-    last || (remaining < ENDLESS_AHEAD && !renames)
+// and whether the current one is the `last`: from `ENDLESS_AHEAD` before
+// the end, or on the last track, which can be longer, after which no
+// position would ask again. Also while the library is scanned or the
+// renames are followed, as the music could run out meanwhile, see
+// `put_helping()`
+fn top_up_due(remaining: u64, last: bool) -> bool {
+    last || remaining < ENDLESS_AHEAD
+}
+
+// What becomes of a helping that gave nothing, see `put_helping()`
+#[derive(Debug, PartialEq, Eq)]
+enum PickAgain {
+    Now,
+    OnceSettled,
+}
+
+// Whether a helping that gave nothing is picked again, by how many times
+// the library had settled when it was picked, `then`, and has `now`, see
+// `library_settled()`, and whether it's `settling`: once it settles, while
+// it changes; now, if it changed while they were picked; and not
+// otherwise, as it would give nothing again. By the times it settled, as
+// a scan and its renames can start and end while they're picked
+fn pick_again(then: u64, now: u64, settling: bool) -> Option<PickAgain> {
+    if settling {
+        Some(PickAgain::OnceSettled)
+    } else if now != then {
+        Some(PickAgain::Now)
+    } else {
+        None
+    }
 }
 
 // The folders whose tracks a rule leaves out, as the next reload of the
@@ -2013,18 +2043,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // An endless queue picks more of its tracks near its end, and not
-    // while the renames are followed but on its last track, after which no
-    // position would ask again
+    // An endless queue picks more of its tracks near its end, or on its
+    // last track, after which no position would ask again
     #[test]
-    fn an_endless_queue_tops_up_on_its_last_track_during_the_renames() {
-        let near = ENDLESS_AHEAD - 1;
-        assert!(!top_up_due(ENDLESS_AHEAD, false, false));
-        assert!(top_up_due(near, false, false));
-        // Asked again at the next position
-        assert!(!top_up_due(near, false, true));
-        assert!(top_up_due(near, true, true));
+    fn an_endless_queue_tops_up_near_its_end() {
+        assert!(!top_up_due(ENDLESS_AHEAD, false));
+        assert!(top_up_due(ENDLESS_AHEAD - 1, false));
         // A last track longer than `ENDLESS_AHEAD`
-        assert!(top_up_due(ENDLESS_AHEAD * 2, true, false));
+        assert!(top_up_due(ENDLESS_AHEAD * 2, true));
+    }
+
+    // A helping that gave nothing is picked again once the library
+    // settles, while it changes, and now if it changed meanwhile, as a
+    // scan and its renames that start and end while it's picked do; not
+    // when nothing changed, which would pick nothing again, over and over
+    #[test]
+    fn a_helping_that_gave_nothing_is_picked_again_after_the_library_changed() {
+        assert_eq!(pick_again(3, 3, true), Some(PickAgain::OnceSettled));
+        assert_eq!(pick_again(3, 4, true), Some(PickAgain::OnceSettled));
+        assert_eq!(pick_again(3, 4, false), Some(PickAgain::Now));
+        assert_eq!(pick_again(3, 3, false), None);
     }
 }
