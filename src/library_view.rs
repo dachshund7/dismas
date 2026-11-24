@@ -314,9 +314,9 @@ mod imp {
         // The albums matching the search, if there is one, with the
         // number of their tracks that match it and the number of all of them
         pub(crate) search_matches: RefCell<Option<HashMap<String, (u32, u32)>>>,
-        // The last search of the albums asked for, by a number that goes
-        // up, see `update_album_matches()`
-        pub(crate) album_search: Cell<u64>,
+        // The searches of the albums, only the last of which shows its
+        // matches, see `update_album_matches()`
+        pub(crate) album_search: utils::Latest,
         // The words of the search, and the composer and the performer, that
         // the matches are for
         pub(crate) search_filter: RefCell<TrackFilter>,
@@ -1417,14 +1417,13 @@ impl LibraryView {
         self.update_album_matches();
     }
 
-    // Looks for the albums of the search, see `update_search`. Each search
-    // has a number, as two for the same filter can find other albums, as
-    // when a favorite was marked and then unmarked meanwhile, and only the
-    // last one's matches are shown
+    // Looks for the albums of the search, see `update_search`. Only the
+    // last search's matches are shown, see `utils::Latest`, as two for the
+    // same filter can find other albums, when a favorite was marked and
+    // then unmarked meanwhile
     fn update_album_matches(&self) {
         let imp = self.imp();
-        let number = imp.album_search.get().wrapping_add(1);
-        imp.album_search.set(number);
+        let number = imp.album_search.ask();
         let filter = self.wanted_filter();
         if filter.is_empty() {
             self.set_search_matches(TrackFilter::default(), None);
@@ -1446,7 +1445,7 @@ impl LibraryView {
                 };
 
                 // Results for an older search arriving late
-                if this.imp().album_search.get() != number || this.wanted_filter() != filter {
+                if !this.imp().album_search.is_latest(number) || this.wanted_filter() != filter {
                     return;
                 }
                 this.set_search_matches(filter, Some(matches));
@@ -2214,5 +2213,32 @@ mod tests {
         let updates = favorite_album_updates(&favorites, &shown, album_of_uri, first_track_uri);
         assert_eq!(updates.moves, [pair("old", "retagged")]);
         assert_eq!(updates.uris, [pair("new", "file:///m/new/01")]);
+    }
+
+    // An album whose id comes from its folder gets a new one when the
+    // folder is renamed. The reload after the scan can't follow its
+    // favorite, whose first track the library no longer has at its old
+    // URI; the one after the play stats moved can, and only that reload
+    // has moves, which a search for the favorite albums runs again on
+    #[test]
+    fn a_renamed_folders_favorite_album_moves_once_its_first_track_did() {
+        let favorite = |uri: &str| play_stats::FavoriteAlbum {
+            id: "folder:Old".to_string(),
+            uri: Some(uri.to_string()),
+        };
+        let shown = HashSet::from(["folder:New"]);
+        let album_of_uri =
+            |uri: &str| (uri == "file:///m/New/01").then(|| "folder:New".to_string());
+        let no_first_track = |_: &str| None;
+
+        let before = [favorite("file:///m/Old/01")];
+        let updates = favorite_album_updates(&before, &shown, album_of_uri, no_first_track);
+        assert!(updates.moves.is_empty());
+        let after = [favorite("file:///m/New/01")];
+        let updates = favorite_album_updates(&after, &shown, album_of_uri, no_first_track);
+        assert_eq!(
+            updates.moves,
+            [("folder:Old".to_string(), "folder:New".to_string())]
+        );
     }
 }

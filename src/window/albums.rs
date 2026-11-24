@@ -591,7 +591,7 @@ impl Window {
                 // `library_settled()`, and not after a failed scan, see
                 // `library_whole()`
                 let first = !win.imp().scanned.replace(true);
-                win.imp().last_scan_whole.set(!failed);
+                win.imp().kept_copies.scan_ended(!failed);
                 let changed = n_changed > 0 || failed;
                 if changed || first {
                     win.follow_renames_then_arrivals();

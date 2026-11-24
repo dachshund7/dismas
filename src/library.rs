@@ -39,6 +39,8 @@ pub(crate) use album::{Album, AlbumSort, SelectionKey};
 use async_channel::Sender;
 pub(crate) use covers::*;
 use db::*;
+#[cfg(test)]
+pub(crate) use db::{use_test_library, with_test_library};
 pub(crate) use filter::*;
 pub(crate) use folders::*;
 use gtk::{gio, gio::prelude::*, glib};

@@ -269,6 +269,13 @@ fn with_connection<T>(
     })
 }
 
+// Puts a plays.db in memory in place of the user's, as the connection of
+// the test's own thread, for a test that goes through what the UI calls
+#[cfg(test)]
+pub(crate) fn use_test_plays() {
+    CONNECTION.set(Some(tests::test_db()));
+}
+
 // Runs `query`, and changes `writes()` if it wrote anything. Once what it
 // wrote is committed, so that what's read with the number from before is
 // never newer than that number

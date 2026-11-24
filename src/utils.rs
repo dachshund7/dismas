@@ -65,6 +65,27 @@ impl Rerun {
     }
 }
 
+// Work on the main thread that can be asked for again before the answer to
+// the last request came, the answers coming in any order, as from the
+// threads of GLib's pool: `ask()` numbers a request, and `is_latest()`
+// says whether the answer to one is to the last one asked, the only one
+// that's taken. By a number rather than by what was asked, as two requests
+// for the same can be answered otherwise, when what they read changed
+#[derive(Debug, Default)]
+pub(crate) struct Latest(Cell<u64>);
+
+impl Latest {
+    pub(crate) fn ask(&self) -> u64 {
+        let number = self.0.get().wrapping_add(1);
+        self.0.set(number);
+        number
+    }
+
+    pub(crate) fn is_latest(&self, number: u64) -> bool {
+        self.0.get() == number
+    }
+}
+
 // The part of a list that changed, past the items it has in common at its
 // start and at its end, which `same(old, new)` compares: where it starts,
 // the number of old items removed there, and the number of new ones put in
@@ -292,6 +313,22 @@ mod tests {
         assert!(rerun.busy());
         assert!(rerun.finish());
         assert!(!rerun.running());
+    }
+
+    // Two requests for the same, the second asked before the first one's
+    // answer came, as the album grid searches for the favorite albums when
+    // one is marked and then unmarked: whichever answer comes first, only
+    // the second one's is taken, until another is asked
+    #[test]
+    fn only_the_answer_to_the_last_request_is_taken() {
+        let latest = Latest::default();
+        let first = latest.ask();
+        let second = latest.ask();
+        assert!(latest.is_latest(second));
+        assert!(!latest.is_latest(first));
+        let third = latest.ask();
+        assert!(!latest.is_latest(second));
+        assert!(latest.is_latest(third));
     }
 
     #[test]

@@ -164,6 +164,26 @@ pub(super) fn with_connection<T>(
     })
 }
 
+// Puts a library in memory in place of the user's, as the connection of
+// the test's own thread, for a test that goes through what the UI calls
+#[cfg(test)]
+pub(crate) fn use_test_library() {
+    CONNECTION.set(Some(super::tests::test_db()));
+}
+
+// Runs `query` on that library. Never on the user's, which a test that
+// didn't put it in place first would open
+#[cfg(test)]
+pub(crate) fn with_test_library<T>(
+    query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+) -> T {
+    assert!(
+        CONNECTION.with_borrow(Option::is_some),
+        "use_test_library() first"
+    );
+    with_connection(query).unwrap()
+}
+
 // SQLite looks at whether a query was stopped, see `stoppable()`, each
 // time a statement has taken this many more steps. Looking this often
 // costs nothing that `time_rules` measures

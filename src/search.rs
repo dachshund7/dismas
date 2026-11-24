@@ -64,6 +64,14 @@ impl QueueSources {
         Self::of(stats, tracks, listings, *needs, writes)
     }
 
+    // The sources of a search of `query` once the library changed, read
+    // again when it needs what the library keeps of the tracks, see
+    // `SearchFilter::library_changed()`; none when it doesn't
+    fn read_after_library_change(query: Option<&Query>) -> Option<Self> {
+        let needs = query?.needs();
+        needs.library_entry().then(|| Self::read(&needs))
+    }
+
     fn of(
         stats: SearchStats,
         tracks: HashMap<PathBuf, TrackEntry>,
@@ -241,14 +249,11 @@ impl SearchFilter {
     // changed, see `QueueSources::cover()`
     pub(crate) fn library_changed(&self) {
         let imp = self.imp();
-        let Some(needs) = imp.query.borrow().as_ref().map(Query::needs) else {
-            return;
-        };
-        if !needs.library_entry() {
-            return;
+        let read = QueueSources::read_after_library_change(imp.query.borrow().as_ref());
+        if let Some(sources) = read {
+            imp.sources.replace(Some(sources));
+            self.changed(gtk::FilterChange::Different);
         }
-        imp.sources.replace(Some(QueueSources::read(&needs)));
-        self.changed(gtk::FilterChange::Different);
     }
 }
 
@@ -439,5 +444,64 @@ mod tests {
         ));
         // Once plays.db was written to
         assert!(!sources.cover(&read, 8));
+    }
+
+    // The queue's search reads what the library keeps of the tracks again
+    // once it changed: after a scan adds the original of an arrangement the
+    // queue has, `is:favorite-work` for the original finds the arrangement,
+    // as the Works page's heart does. Through the sources and the tracks,
+    // as a `SearchFilter` can't be made without GTK, which a test can't
+    // start without a display
+    #[test]
+    fn the_queue_searches_the_library_again_once_it_changed() {
+        use gtk::gio;
+
+        library::use_test_library();
+        play_stats::use_test_plays();
+        // By the same composer, as an arrangement is only listed under a
+        // work they share one with
+        let add = |path: &str, key: &str, arranges: Option<&str>| {
+            library::with_test_library(|conn| {
+                conn.execute(
+                    "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id,
+                                         work_key, work_composers, work_arrangement_of,
+                                         work_arrangement_of_id)
+                     VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?3, ?4, ?5, ?5)",
+                    rusqlite::params![
+                        path.as_bytes(),
+                        path,
+                        key,
+                        "bach\tJohann Sebastian Bach\tBach, Johann Sebastian",
+                        arranges
+                    ],
+                )
+            });
+        };
+        let piano = "/dismas-test-nowhere/piano/01.flac";
+        add(piano, "arrangement", Some("concerto"));
+        play_stats::set_favorite_work("concerto", true);
+        // A placeholder, as its file isn't there, which is all the search
+        // looks at: the library's row at its path
+        let receiver = crate::audio::load_tracks(vec![gio::File::for_path(piano)], true);
+        let track = receiver
+            .recv_blocking()
+            .unwrap()
+            .into_iter()
+            .map(crate::audio::Track::new)
+            .next()
+            .unwrap();
+
+        // As the search is typed
+        let query = Query::parse("is:favorite-work", Mode::Search);
+        let context = Context::now();
+        let typed = QueueSources::read(&query.needs());
+        assert!(!track.matches_query(&query, &context, Some(&typed)));
+        add("/dismas-test-nowhere/concerto/01.flac", "concerto", None);
+        let read = QueueSources::read_after_library_change(Some(&query)).unwrap();
+        assert!(track.matches_query(&query, &context, Some(&read)));
+        // A search that needs nothing of the library keeps what it has
+        let words = Query::parse("bach", Mode::Search);
+        assert!(QueueSources::read_after_library_change(Some(&words)).is_none());
+        assert!(QueueSources::read_after_library_change(None).is_none());
     }
 }

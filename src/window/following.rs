@@ -763,27 +763,21 @@ impl Window {
 
     // A queue that an endless smart playlist plays in, about to end, picks
     // more of its tracks, `remaining` being how long the tracks left last,
-    // in seconds, the current one's rest too: from `ENDLESS_AHEAD` before
-    // the end, or on the last track, once for each track that's current,
-    // while the queue is selected. Not with Repeat All or Repeat Track,
-    // with which it never ends. Nor while the renames are followed, before
-    // the last track, as a track of the queue under its old path would be
-    // lacked under its new one, and picked, to be left out once it's
-    // moved, see `put_lacked()`, which leaves the helping short; it's asked
-    // again at the next position. On the last track, and during a scan,
-    // which ends with them, the tracks are picked, and wait for them, see
-    // `put_helping()`, rather than asked for later, as the music could run
-    // out meanwhile, and no position would ask again. This is asked at
-    // each position, so it looks at what the window has before what the
-    // settings and the rule's file have
+    // in seconds, the current one's rest too, when it's due, see
+    // `top_up_due()`: once for each track that's current, while the queue
+    // is selected. Not with Repeat All or Repeat Track, with which it never
+    // ends. This is asked at each position, so it looks at what the window
+    // has before what the settings and the rule's file have
     pub(super) fn top_up_when_due(&self, remaining: u64) {
         let imp = self.imp();
         let player = self.player();
         let queue = player.queue();
-        let last = queue.is_last_track();
         if imp.topping_up.get()
-            || (imp.following_renames.running() && !last)
-            || (remaining >= ENDLESS_AHEAD && !last)
+            || !top_up_due(
+                remaining,
+                queue.is_last_track(),
+                imp.following_renames.running(),
+            )
             || !self.may_top_up()
         {
             return;
@@ -1637,6 +1631,22 @@ fn followable(rule: &Query, endless: bool) -> bool {
     !rule.directives().is_limited() || endless
 }
 
+// Whether a queue that an endless smart playlist plays in picks more of
+// its tracks, by how long the tracks left last, `remaining`, in seconds,
+// whether the current one is the `last`, and whether the `renames` are
+// being followed: from `ENDLESS_AHEAD` before the end, or on the last
+// track. Not while the renames are followed, before the last track, as a
+// track of the queue under its old path would be lacked under its new
+// one, and picked, to be left out once it's moved, see `put_lacked()`,
+// which leaves the helping short; it's asked again at the next position.
+// On the last track, and during a scan, which ends with them, the tracks
+// are picked, and wait for them, see `put_helping()`, rather than asked
+// for later, as the music could run out meanwhile, and no position would
+// ask again
+fn top_up_due(remaining: u64, last: bool, renames: bool) -> bool {
+    last || (remaining < ENDLESS_AHEAD && !renames)
+}
+
 // The folders whose tracks a rule leaves out, as the next reload of the
 // albums leaves them out, and whether none of them is a music folder
 // that's away, as a drive that isn't plugged in, whose tracks come back
@@ -2001,5 +2011,20 @@ mod tests {
         assert!(!whole);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // An endless queue picks more of its tracks near its end, and not
+    // while the renames are followed but on its last track, after which no
+    // position would ask again
+    #[test]
+    fn an_endless_queue_tops_up_on_its_last_track_during_the_renames() {
+        let near = ENDLESS_AHEAD - 1;
+        assert!(!top_up_due(ENDLESS_AHEAD, false, false));
+        assert!(top_up_due(near, false, false));
+        // Asked again at the next position
+        assert!(!top_up_due(near, false, true));
+        assert!(top_up_due(near, true, true));
+        // A last track longer than `ENDLESS_AHEAD`
+        assert!(top_up_due(ENDLESS_AHEAD * 2, true, false));
     }
 }

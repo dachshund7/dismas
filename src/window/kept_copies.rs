@@ -61,6 +61,34 @@ pub(crate) struct KeptCopies {
     // Whether the smart playlists' copies wait to be written once the
     // library is whole, see `library_whole()`
     smart_pending: Cell<bool>,
+    // Whether the last scan read the music folders without failing
+    scan_whole: Cell<bool>,
+}
+
+impl KeptCopies {
+    // A scan ended, which read the music folders `whole`, or failed partway
+    pub(super) fn scan_ended(&self, whole: bool) {
+        self.scan_whole.set(whole);
+    }
+
+    // Whether the library is whole, see `Window::library_whole()`, while a
+    // scan or the renames are `settling` it, or not
+    fn library_whole(&self, settling: bool) -> bool {
+        self.scan_whole.get() && !settling
+    }
+
+    // Whether the copies of the smart playlists are written now: they were
+    // `asked` to be, now or before, and the library is whole
+    fn smart_due(&self, asked: bool, settling: bool) -> bool {
+        if asked {
+            self.smart_pending.set(true);
+        }
+        if !self.smart_pending.get() || !self.library_whole(settling) {
+            return false;
+        }
+        self.smart_pending.set(false);
+        true
+    }
 }
 
 impl Window {
@@ -190,17 +218,16 @@ impl Window {
     // Dismas was closed, as the library is whole then, once the renames
     // are followed, see `library_settled()`
     pub(super) fn write_smart_copies(&self, asked: bool) {
-        let kept = &self.imp().kept_copies;
-        if asked {
-            kept.smart_pending.set(true);
-        }
         // A scan that changed the library can end with another one starting
         // at once, as files changed while it read them, and the write waits
         // for its end
-        if !kept.smart_pending.get() || !self.library_whole() {
+        if !self
+            .imp()
+            .kept_copies
+            .smart_due(asked, self.library_settling())
+        {
             return;
         }
-        kept.smart_pending.set(false);
         for name in copies::kept_smart_playlists(&self.imp().settings) {
             if let Some(query) = kept_rule(&name) {
                 self.send_smart_write(&name, query, false, false);
@@ -237,7 +264,9 @@ impl Window {
     // are followed, as a renamed file's play stats and favorites are still
     // at its old path: a rule that reads them would leave it out
     fn library_whole(&self) -> bool {
-        self.imp().last_scan_whole.get() && !self.library_settling()
+        self.imp()
+            .kept_copies
+            .library_whole(self.library_settling())
     }
 
     // A smart playlist's rule was saved: its copy is written again with
@@ -670,4 +699,31 @@ fn kept_rule(name: &str) -> Option<Query> {
         .filter(|rule| !rule.picks_at_random())?
         .query()
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The copies of the smart playlists asked for are written from a
+    // library that's whole: not before the first scan, nor after one that
+    // failed partway, nor while the renames it found are followed, after
+    // which what waited is written, once
+    #[test]
+    fn the_smart_copies_wait_for_a_whole_settled_library() {
+        let kept = KeptCopies::default();
+        assert!(!kept.smart_due(true, false));
+        kept.scan_ended(false);
+        assert!(!kept.smart_due(true, false));
+        // The renames are followed after the scan's end
+        kept.scan_ended(true);
+        assert!(!kept.smart_due(true, true));
+        assert!(kept.smart_due(false, false));
+        assert!(!kept.smart_due(false, false));
+        // A later scan that failed keeps them waiting for the next one
+        kept.scan_ended(false);
+        assert!(!kept.smart_due(true, false));
+        kept.scan_ended(true);
+        assert!(kept.smart_due(false, false));
+    }
 }

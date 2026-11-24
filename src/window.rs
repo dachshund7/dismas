@@ -397,9 +397,6 @@ mod imp {
         // written, and whether the new tracks wait for the renames to be
         // followed, see `arrivals_wait_for_renames()`
         pub(super) scanned: Cell<bool>,
-        // Whether the last scan read the music folders without failing,
-        // see `library_whole()`
-        pub(super) last_scan_whole: Cell<bool>,
         pub(super) arrivals_after_renames: Cell<bool>,
         // The toast about them that's up, and the one that waits for the
         // window to show
@@ -928,7 +925,6 @@ mod imp {
                 taking_playlist_arrivals: utils::Rerun::default(),
                 following_renames: utils::Rerun::default(),
                 scanned: Cell::new(false),
-                last_scan_whole: Cell::new(false),
                 arrivals_after_renames: Cell::new(false),
                 arrivals_toast: glib::WeakRef::new(),
                 waiting_arrivals_toast: RefCell::default(),
