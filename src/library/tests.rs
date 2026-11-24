@@ -5841,15 +5841,12 @@ fn time_queue_search_reads() {
         }
         n
     };
-    // As `query_track_entries()` and `query_listing_rows()` have them
-    let entries = "SELECT path, added, album_id, work_key FROM tracks";
-    let listings = "SELECT work_key, movement_order IS NOT NULL, work_composers,
-                           work_arrangement_of, work_arrangement_of_id, work_part_ids
-                    FROM tracks WHERE album_id IS NOT NULL AND work_key IS NOT NULL";
+    let entries = super::track_entries_sql();
+    let listings = super::listing_rows_sql("");
     println!(
         "{} tracks, {} of works",
         step(entries, 0),
-        step(listings, 0)
+        step(&listings, 0)
     );
     let runs: [(&str, &dyn Fn()); 4] = [
         ("entries, the statement", &|| {
@@ -5859,7 +5856,7 @@ fn time_queue_search_reads() {
             super::query_track_entries(&conn).unwrap();
         }),
         ("listings, the statement", &|| {
-            step(listings, 6);
+            step(&listings, 6);
         }),
         ("listings, with the maps", &|| {
             super::query_work_listings(&conn, &[]).unwrap();

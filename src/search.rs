@@ -38,22 +38,19 @@ use crate::{
 pub(crate) struct QueueSources {
     // From plays.db, by URI
     pub(crate) stats: SearchStats,
-    // From the library, by path
-    pub(crate) tracks: HashMap<PathBuf, TrackEntry>,
+    // From the library, by path; none until a search needs them, and once
+    // the library changed
+    pub(crate) tracks: Option<HashMap<PathBuf, TrackEntry>>,
     // The works the library lists under others, and the keys that
     // `is:favorite-work` finds: the favorite works of `stats`, with those
     // that are one with them, as the library's searches find them, see
     // `WorkListings`. Kept, so that a work marked a favorite is widened
-    // without reading the library again
-    listings: WorkListings,
+    // without reading the library again. None as `tracks` is
+    listings: Option<WorkListings>,
     pub(crate) favorite_works: HashSet<String>,
     // What the stats were read for, and plays.db's `writes()` then
     needs: Needs,
     writes: u64,
-    // Whether `tracks` and `listings` were read since the library last
-    // changed
-    has_tracks: bool,
-    has_listings: bool,
 }
 
 impl QueueSources {
@@ -66,18 +63,18 @@ impl QueueSources {
     }
 
     // Reads what a search that needs `needs` lacks of them, or has out of
-    // date; what it has, and what it doesn't need, stay
+    // date; what it has, and what it doesn't need, stay. What the library
+    // couldn't give stays lacking, and is read again by the next search,
+    // rather than matching nothing until the library changes
     fn update(&mut self, needs: &Needs) {
         if !self.stats_cover(needs, play_stats::writes()) {
             self.read_stats(*needs);
         }
-        if needs.library_entry() && !self.has_tracks {
+        if needs.library_entry() && self.tracks.is_none() {
             self.tracks = library::track_entries();
-            self.has_tracks = true;
         }
-        if needs.favorite_works && !self.has_listings {
+        if needs.favorite_works && self.listings.is_none() {
             self.listings = library::work_listings();
-            self.has_listings = true;
             self.widen();
         }
     }
@@ -104,19 +101,20 @@ impl QueueSources {
     }
 
     fn widen(&mut self) {
-        self.favorite_works = self.listings.widen(&self.stats.favorite_works);
+        let favorites = &self.stats.favorite_works;
+        self.favorite_works = match &self.listings {
+            Some(listings) => listings.widen(favorites),
+            None => favorites.clone(),
+        };
     }
 
-    // The library changed, as after a scan, or the favorite albums' ids
-    // moved with their folders: what it keeps of the tracks is read again,
-    // now for a search of `query` that needs it, and otherwise once one
-    // does, rather than taken from before the change. Whether it was read
-    // again now
+    // The library changed, as after a scan: what it keeps of the tracks is
+    // read again, now for a search of `query` that needs it, and otherwise
+    // once one does, rather than taken from before the change. Whether it
+    // was read again now
     fn library_changed(&mut self, query: Option<&Query>) -> bool {
-        self.tracks = HashMap::new();
-        self.listings = WorkListings::default();
-        self.has_tracks = false;
-        self.has_listings = false;
+        self.tracks = None;
+        self.listings = None;
         let Some(needs) = query.map(Query::needs).filter(Needs::library_entry) else {
             return false;
         };
@@ -133,10 +131,8 @@ impl QueueSources {
     ) -> Self {
         let mut sources = Self {
             stats,
-            tracks,
-            listings,
-            has_tracks: true,
-            has_listings: true,
+            tracks: Some(tracks),
+            listings: Some(listings),
             ..Default::default()
         };
         sources.widen();
@@ -251,8 +247,9 @@ impl SearchFilter {
         glib::Object::new()
     }
 
-    // A track, an album or a work was marked a favorite, or unmarked; a
-    // search for the favorites finds it, or leaves it out, at once
+    // A track, an album or a work was marked a favorite, or unmarked, or
+    // favorite albums moved to the new ids of their folders; a search for
+    // the favorites finds it, or leaves it out, at once
     pub(crate) fn favorites_changed(&self) {
         let imp = self.imp();
         let needs = imp.query.borrow().as_ref().map(Query::needs);
@@ -509,14 +506,10 @@ mod tests {
         play_stats::set_favorite_work("concerto", true);
         // A placeholder, as its file isn't there, which is all the search
         // looks at: the library's row at its path
-        let receiver = crate::audio::load_tracks(vec![gio::File::for_path(piano)], true);
-        let track = receiver
-            .recv_blocking()
-            .unwrap()
-            .into_iter()
-            .map(crate::audio::Track::new)
-            .next()
-            .unwrap();
+        let track = crate::audio::Track::new(crate::audio::TrackData::missing(
+            gio::File::for_path(piano),
+            crate::audio::Missing::NotFound,
+        ));
 
         // As the search is typed
         let query = Query::parse("is:favorite-work", Mode::Search);
@@ -541,9 +534,34 @@ mod tests {
         let words = Query::parse("bach", Mode::Search);
         sources.update(&words.needs());
         assert!(!sources.library_changed(Some(&words)));
-        assert!(!sources.has_tracks && !sources.has_listings);
+        assert!(sources.tracks.is_none() && sources.listings.is_none());
         assert!(!sources.library_changed(None));
         sources.update(&needs);
         assert!(track.matches_query(&query, &context, Some(&sources)));
+    }
+
+    // A read of the library that failed, as when another thread held it
+    // past the busy timeout, is made again by the next search, rather than
+    // kept as empty, which would match nothing until the library changed
+    #[test]
+    fn a_failed_read_of_the_library_is_made_again() {
+        library::use_test_library();
+        play_stats::use_test_plays();
+        let tracks_away = |away: bool| {
+            library::with_test_library(|conn| {
+                conn.execute_batch(if away {
+                    "ALTER TABLE tracks RENAME TO tracks_away"
+                } else {
+                    "ALTER TABLE tracks_away RENAME TO tracks"
+                })
+            });
+        };
+        let needs = Query::parse("added:<1w is:favorite-work", Mode::Search).needs();
+        tracks_away(true);
+        let mut sources = QueueSources::read(&needs);
+        assert!(sources.tracks.is_none() && sources.listings.is_none());
+        tracks_away(false);
+        sources.update(&needs);
+        assert!(sources.tracks.is_some() && sources.listings.is_some());
     }
 }

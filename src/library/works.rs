@@ -514,9 +514,10 @@ impl WorkListings {
 
 // The works listed under others among the works of the albums, see
 // `WorkListings`, from all the tracks, as the queue's search reads them, see
-// `track_entries()`: a queue can have the tracks of a folder that's away
-pub(crate) fn work_listings() -> WorkListings {
-    query_or_default("read the works listed under others", |conn| {
+// `track_entries()`: a queue can have the tracks of a folder that's away.
+// None when the library can't be read
+pub(crate) fn work_listings() -> Option<WorkListings> {
+    query_or_none("read the works listed under others", |conn| {
         query_work_listings(conn, &[])
     })
 }

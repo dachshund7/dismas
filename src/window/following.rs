@@ -40,7 +40,7 @@ use std::{
 use adw::prelude::*;
 use glib::variant::FromVariant;
 
-use super::{find_missing::renamed_paths, *};
+use super::*;
 use crate::{
     library::Arrivals,
     search_query::{Mode, Query, SortBy},
@@ -891,17 +891,7 @@ impl Window {
             async move {
                 let found = gio::spawn_blocking(move || {
                     let (hidden, _) = hidden_folders(&folders);
-                    let mut found =
-                        library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)?;
-                    // Not the queue's files under the new paths they were
-                    // renamed to, which the queue has under their old ones
-                    // until the renames are followed, and would have twice
-                    // then: a scan writes the files as it reads them, so the
-                    // library can have one before. Looked up once they're
-                    // picked, so that what the scan wrote meanwhile counts
-                    let renamed = renamed_paths(&had);
-                    found.paths.retain(|path| !renamed.contains(path));
-                    Some(found)
+                    library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)
                 })
                 .await
                 .ok()
@@ -925,9 +915,12 @@ impl Window {
     // for, and not if they were asked for long after it ended, as for a
     // track moved to another file. They come in while the library is
     // scanned, or the renames are followed, rather than once that's over,
-    // as the music could run out meanwhile: they leave out the files the
-    // queue has under their old paths, see `top_up_queue()`, and once those
-    // are moved, `put_lacked()` leaves them out. A helping that gives
+    // as the music could run out meanwhile: they leave out the units with
+    // the files the queue has under their old paths, those that the scan
+    // is still writing, and, for a rule that reads the play stats, those
+    // whose stats are still at their old URIs, see
+    // `library::rule_tracks_lacking()`; and once the queue's are
+    // moved, `put_lacked()` leaves them out. A helping that gives
     // nothing while the library changes, or after it changed since it was
     // picked, as `settles` tells, is picked again, see `pick_again()`, as no
     // position asks again on the last track, nor once the music stopped:

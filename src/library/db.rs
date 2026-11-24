@@ -223,10 +223,18 @@ pub(super) fn query_or_default<T: Default>(
     what: impl std::fmt::Display,
     query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
 ) -> T {
-    with_connection(query).unwrap_or_else(|e| {
-        warn!("Unable to {what}: {e}");
-        T::default()
-    })
+    query_or_none(what, query).unwrap_or_default()
+}
+
+// The same, giving none when it fails, for what's kept once it's read,
+// which would otherwise be kept empty
+pub(super) fn query_or_none<T>(
+    what: impl std::fmt::Display,
+    query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+) -> Option<T> {
+    with_connection(query)
+        .inspect_err(|e| warn!("Unable to {what}: {e}"))
+        .ok()
 }
 
 fn open() -> rusqlite::Result<Connection> {
@@ -278,12 +286,8 @@ const SEARCH_INDEXES: &str = "
         album_id)";
 
 pub(super) fn has_search_indexes(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT COUNT(*) = 2 FROM sqlite_master
-         WHERE type = 'index' AND name IN ('tracks_entries', 'tracks_listings')",
-        [],
-        |row| row.get(0),
-    )
+    Ok(has_object(conn, "index", "tracks_entries")?
+        && has_object(conn, "index", "tracks_listings")?)
 }
 
 pub(super) fn add_search_indexes(conn: &Connection) -> rusqlite::Result<()> {
@@ -339,7 +343,7 @@ pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
 // written, as is a file that a sync tool replaced. A database too old to
 // have these columns loses them, as before
 fn keep_added_times(conn: &Connection) {
-    if !matches!(has_table(conn, "tracks"), Ok(true)) {
+    if !matches!(has_object(conn, "table", "tracks"), Ok(true)) {
         return;
     }
     // The WHERE keeps SQLite from taking ON CONFLICT for a join
@@ -373,12 +377,12 @@ fn add_cover_files_column(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-// Whether the database has a table, which one made by an older version
-// can lack
-fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+// Whether the database has a table or an index, of `kind`, named `name`,
+// which one made by an older version can lack
+fn has_object(conn: &Connection, kind: &str, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-        [name],
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2)",
+        [kind, name],
         |row| row.get(0),
     )
 }

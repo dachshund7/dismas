@@ -13,8 +13,9 @@ pub(crate) struct TrackEntry {
     pub(crate) work_key: Option<String>,
 }
 
-pub(crate) fn track_entries() -> HashMap<PathBuf, TrackEntry> {
-    query_or_default("read the tracks for a search", |conn| {
+// None when the library can't be read
+pub(crate) fn track_entries() -> Option<HashMap<PathBuf, TrackEntry>> {
+    query_or_none("read the tracks for a search", |conn| {
         query_track_entries(conn)
     })
 }

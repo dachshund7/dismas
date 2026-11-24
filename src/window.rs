@@ -396,9 +396,8 @@ mod imp {
         // whether it changed meanwhile, see `library_settled()`
         pub(super) library_settles: Cell<u64>,
         // Whether a scan finished since the app started, after which the
-        // renames are followed and the copies of the smart playlists are
-        // written, and whether the new tracks wait for the renames to be
-        // followed, see `arrivals_wait_for_renames()`
+        // renames are followed, and whether the new tracks wait for the
+        // renames to be followed, see `arrivals_wait_for_renames()`
         pub(super) scanned: Cell<bool>,
         pub(super) arrivals_after_renames: Cell<bool>,
         // The toast about them that's up, and the one that waits for the

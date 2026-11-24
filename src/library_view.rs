@@ -546,10 +546,13 @@ mod imp {
                     // library can find them now, or no longer. It comes
                     // after `scan-finished`, once the albums are read,
                     // and also before a scan, which shows the folders
-                    // first. Also when favorite albums moved to the new
-                    // ids of their folders, which the first reload after
-                    // a scan can't see yet
+                    // first
                     Signal::builder("library-changed").build(),
+                    // Favorite albums moved to the new ids of their
+                    // folders, in a reload after their first tracks' play
+                    // stats moved, which the reload after the scan can't
+                    // see yet: plays.db changed, not the library
+                    Signal::builder("favorite-albums-moved").build(),
                 ]
             });
             SIGNALS.as_ref()
@@ -700,6 +703,17 @@ impl LibraryView {
     ) -> glib::SignalHandlerId {
         self.connect_closure(
             "library-changed",
+            false,
+            glib::closure_local!(move |view: &Self| f(view)),
+        )
+    }
+
+    pub(crate) fn connect_favorite_albums_moved<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_closure(
+            "favorite-albums-moved",
             false,
             glib::closure_local!(move |view: &Self| f(view)),
         )

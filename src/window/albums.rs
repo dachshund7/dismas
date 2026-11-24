@@ -591,15 +591,14 @@ impl Window {
                 // `library_settled()`, and not after a failed scan, see
                 // `library_whole()`
                 let first = !win.imp().scanned.replace(true);
-                win.imp().kept_copies.scan_ended(!failed);
                 let changed = n_changed > 0 || failed;
+                win.imp().kept_copies.scan_ended(!failed, changed || first);
                 if changed || first {
                     win.follow_renames_then_arrivals();
                 } else {
                     win.library_settled(true);
                 }
                 win.read_offer_after_scan();
-                win.write_smart_copies(changed || first);
                 if requested {
                     let msg = if failed {
                         i18n("Unable to scan the music folders")
@@ -631,6 +630,13 @@ impl Window {
                 win.refresh_more_menu();
                 win.imp().queue_filter.library_changed();
             }
+        ));
+        // A search of the queue for the favorite albums finds them by their
+        // new ids
+        library_view.connect_favorite_albums_moved(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.imp().queue_filter.favorites_changed()
         ));
 
         // The search entry takes Esc, so the window doesn't get it. With

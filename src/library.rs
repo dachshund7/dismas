@@ -599,8 +599,9 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
 
 // The lookups of plays.db's `uris` that aren't the library's tracks, see
 // `renamed_to()`, which decide; leaving the library's tracks out first
-// only spares looking up the most. Through `conn`, which can be a copy of
-// the library's. This blocks
+// only spares looking up the most, once the scan that found the renames is
+// over, as it deletes the rows of the gone files last. Through `conn`,
+// which can be a copy of the library's. This blocks
 pub(crate) fn stat_lookups(
     conn: &Connection,
     uris: &[String],

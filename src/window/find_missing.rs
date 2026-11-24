@@ -453,20 +453,6 @@ fn file_exists(path: &Path) -> bool {
     cue_sheet::location_exists(path) || path.exists()
 }
 
-// The new paths of the files among `paths` that are gone and that the
-// library knows were renamed, see `library::renamed_to()`. This blocks
-pub(super) fn renamed_paths(paths: &HashSet<PathBuf>) -> HashSet<PathBuf> {
-    let gone: Vec<PathBuf> = paths
-        .iter()
-        .filter(|path| !file_exists(path))
-        .cloned()
-        .collect();
-    if gone.is_empty() {
-        return HashSet::new();
-    }
-    library::renamed_to(&gone).into_values().collect()
-}
-
 // Where the files moved, by their old paths, looked for in another thread,
 // as the music folders can be on a slow drive: first by the files the
 // library knows were renamed, see `library::renamed_to()`, which is sure,

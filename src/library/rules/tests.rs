@@ -360,6 +360,35 @@ fn a_limit_takes_the_units_in_the_order_they_are_picked() {
     assert_eq!(gives(&mut conn, "limit:40s pick:length by:track"), ["D1"]);
 }
 
+// The names of the tracks a rule gives without the units that have one of
+// `had`, see `rule_tracks_lacking()`
+fn lacking(conn: &mut rusqlite::Connection, text: &str, had: &[PathBuf]) -> Vec<String> {
+    lacking_with_stats(conn, text, had, &[])
+}
+
+// The same, with plays.db keeping something by `stat_uris`
+fn lacking_with_stats(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    had: &[PathBuf],
+    stat_uris: &[String],
+) -> Vec<String> {
+    let tracks = query_rule_tracks_lacking(
+        conn,
+        &Query::parse(text, Mode::Rule),
+        None,
+        &[],
+        Lacked {
+            had: &had.iter().cloned().collect(),
+            stat_uris,
+        },
+        Context { now: NOW },
+        &mut StdRng::seed_from_u64(0),
+    )
+    .unwrap();
+    names(&tracks)
+}
+
 // An endless smart playlist picks again among the units the queue doesn't
 // have, before the limit, which would give the same ones again; a whole
 // unit with one of its tracks in the queue is left out
@@ -374,18 +403,8 @@ fn more_tracks_are_picked_among_those_the_queue_lacks() {
     ];
     let mut conn = library(&rows);
     let lacking = |conn: &mut rusqlite::Connection, text: &str, had: &[&Row]| {
-        let had: HashSet<PathBuf> = had.iter().map(|row| PathBuf::from(&row.path)).collect();
-        let tracks = query_rule_tracks_lacking(
-            conn,
-            &Query::parse(text, Mode::Rule),
-            None,
-            &[],
-            &had,
-            Context { now: NOW },
-            &mut StdRng::seed_from_u64(0),
-        )
-        .unwrap();
-        names(&tracks)
+        let had: Vec<PathBuf> = had.iter().map(|row| PathBuf::from(&row.path)).collect();
+        lacking(conn, text, &had)
     };
     assert_eq!(
         gives(&mut conn, "limit:2 by:whole-album"),
@@ -411,6 +430,178 @@ fn more_tracks_are_picked_among_those_the_queue_lacks() {
         )
         .is_empty()
     );
+}
+
+// A file of the queue that the scan found renamed, before the renames are
+// followed, is under its new path in the library and its old one in the
+// queue: its unit is left out as if the queue had it under its new path,
+// before the limit, which would otherwise go to a unit the queue has, and
+// bring in the rest of its album
+#[test]
+fn a_unit_with_a_renamed_file_of_the_queue_is_lacked_by_its_new_path() {
+    let rows = [Row::new("A", 1), Row::new("A", 2), Row::new("B", 1)];
+    let mut conn = library(&rows);
+    // The old path is in a folder of the test's own, as the lookup looks
+    // at whether the file is still there; the new one is only looked at
+    // through `TEST_IDENTITIES`
+    let dir = crate::library::tests::test_dir("lacked-renamed");
+    let old = dir.join("old/01.flac");
+    let new = PathBuf::from(&rows[0].path);
+    for path in [&old, &new] {
+        conn.execute(
+            "INSERT INTO seen_files (path, inode, created) VALUES (?1, 7, 100)",
+            [path.as_os_str().as_bytes()],
+        )
+        .unwrap();
+    }
+    crate::library::seen::TEST_IDENTITIES.set(Some([(new.clone(), (7, 100))].into()));
+    assert_eq!(
+        lacking(
+            &mut conn,
+            "limit:1 by:whole-album",
+            std::slice::from_ref(&old)
+        ),
+        ["B1"]
+    );
+    assert_eq!(
+        lacking(&mut conn, "limit:1 by:track", std::slice::from_ref(&old)),
+        ["A2"]
+    );
+    // Not when the file at the new path doesn't have the identity, as when
+    // it was replaced since
+    crate::library::seen::TEST_IDENTITIES.set(Some([(new, (8, 100))].into()));
+    assert_eq!(
+        lacking(&mut conn, "limit:1 by:whole-album", &[old]),
+        ["A1", "A2"]
+    );
+    crate::library::seen::TEST_IDENTITIES.set(None);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// A file the scan found renamed, before its play stats followed it, has
+// none at its new path: a rule that reads them leaves its unit out, as it
+// would take it for one never played, see `rule_tracks_lacking()`
+#[test]
+fn a_unit_with_a_file_whose_stats_have_not_followed_it_is_lacked() {
+    let rows = [Row::new("A", 1), Row::new("A", 2), Row::new("B", 1)];
+    let mut conn = library(&rows);
+    let dir = crate::library::tests::test_dir("lacked-unmoved-stats");
+    let old = dir.join("old/01.flac");
+    let new = PathBuf::from(&rows[0].path);
+    for path in [&old, &new] {
+        conn.execute(
+            "INSERT INTO seen_files (path, inode, created) VALUES (?1, 7, 100)",
+            [path.as_os_str().as_bytes()],
+        )
+        .unwrap();
+    }
+    crate::library::seen::TEST_IDENTITIES.set(Some([(new, (7, 100))].into()));
+    let stat_uris = [
+        gio::File::for_path(&old).uri().to_string(),
+        // A track of the library, which keeps its stats
+        gio::File::for_path(&rows[2].path).uri().to_string(),
+    ];
+    let unplayed = |conn: &mut rusqlite::Connection, by: &str, stat_uris: &[String]| {
+        lacking_with_stats(conn, &format!("plays:0 limit:1 by:{by}"), &[], stat_uris)
+    };
+    assert_eq!(unplayed(&mut conn, "whole-album", &stat_uris), ["B1"]);
+    assert_eq!(unplayed(&mut conn, "track", &stat_uris), ["A2"]);
+    // Once they followed it, plays.db has nothing at the old URI
+    assert_eq!(
+        unplayed(&mut conn, "whole-album", &stat_uris[1..]),
+        ["A1", "A2"]
+    );
+    crate::library::seen::TEST_IDENTITIES.set(None);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// The same in the middle of the scan that found the rename, which has
+// written the file's new path and not yet deleted the old one's row, as it
+// does that in its last transaction
+#[test]
+fn a_unit_with_a_file_whose_old_row_is_still_there_is_lacked() {
+    let dir = crate::library::tests::test_dir("lacked-old-row");
+    let old = dir.join("old/01.flac");
+    let rows = [
+        Row::new("A", 1).with(|row| row.path = old.to_str().unwrap().to_string()),
+        Row::new("A", 1),
+        Row::new("A", 2),
+        Row::new("B", 1),
+    ];
+    let mut conn = library(&rows);
+    let new = PathBuf::from(&rows[1].path);
+    for path in [&old, &new] {
+        conn.execute(
+            "INSERT INTO seen_files (path, inode, created) VALUES (?1, 7, 100)",
+            [path.as_os_str().as_bytes()],
+        )
+        .unwrap();
+    }
+    crate::library::seen::TEST_IDENTITIES.set(Some([(new, (7, 100))].into()));
+    let stat_uris = [gio::File::for_path(&old).uri().to_string()];
+    assert_eq!(
+        lacking_with_stats(&mut conn, "plays:0 limit:1 by:whole-album", &[], &stat_uris),
+        ["B1"]
+    );
+    crate::library::seen::TEST_IDENTITIES.set(None);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// In the middle of a scan, a unit with a track it has written can lack
+// others, which a later chunk writes: the queue that takes more tracks of
+// an endless smart playlist leaves it out until the scan is over, as it
+// would never take the rest once it has a part, see `unsettled_tracks()`.
+// The new files are told by their numbers, and those read again after a
+// new version of the schema by the added times kept for them
+#[test]
+fn a_unit_the_scan_is_writing_is_lacked_until_it_is_over() {
+    let rows = [
+        Row::new("A", 1),
+        Row::new("B", 1),
+        Row::new("C", 1).movement("sonata", "1", "X"),
+        Row::new("D", 1),
+    ];
+    let b2 = Row::new("B", 2);
+    let mut conn = library(&rows);
+    let path = |row: &Row| PathBuf::from(&row.path);
+    let a = [path(&rows[0])];
+    let more = |conn: &mut rusqlite::Connection, by: &str, had: &[PathBuf]| {
+        lacking(conn, &format!("limit:1 by:{by}"), had)
+    };
+    // The scan has numbered B1 and C1, in its first chunk, and not yet B2
+    arrived(&conn, &[(&rows[0].path, 1)]);
+    let numbering = seen::Numbering::start(&conn).unwrap();
+    arrived(&conn, &[(&rows[1].path, 2), (&rows[2].path, 3)]);
+    assert_eq!(more(&mut conn, "whole-album", &a), ["D1"]);
+    // A track is whole, as is one that isn't part of a work
+    assert_eq!(more(&mut conn, "track", &a), ["B1"]);
+    assert_eq!(more(&mut conn, "work", &a), ["B1"]);
+    assert_eq!(
+        more(&mut conn, "work", &[path(&rows[0]), path(&rows[1])]),
+        ["D1"]
+    );
+    // Its last chunk writes B2, and it's over
+    insert(&conn, std::slice::from_ref(&b2));
+    arrived(&conn, &[(&b2.path, 4)]);
+    drop(numbering);
+    assert_eq!(more(&mut conn, "whole-album", &a), ["B1", "B2"]);
+
+    // After a new version of the schema, the scan reads every file again,
+    // which keeps its number; the time it was added is kept until the
+    // scan's last transaction
+    let mut conn = library(&rows[..2]);
+    conn.execute(
+        "INSERT INTO added_times (file, added) VALUES (?1, 0)",
+        [rows[1].path.as_bytes()],
+    )
+    .unwrap();
+    assert!(more(&mut conn, "whole-album", &a).is_empty());
+    assert_eq!(more(&mut conn, "track", &a), ["B1"]);
+    conn.execute("DELETE FROM added_times", []).unwrap();
+    assert_eq!(more(&mut conn, "whole-album", &a), ["B1"]);
 }
 
 // `per:` keeps at most so many units of each value of its key, in the

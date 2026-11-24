@@ -73,6 +73,8 @@ pub(crate) use queue::{Queue, RemovedRun};
 pub(crate) use sleep_timer::{SleepTimer, TimerEnd};
 pub(crate) use sort::SortKey;
 pub(crate) use state::{PlayerState, is_muted, same_volume};
+#[cfg(test)]
+pub(crate) use track::TrackData;
 pub(crate) use track::{
     Arrangement, AudioProperties, ExtraComments, FieldCode, FieldParts, FileDetails, FileTags,
     Flag, Gains, ListedPerformer, Missing, MusicBrainzIds, PerformerKind, ReadOptions, Track,

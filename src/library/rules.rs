@@ -66,9 +66,17 @@ enum Among<'a> {
         after: i64,
         up_to: Option<i64>,
     },
-    // All the library's, but the units that have one of these, see
-    // `rule_tracks_lacking()`
-    Lacking(&'a HashSet<PathBuf>),
+    // All the library's, but the units with what the queue has
+    Lacking(Lacked<'a>),
+}
+
+// What a queue has, whose units a rule leaves out, see
+// `rule_tracks_lacking()`: the files of its tracks, and the URIs plays.db
+// keeps something by, whose files can have been renamed since
+#[derive(Clone, Copy)]
+struct Lacked<'a> {
+    had: &'a HashSet<PathBuf>,
+    stat_uris: &'a [String],
 }
 
 // The tracks a rule gives now, with `sources` for what its search needs
@@ -125,22 +133,40 @@ pub(super) fn query_rule_tracks<R: Rng + ?Sized>(
 
 // The tracks a rule gives without the units that have one of `had`: what
 // the queue that an endless smart playlist plays in takes as it's about to
-// end, see `Window::top_up_queue()`. The units are left out before they're
-// picked and limited, as the limit would give the same ones again. None
-// when the library can't be read. This blocks
+// end, see `Window::top_up_queue()`, also those with the new path of a
+// file of `had` that was renamed, see `seen::renamed_paths()`, and, in the
+// middle of a scan, those it's still writing, see `unsettled_tracks()`. The
+// units are left out before they're picked and limited, as the limit would
+// give the same ones again. A rule that reads plays.db also leaves out the
+// files renamed since their play stats and favorites last followed them,
+// see `play_stats::move_tracks()`, which are still at their old URIs: it
+// can be carried out in the middle of a scan or of the renames, and would
+// take such a file for one never played. Their URIs are read before the
+// stats the rule goes by, so that a move made in between leaves out more,
+// rather than less. None when the library can't be read. This blocks
 pub(crate) fn rule_tracks_lacking(
     query: &Query,
     sources: Option<&SearchSources>,
     hidden: &[PathBuf],
     had: &HashSet<PathBuf>,
 ) -> Option<RuleTracks> {
+    let needs = query.rule_needs();
+    let stat_uris = if needs.any_plays() || needs.any_favorites() {
+        crate::play_stats::stat_uris()
+    } else {
+        Vec::new()
+    };
+    let lacked = Lacked {
+        had,
+        stat_uris: &stat_uris,
+    };
     with_connection(|conn| {
         query_rule_tracks_lacking(
             conn,
             query,
             sources,
             hidden,
-            had,
+            lacked,
             Context::now(),
             &mut rand::rng(),
         )
@@ -154,7 +180,7 @@ fn query_rule_tracks_lacking<R: Rng + ?Sized>(
     query: &Query,
     sources: Option<&SearchSources>,
     hidden: &[PathBuf],
-    had: &HashSet<PathBuf>,
+    lacked: Lacked,
     context: Context,
     rng: &mut R,
 ) -> rusqlite::Result<RuleTracks> {
@@ -162,7 +188,7 @@ fn query_rule_tracks_lacking<R: Rng + ?Sized>(
         query,
         sources,
         hidden,
-        among: Among::Lacking(had),
+        among: Among::Lacking(lacked),
         context,
     };
     carry_out(conn, run, rng, Units::select)
@@ -434,8 +460,55 @@ fn read_rule(
     if let Some(arriving) = &arriving {
         paths.retain(|unit| unit.paths.iter().any(|path| arriving.contains(path)));
     }
-    if let Among::Lacking(had) = among {
+    if let Among::Lacking(Lacked { had, stat_uris }) = among {
         paths.retain(|unit| !unit.paths.iter().any(|path| had.contains(path)));
+        // Nor, in the middle of a scan, those with a track it has written,
+        // whose other tracks can be in a chunk it hasn't written yet: once
+        // the queue has a part, the unit is one it has, and an endless
+        // smart playlist takes in no new tracks, so the rest would never
+        // come. They're picked once the scan is over. Not the units that
+        // are one track, which are whole
+        let may_grow = |unit: &UnitPaths| match directives.by {
+            Unit::Track => false,
+            // The others are the tracks that aren't part of a work
+            Unit::Work | Unit::WholeWork => unit.work,
+            Unit::Album | Unit::WholeAlbum => true,
+        };
+        if paths.iter().any(may_grow) {
+            let unsettled = unsettled_tracks(conn, last_arrival)?;
+            if !unsettled.is_empty() {
+                paths.retain(|unit| {
+                    !may_grow(unit) || !unit.paths.iter().any(|path| unsettled.contains(path))
+                });
+            }
+        }
+        // Nor those with a file of the queue under the new path it was
+        // renamed to, which the queue has under its old one until the
+        // renames are followed, and would have twice then: a scan writes
+        // the files as it reads them, so the library can have one before.
+        // Nor those with a file whose stats are still at the URI it was
+        // renamed from, see `rule_tracks_lacking()`. Looked up in the same
+        // read as the units, so that a file the scan wrote since is among
+        // neither. All the URIs are looked up, not only those that aren't
+        // the library's tracks, as `stat_lookups()` takes after a scan:
+        // the scan deletes the rows of the files that are gone in its last
+        // transaction, so in the middle of one, a renamed file's old path
+        // is still one of the library's tracks
+        if !paths.is_empty() {
+            let had: Vec<PathBuf> = had.iter().cloned().collect();
+            let mut renamed = seen::renamed_paths(conn, &had)?;
+            let stat_paths: Vec<PathBuf> = stat_uris
+                .iter()
+                .filter(|uri| uri.starts_with("file:"))
+                .filter_map(|uri| gio::File::for_uri(uri).path())
+                .collect();
+            if !stat_paths.is_empty() {
+                renamed.extend(seen::renamed_paths(conn, &stat_paths)?);
+            }
+            if !renamed.is_empty() {
+                paths.retain(|unit| !unit.paths.iter().any(|path| renamed.contains(path)));
+            }
+        }
     }
     units.arriving = arriving;
     units.found = found_units(paths, &units.stats);
@@ -476,6 +549,25 @@ fn arriving_tracks(
     )?;
     stmt.query_map([after, up_to], |row| Ok(path_from_bytes(row.get(0)?)))?
         .collect()
+}
+
+// The tracks that a scan in the middle of its chunks has written, as the
+// read through `conn` tells them: those of the files it numbered past
+// `settled`, the last number that no scan is in the middle of giving, see
+// `seen::settled_arrival()`, and those of the files it read again after a
+// new version of the schema dropped their tracks, whose added times wait
+// in `added_times` until its last transaction, see `keep_added_times()`.
+// Not those of the files it read again as they changed, which nothing
+// tells apart; their albums are only split when a chunk's end falls in
+// one whose id changed. Both are empty once the scan is over
+fn unsettled_tracks(conn: &Connection, settled: i64) -> rusqlite::Result<HashSet<PathBuf>> {
+    let mut tracks = arriving_tracks(conn, settled, i64::MAX)?;
+    let mut stmt =
+        conn.prepare("SELECT t.path FROM added_times a JOIN tracks t ON t.file = a.file")?;
+    for path in stmt.query_map([], |row| Ok(path_from_bytes(row.get(0)?)))? {
+        tracks.insert(path?);
+    }
+    Ok(tracks)
 }
 
 // The tracks that come in, `new` being those of the files that came in,
@@ -532,34 +624,32 @@ fn with_changed(
         })),
         ..filter.clone()
     };
-    // Each change, and whether the track matched before it
-    let mut changes: Vec<(i64, PathBuf, bool)> = Vec::new();
-    for (filter, rows) in [
+    // Each track's first change, and whether it matched before it
+    let mut before: HashMap<PathBuf, (i64, bool)> = HashMap::new();
+    for (rows_filter, which) in [
         (filter, "old_path IS NULL"),
         (&renamed_filter, "old_path IS NOT NULL"),
     ] {
-        let (conditions, mut values) = filter.conditions(conn, hidden)?;
+        let (conditions, mut values) = rows_filter.conditions(conn, hidden)?;
         values.push(Value::Integer(after).into());
         let mut stmt = conn.prepare(&format!(
             "SELECT new_path, number, CASE WHEN album_id IS NOT NULL{conditions} THEN 1 ELSE 0 END
              FROM (SELECT path AS new_path, coalesce(old_path, path) AS path, number, search,
                           fields, added, album_id, work_key
-                   FROM changed_tracks WHERE number > ? AND {rows})"
+                   FROM changed_tracks WHERE number > ? AND {which})"
         ))?;
         let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
         while let Some(row) = rows.next()? {
-            changes.push((
-                row.get(1)?,
-                path_from_bytes(row.get(0)?),
-                row.get::<_, i64>(2)? == 1,
-            ));
+            let change: (i64, bool) = (row.get(1)?, row.get::<_, i64>(2)? == 1);
+            before
+                .entry(path_from_bytes(row.get(0)?))
+                .and_modify(|first| {
+                    if change.0 < first.0 {
+                        *first = change;
+                    }
+                })
+                .or_insert(change);
         }
-    }
-    changes.sort_by_key(|(number, _, _)| *number);
-    // Each track's first change, and whether it matched before it
-    let mut before: HashMap<PathBuf, (i64, bool)> = HashMap::new();
-    for (number, path, matched) in changes {
-        before.entry(path).or_insert((number, matched));
     }
     let in_window = |path: &PathBuf| before.get(path).is_some_and(|(number, _)| *number <= up_to);
     let mut arriving = new;

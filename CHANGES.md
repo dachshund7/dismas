@@ -54,10 +54,14 @@ All notable changes to this project will be documented in this file.
 - A file renamed or moved within the music folders keeps its place in
   the queue and the saved playlists, and their resume points, and keeps
   its plays and its heart, on ext4, Btrfs, XFS, F2FS, bcachefs and ZFS,
-  whose files keep their numbers when they're renamed. Find Missing
-  Tracks finds such files that way first, before it goes by their names.
-  Before the first time plays move, a copy of the play history is kept
-  beside it, as plays-before-moves.db, until the history is cleared
+  whose files keep their numbers when they're renamed. So do the files
+  of a whole music folder moved on its drive, once the setting names its
+  new place. Find Missing Tracks finds such files that way first, before
+  it goes by their names. Before the first time plays move, a copy of
+  the play history is kept beside it, as plays-before-moves.db, and
+  before each time 200 tracks or more move at once, another, as
+  plays-before-large-move.db, which the next such time replaces. Both
+  stay until the history is cleared
 - A playlist saved from a queue that takes in a smart playlist's new
   tracks takes them in too, at its end, and goes on doing so while other
   tracks play in the queue. Its row on the Playlists page says so, and

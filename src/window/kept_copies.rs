@@ -66,9 +66,15 @@ pub(crate) struct KeptCopies {
 }
 
 impl KeptCopies {
-    // A scan ended, which read the music folders `whole`, or failed partway
-    pub(super) fn scan_ended(&self, whole: bool) {
+    // A scan ended, which read the music folders `whole`, or failed partway,
+    // and after which the copies of the smart playlists are written, if
+    // it `changed` the library, once it settles, see
+    // `Window::library_settled()`
+    pub(super) fn scan_ended(&self, whole: bool, changed: bool) {
         self.scan_whole.set(whole);
+        if changed {
+            self.smart_pending.set(true);
+        }
     }
 
     // Whether the library is whole, see `Window::library_whole()`, while a
@@ -215,8 +221,9 @@ impl Window {
     // rules pick now, once the library is whole, see `library_whole()`, if
     // they were `asked` to be now or before. After a scan that changed the
     // library, and after the first one, which reads what changed while
-    // Dismas was closed, as the library is whole then, once the renames
-    // are followed, see `library_settled()`
+    // Dismas was closed, as the library is whole then, see
+    // `KeptCopies::scan_ended()`, once the renames are followed, see
+    // `library_settled()`
     pub(super) fn write_smart_copies(&self, asked: bool) {
         // A scan that changed the library can end with another one starting
         // at once, as files changed while it read them, and the write waits
@@ -713,17 +720,20 @@ mod tests {
     fn the_smart_copies_wait_for_a_whole_settled_library() {
         let kept = KeptCopies::default();
         assert!(!kept.smart_due(true, false));
-        kept.scan_ended(false);
-        assert!(!kept.smart_due(true, false));
+        kept.scan_ended(false, true);
+        assert!(!kept.smart_due(false, false));
         // The renames are followed after the scan's end
-        kept.scan_ended(true);
-        assert!(!kept.smart_due(true, true));
+        kept.scan_ended(true, true);
+        assert!(!kept.smart_due(false, true));
         assert!(kept.smart_due(false, false));
         assert!(!kept.smart_due(false, false));
+        // A scan that changed nothing asks for nothing
+        kept.scan_ended(true, false);
+        assert!(!kept.smart_due(false, false));
         // A later scan that failed keeps them waiting for the next one
-        kept.scan_ended(false);
-        assert!(!kept.smart_due(true, false));
-        kept.scan_ended(true);
+        kept.scan_ended(false, true);
+        assert!(!kept.smart_due(false, false));
+        kept.scan_ended(true, false);
         assert!(kept.smart_due(false, false));
     }
 }

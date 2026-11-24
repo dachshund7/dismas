@@ -77,6 +77,7 @@ impl LibraryView {
                     // their favorites' first tracks were moved, see
                     // `Window::favorites_moved()`, in a reload that has no
                     // scan's changes, so nothing else would search again
+                    // for them
                     let favorites_moved = !favorites.moves.is_empty();
                     // Read again here, rather than kept from the other
                     // thread, which would leave out an album marked while
@@ -86,8 +87,7 @@ impl LibraryView {
                         .replace(play_stats::favorite_album_ids());
                     // Read before `show_albums()` takes the flag
                     let changed = this.imp().tracks_changed.get()
-                        || *this.imp().hidden_folders.borrow() != hidden
-                        || favorites_moved;
+                        || *this.imp().hidden_folders.borrow() != hidden;
                     this.imp().hidden_folders.replace(hidden);
                     // Before the albums, which can switch to the page and
                     // give its button the focus, and also when there were
@@ -112,6 +112,9 @@ impl LibraryView {
                     // place for what the handlers look up
                     if changed {
                         this.emit_by_name::<()>("library-changed", &[]);
+                    }
+                    if favorites_moved {
+                        this.emit_by_name::<()>("favorite-albums-moved", &[]);
                     }
                 }
             }

@@ -1030,7 +1030,7 @@ impl Track {
             // sheet
             let entry = sources
                 .zip(path.as_ref())
-                .and_then(|(sources, path)| sources.tracks.get(path));
+                .and_then(|(sources, path)| sources.tracks.as_ref()?.get(path));
             let shown = needs.path.then(|| data.search_path()).flatten();
             let candidate =
                 Candidate {

@@ -287,6 +287,27 @@ fn a_copy_is_kept_before_the_first_move() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// A crash between the commit of the first moves and the rename leaves the
+// first copy under the name it's made in: the next run gives it its name
+#[test]
+fn a_first_copy_left_unnamed_is_named_by_the_next_run() {
+    let dir = test_dir();
+    let mut conn = test_db();
+    heard(&mut conn, "old", NOW - 20, true);
+    heard(&mut conn, "other", NOW - 20, true);
+    run(&mut conn, &dir, &[to("old", "new")]);
+    let (copy, fresh) = (dir.join(COPY), dir.join(format!("{COPY}.tmp")));
+    std::fs::rename(&copy, &fresh).unwrap();
+    run(&mut conn, &dir, &[to("other", "elsewhere")]);
+    assert!(!fresh.exists());
+    let copied =
+        Connection::open_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(totals(&copied, "old"), Some((1, 300, NOW - 20)));
+    assert_eq!(totals(&copied, "other"), Some((1, 300, NOW - 20)));
+    drop(copied);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // Once there's a journal, a large run, as of a music folder moved whole,
 // makes a copy of its own first, which only the next large run replaces;
 // the first copy stays as it was, and Clear the Play History removes both
@@ -330,6 +351,77 @@ fn a_copy_is_kept_before_a_large_run_of_moves() {
     run(&mut conn, &dir, &[to("last-new", "last-newer")]);
     assert_eq!(std::fs::read(&large).unwrap(), before);
     assert!(copy_files(&dir).contains(&large) && copy_files(&dir).contains(&dir.join(COPY)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// A run that fails, as on a full disk, moves nothing and leaves the copies
+// as they were: the one from before the last large run is still the way
+// back from it
+#[test]
+fn a_run_that_fails_leaves_the_copies() {
+    let dir = test_dir();
+    let mut conn = test_db();
+    let fail = |conn: &Connection, on: bool| {
+        conn.execute_batch(if on {
+            "CREATE TRIGGER fail BEFORE UPDATE ON listens
+             BEGIN SELECT RAISE(ABORT, 'full'); END"
+        } else {
+            "DROP TRIGGER fail"
+        })
+        .unwrap();
+    };
+    let fails = |conn: &mut Connection, moves: &[UriMove]| {
+        move_in(conn, &dir, moves, history_generation(), NOW).is_err()
+    };
+    let none_made = |name: &str| !dir.join(format!("{name}.tmp")).exists();
+    heard(&mut conn, "first", NOW - 30, true);
+    // The first move
+    fail(&conn, true);
+    assert!(fails(&mut conn, &[to("first", "first-new")]));
+    assert!(!dir.join(COPY).exists() && none_made(COPY));
+    fail(&conn, false);
+    run(&mut conn, &dir, &[to("first", "first-new")]);
+    // A large one, before any large copy, and after one
+    let olds: Vec<String> = (0..LARGE_RUN).map(|i| format!("old{i}")).collect();
+    for old in &olds {
+        heard(&mut conn, old, NOW - 20, true);
+    }
+    let moves = |from: &str, to_end: &str| -> Vec<UriMove> {
+        olds.iter()
+            .map(|old| to(&format!("{old}{from}"), &format!("{old}{to_end}")))
+            .collect()
+    };
+    let large = dir.join(LARGE_COPY);
+    fail(&conn, true);
+    assert!(fails(&mut conn, &moves("", "-new")));
+    assert!(!large.exists() && none_made(LARGE_COPY));
+    fail(&conn, false);
+    assert_eq!(run(&mut conn, &dir, &moves("", "-new")), LARGE_RUN);
+    let before = std::fs::read(&large).unwrap();
+    fail(&conn, true);
+    assert!(fails(&mut conn, &moves("-new", "-newer")));
+    assert_eq!(std::fs::read(&large).unwrap(), before);
+    assert!(none_made(LARGE_COPY));
+    assert_eq!(totals(&conn, "old0-new"), Some((1, 300, NOW - 20)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// A copy given its name after Clear the Play History started, once the
+// moves were in, is removed, as it has what was cleared; otherwise it
+// takes the place of the one before
+#[test]
+fn a_copy_named_after_a_clearing_is_removed() {
+    let dir = test_dir();
+    let copy = dir.join(LARGE_COPY);
+    let fresh = dir.join(format!("{LARGE_COPY}.tmp"));
+    std::fs::write(&copy, "before").unwrap();
+    std::fs::write(&fresh, "after").unwrap();
+    name_copy(&dir, &fresh, &copy, history_generation());
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "after");
+    assert!(!fresh.exists());
+    std::fs::write(&fresh, "cleared").unwrap();
+    name_copy(&dir, &fresh, &copy, history_generation().wrapping_sub(1));
+    assert!(!copy.exists() && !fresh.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -208,11 +208,40 @@ pub(crate) fn rename_lookups(
     conn: &Connection,
     paths: &[PathBuf],
 ) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
+    #[cfg(test)]
+    if let Some(identities) = TEST_IDENTITIES.with_borrow(Clone::clone) {
+        let identity = |path: &Path| identities.get(path).copied();
+        return query_renamed_to(conn, paths, &identity, &|_: &Path| true);
+    }
     let identity = |path: &Path| {
         let identity = file_status(path).ok()?.identity;
         Some((i64::try_from(identity.inode).ok()?, identity.created?))
     };
     query_renamed_to(conn, paths, &identity, &inodes_last)
+}
+
+// The new paths of the files of `paths` that were renamed, as
+// `renamed_to()` finds them, through `conn`. This blocks
+pub(super) fn renamed_paths(
+    conn: &Connection,
+    paths: &[PathBuf],
+) -> rusqlite::Result<HashSet<PathBuf>> {
+    Ok(rename_lookups(conn, paths)?
+        .into_iter()
+        .filter_map(|(_, lookup)| match lookup {
+            Lookup::Moved(new) => Some(new),
+            _ => None,
+        })
+        .collect())
+}
+
+// In place of the files' inode numbers and creation times, by their paths,
+// on a filesystem whose numbers last, for a test of what a rename changes:
+// a test's files are on tmpfs, whose numbers don't. None, the files' own
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_IDENTITIES: RefCell<Option<HashMap<PathBuf, (i64, i64)>>> =
+        RefCell::default();
 }
 
 // The same, with `identity` giving a file's inode number and creation time

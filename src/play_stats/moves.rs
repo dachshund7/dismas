@@ -27,8 +27,8 @@ const COPY: &str = "plays-before-moves.db";
 // The moves are made without a word, so a wrong one can be found long
 // after, when the first copy is older still; and the journal doesn't put
 // back the favorite recordings and albums. Only the next large run
-// replaces it: were every run to, it would soon be of the file after the
-// large one
+// replaces it, once its moves are in: were every run to, it would soon be
+// of the file after the large one
 const LARGE_COPY: &str = "plays-before-large-move.db";
 
 // How many tracks a run moves for it to be large: more than a tagger
@@ -70,7 +70,7 @@ pub(crate) fn query_stat_uris(conn: &Connection) -> rusqlite::Result<Vec<String>
 // nothing is at the old URIs, as a write empties what searches keep of the
 // stats, see `writes()`. Before the first move, and before each large run
 // since, see `LARGE_COPY`, a copy of the file is made beside it, and
-// nothing moves if it can't be. How many moved
+// nothing moves if it can't be made. How many moved
 pub(crate) fn move_tracks(moves: &[UriMove], generation: u64) -> rusqlite::Result<usize> {
     if moves.is_empty() {
         return Ok(0);
@@ -87,9 +87,10 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> rusqlite::Error + '_ 
 
 // The same, with the copy in `dir`, at `now`. The copy is written under a
 // name of its own first, as `VACUUM INTO` refuses a file that's there, and
-// can't run in a transaction: it's given its name in the move's, once the
-// history is known not to have been cleared meanwhile, which would leave a
-// copy of what was cleared
+// can't run in a transaction; it's given its name once the moves are in,
+// see `name_copy()`, so that a run that fails, as on a full disk, leaves
+// the copy from before the last large run, which is still the way back
+// from it, rather than one of the file as it is
 pub(super) fn move_in(
     conn: &mut Connection,
     dir: &Path,
@@ -104,6 +105,17 @@ pub(super) fn move_in(
         !conn.query_row("SELECT EXISTS (SELECT 1 FROM uri_moves)", [], |row| {
             row.get(0)
         })?;
+    // A crash between the commit of the first moves and the rename left
+    // the copy from before them under the name it's made in, which no
+    // later run would give it, as the first copy is only made while the
+    // journal is empty: then that's the one that's under it now. The runs
+    // are one at a time, so this isn't a copy being made
+    if !journal_empty {
+        let (copy, fresh) = (dir.join(COPY), dir.join(format!("{COPY}.tmp")));
+        if fresh.exists() && !copy.exists() {
+            name_copy(dir, &fresh, &copy, generation);
+        }
+    }
     // Made again while nothing has moved, so that it's of the file as it
     // is before the first move, not as it was at a run that gave up, nor
     // one a clearing of the history couldn't remove; the rename replaces it.
@@ -115,9 +127,9 @@ pub(super) fn move_in(
     } else {
         None
     };
-    let copy = name.map(|name| dir.join(name));
-    let fresh = name.map(|name| dir.join(format!("{name}.tmp")));
-    if let Some(fresh) = &fresh {
+    // The copy, and the file it's made in first
+    let copy = name.map(|name| (dir.join(name), dir.join(format!("{name}.tmp"))));
+    if let Some((_, fresh)) = &copy {
         // A path that isn't UTF-8 would be written under another name, which
         // clearing the history wouldn't find
         let name = fresh
@@ -128,25 +140,59 @@ pub(super) fn move_in(
         std::fs::File::open(fresh)
             .and_then(|file| file.sync_all())
             .map_err(io_error(fresh))?;
+        // In the folder before any move is in the file, so that a crash
+        // after them leaves it, under its own name
+        std::fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(io_error(dir))?;
     }
     conn.set_prepared_statement_cache_capacity(32);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != SCHEMA_VERSION || history_generation() != generation {
-        if let Some(fresh) = &fresh {
+        if let Some((_, fresh)) = &copy {
             let _ = std::fs::remove_file(fresh);
         }
         return Ok(0);
     }
-    if let (Some(fresh), Some(copy)) = (&fresh, &copy) {
-        std::fs::rename(fresh, copy).map_err(io_error(copy))?;
-        std::fs::File::open(dir)
-            .and_then(|dir| dir.sync_all())
-            .map_err(io_error(dir))?;
+    let moved = apply_moves(&tx, moves, now).and_then(|moved| tx.commit().map(|()| moved));
+    if let Some((copy, fresh)) = &copy {
+        match moved {
+            Ok(_) => name_copy(dir, fresh, copy, generation),
+            Err(_) => {
+                let _ = std::fs::remove_file(fresh);
+            }
+        }
     }
-    let moved = apply_moves(&tx, moves, now)?;
-    tx.commit()?;
-    Ok(moved)
+    moved
+}
+
+// Gives the copy made before a run of moves, `fresh`, its name, once they're
+// in: over the one before it, which the run replaces. Clear the Play
+// History can have run since the transaction was over, and removed the
+// copies before this one has its name: it changes the generation before
+// it removes any, so either it removes this one after, or it's removed
+// here, as it has what was cleared. That holds as the runs are one at a
+// time, see `Window::follow_renames()`. A clearing that failed once it had
+// changed the generation removes it too, as removing it was asked for. A
+// crash before the rename leaves the copy under its own name, which a
+// clearing removes; the moves stay in. The next large copy made under it
+// replaces it, and the first copy is given its name by the next run, see
+// `move_in()`. It's too late to give them up, so nothing here fails
+fn name_copy(dir: &Path, fresh: &Path, copy: &Path, generation: u64) {
+    if let Err(e) = std::fs::rename(fresh, copy) {
+        warn!("Unable to keep a copy of the play stats in {copy:?}: {e}");
+    }
+    if let Err(e) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+        warn!("Unable to keep a copy of the play stats in {dir:?}: {e}");
+    }
+    if history_generation() != generation {
+        for path in [copy, fresh] {
+            if let Err(e) = crate::utils::remove_if_exists(path) {
+                warn!("Unable to remove {path:?}: {e}");
+            }
+        }
+    }
 }
 
 // Whether plays.db has anything at the old URIs
