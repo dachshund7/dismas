@@ -549,18 +549,6 @@ pub(crate) fn track_stats(uris: &[String]) -> HashMap<String, TrackStats> {
     }
 }
 
-// The totals of every track heard, by URI: for many tracks, as a library's,
-// one read of them all is quicker than reading them one at a time
-pub(crate) fn all_track_stats() -> HashMap<String, TrackStats> {
-    match with_connection(|conn| query_all_track_stats(conn)) {
-        Ok(stats) => stats,
-        Err(e) => {
-            warn!("Unable to load the play stats of the tracks: {e}");
-            HashMap::new()
-        }
-    }
-}
-
 fn query_all_track_stats(conn: &Connection) -> rusqlite::Result<HashMap<String, TrackStats>> {
     let mut stmt = conn.prepare("SELECT uri, plays, last_played FROM totals")?;
     stmt.query_map([], |row| {
@@ -719,15 +707,8 @@ pub(crate) fn is_favorite_recording(recording: &FavoriteRecording) -> bool {
     })
 }
 
-// The favorite recordings, which Play a Random Work prefers among the
-// recordings of a favorite work
-pub(crate) fn favorite_recordings() -> std::collections::HashSet<FavoriteRecording> {
-    with_connection(|conn| query_favorite_recordings(conn)).unwrap_or_else(|e| {
-        warn!("Unable to load the favorite recordings: {e}");
-        Default::default()
-    })
-}
-
+// The favorite recordings, to check what marking them writes
+#[cfg(test)]
 fn query_favorite_recordings(
     conn: &Connection,
 ) -> rusqlite::Result<std::collections::HashSet<FavoriteRecording>> {

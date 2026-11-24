@@ -1193,12 +1193,12 @@ impl AudioPlayer {
     }
 
     // Logs the listen so far right away: on quitting, which wouldn't wait
-    // for the background, and before a smart playlist or a random pick
-    // reads the play stats, so that the track playing counts. The listen
-    // goes on, as the track can keep playing, as when the smart playlist
-    // was empty: when it ends, it takes the place of the one saved, so
-    // that it's one listen, and a play once. One too short to log yet
-    // keeps what was heard
+    // for the background, and before a smart playlist reads the play
+    // stats, so that the track playing counts. The listen goes on, as the
+    // track can keep playing, as when the smart playlist was empty: when
+    // it ends, it takes the place of the one saved, so that it's one
+    // listen, and a play once. One too short to log yet keeps what was
+    // heard
     pub(crate) fn save_listen(&self) {
         if !self.settings.boolean("keep-play-history") {
             return;

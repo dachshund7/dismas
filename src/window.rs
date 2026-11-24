@@ -299,12 +299,6 @@ mod imp {
         pub(crate) loads: Cell<u32>,
         // What waits for them to be read, in the order asked
         pub(crate) after_loads: RefCell<VecDeque<Deferred>>,
-        // What Play a Random … played last on each page, which it doesn't
-        // play again right away: the album, by its id, the track, by its
-        // URI, and the work, by its key
-        pub(crate) last_random_album: RefCell<Option<String>>,
-        pub(crate) last_random_track: RefCell<Option<String>>,
-        pub(crate) last_random_work: RefCell<Option<String>>,
         // The pages of the pane to go back to, see `PaneHistory`
         pub(crate) pane_history: RefCell<PaneHistory>,
         pub(crate) kept_copies: kept_copies::KeptCopies,
@@ -549,12 +543,6 @@ mod imp {
                     }
                 },
             );
-            // In the album pages' menu, whose item names what the page
-            // shows, see `LibraryView::random_pool()`
-            klass.install_action("win.play-random", None, move |win, _, _| {
-                debug!("Window::win.play-random()");
-                win.play_random();
-            });
             // The rows of the Playlists page show the tracks of a playlist
             // in the pane, without switching to it, or those a smart
             // playlist picks, without playing them; even while tracks are
@@ -900,9 +888,6 @@ mod imp {
                 queue_time_idle: Cell::new(false),
                 loads: Cell::new(0),
                 after_loads: RefCell::default(),
-                last_random_album: RefCell::default(),
-                last_random_track: RefCell::default(),
-                last_random_work: RefCell::default(),
                 hide_focus_after_transition: Cell::new(false),
                 pane_history: RefCell::default(),
                 kept_copies: kept_copies::KeptCopies::default(),

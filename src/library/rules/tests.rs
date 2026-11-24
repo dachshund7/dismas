@@ -643,9 +643,8 @@ fn per_keeps_at_most_so_many_units_of_each_value() {
 
 #[test]
 fn a_unit_whose_length_is_not_known_counts_as_the_others() {
-    // As Play a Random Work counts a recording: a track whose length isn't
-    // known as long as its unit's others on average, and a unit with none
-    // known as long as the median unit
+    // A track whose length isn't known as long as its unit's others on
+    // average, and a unit with none known as long as the median unit
     let unknown = |row: Row| row.with(|row| row.length = None);
     let rows = [
         Row::new("A", 1).with(|row| row.length = Some(100)),
@@ -1485,8 +1484,7 @@ fn page_tracks(
     favorite_works: Option<&HashSet<String>>,
 ) -> BTreeSet<PathBuf> {
     use crate::library::{
-        query_album_tracks, query_matching_tracks, query_search_albums, query_work_recordings,
-        query_works,
+        query_album_tracks, query_search_albums, query_work_recordings, query_works,
     };
 
     match items {
@@ -1498,11 +1496,7 @@ fn page_tracks(
             })
             .map(|(_, path)| path)
             .collect(),
-        LibraryItems::Tracks => query_matching_tracks(conn, filter, &[])
-            .unwrap()
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect(),
+        LibraryItems::Tracks => matching_tracks(conn, filter),
         LibraryItems::Works => query_works(conn, filter, &[])
             .unwrap()
             .into_iter()
@@ -1513,11 +1507,24 @@ fn page_tracks(
     }
 }
 
+// The tracks the filter matches, as the Tracks toggle takes them from the
+// albums the search finds
+fn matching_tracks(conn: &rusqlite::Connection, filter: &TrackFilter) -> BTreeSet<PathBuf> {
+    use crate::library::{query_album_tracks, query_search_albums};
+
+    query_search_albums(conn, filter, &[])
+        .unwrap()
+        .into_keys()
+        .flat_map(|album| query_album_tracks(conn, &album, filter, &[]).unwrap())
+        .map(|(_, path)| path)
+        .collect()
+}
+
 // So that `composer:=` and `performer:=` on a name never find less than
 // picking the composer or the performer, which goes by a key
 #[test]
 fn a_pick_as_a_term_finds_the_tracks_the_pick_finds() {
-    use crate::library::{Counted, query_composers, query_matching_tracks, query_performers};
+    use crate::library::{Counted, query_composers, query_performers};
 
     let (music, mut conn) = scanned_music("saved-picks");
     let all = TrackFilter::default();
@@ -1550,11 +1557,7 @@ fn a_pick_as_a_term_finds_the_tracks_the_pick_finds() {
         assert!(performers.iter().any(|p| p.key == key), "{key}");
     }
     for (filter, rule) in picks {
-        let picked: BTreeSet<PathBuf> = query_matching_tracks(&conn, &filter, &[])
-            .unwrap()
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
+        let picked = matching_tracks(&conn, &filter);
         assert!(!picked.is_empty(), "{rule}");
         assert_eq!(saved_search_tracks(&mut conn, &rule), picked, "{rule}");
     }
@@ -1798,7 +1801,7 @@ fn the_heart_of_the_works_page_and_its_saved_search_agree() {
 // the Works page lists the work with all its recordings
 #[test]
 fn the_searches_of_the_pages_find_the_works_of_the_heart() {
-    use crate::library::{query_matching_tracks, query_works};
+    use crate::library::query_works;
 
     let conn = arranged_partita();
     let filter = TrackFilter {
@@ -1810,11 +1813,7 @@ fn the_searches_of_the_pages_find_the_works_of_the_heart() {
             favorite_works: HashSet::from([favorite.to_string()]),
             ..SearchStats::default()
         });
-        let found: BTreeSet<PathBuf> = query_matching_tracks(&conn, &filter, &[])
-            .unwrap()
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
+        let found = matching_tracks(&conn, &filter);
         assert_eq!(
             found,
             paths(&["/m/violin/01", "/m/piano/01", "/m/pianos/01"]),

@@ -158,106 +158,10 @@ pub(super) fn query_works(
     Ok(works_of_rows(&rows, &mut RecordingDates::new(conn)))
 }
 
-// A work the Works page lists, as Play a Random Work picks from them
-#[derive(Debug)]
-pub(crate) struct WorkCandidate {
-    pub(crate) info: WorkInfo,
-    // The recordings of it that the filter matches, its own and those of
-    // the arrangements listed under it
-    pub(crate) recordings: Vec<RecordingCandidate>,
-    // The tracks of all its recordings, those the filter doesn't match
-    // too, which tell when it was heard last
-    pub(crate) paths: Vec<PathBuf>,
-}
-
-// A recording of a work that Play a Random Work can play
-#[derive(Debug)]
-pub(crate) struct RecordingCandidate {
-    pub(crate) album_id: String,
-    // The work of its first track, by which a favorite recording is kept,
-    // see `play_stats::FavoriteRecording`
-    pub(crate) work_key: String,
-    // Its tracks, in the order of their album
-    pub(crate) paths: Vec<PathBuf>,
-    // Its length in whole seconds, from those of its tracks that are known,
-    // as if the others were as long, or `None` when none is
-    pub(crate) length: Option<u64>,
-    // Whether it's a single movement of the work, in one track or several,
-    // such as an aria of an opera on a recital
-    pub(crate) single_movement: bool,
-    // What it is, if it's all of an arrangement listed under the work, as
-    // in `WorkRecording`
-    pub(crate) arrangement: Option<Arrangement>,
-}
-
-// The works that `works()` lists for the filter, in its order, each with
-// the recordings of it that the filter matches, as `work_recordings()`
-// gives them with its keys; the tracks in the `hidden` folders are left
-// out
-pub(crate) fn work_recording_candidates(
-    filter: &TrackFilter,
-    hidden: &[PathBuf],
-) -> Vec<WorkCandidate> {
-    query_or_default("load the recordings of the works", |conn| {
-        query_work_recording_candidates(conn, filter, hidden)
-    })
-}
-
-pub(super) fn query_work_recording_candidates(
-    conn: &Connection,
-    filter: &TrackFilter,
-    hidden: &[PathBuf],
-) -> rusqlite::Result<Vec<WorkCandidate>> {
-    let rows = query_work_rows(conn, filter, &[], hidden, Lengths::Read)?;
-    Ok(listed_works(&rows, &mut RecordingDates::new(conn))
-        .into_iter()
-        .map(|listed| {
-            let arranged = &listed.info.arrangements;
-            WorkCandidate {
-                recordings: listed
-                    .recordings
-                    .iter()
-                    .filter(|recording| recording.matching)
-                    .map(|recording| recording_candidate(&rows, &recording.rows, arranged))
-                    .collect(),
-                paths: listed
-                    .recordings
-                    .iter()
-                    .flat_map(|recording| &recording.rows)
-                    .map(|&i| rows[i].path.clone())
-                    .collect(),
-                info: listed.info,
-            }
-        })
-        .collect())
-}
-
-// A recording of a work, from its `rows`, with the keys of the
-// arrangements `arranged` under the work
-fn recording_candidate(
-    rows: &[WorkRow],
-    recording: &[usize],
-    arranged: &[String],
-) -> RecordingCandidate {
-    let rows: Vec<&WorkRow> = recording.iter().map(|&i| &rows[i]).collect();
-    let first = rows[0];
-    let known: Vec<u64> = rows.iter().filter_map(|row| row.length).collect();
-    let place = first.order.as_ref().filter(|place| !place.is_empty());
-    RecordingCandidate {
-        album_id: first.album_id.clone(),
-        work_key: first.work.clone(),
-        paths: rows.iter().map(|row| row.path.clone()).collect(),
-        length: units_length(&known, rows.len()),
-        single_movement: place
-            .is_some_and(|place| rows.iter().all(|row| row.order.as_ref() == Some(place))),
-        arrangement: recording_arrangement(&rows, |work| arranged.iter().any(|key| key == work)),
-    }
-}
-
 // How long some tracks are, in whole seconds, from the lengths of those
 // of them that are `known`, as if the others were as long as those on
-// average; none when no length is known. A recording of a work, for Play
-// a Random Work, and a unit of a smart playlist's rule are counted so
+// average; none when no length is known. A unit of a smart playlist's
+// rule is counted so
 pub(crate) fn units_length(known: &[u64], tracks: usize) -> Option<u64> {
     (!known.is_empty()).then(|| known.iter().sum::<u64>() * tracks as u64 / known.len() as u64)
 }
@@ -817,10 +721,9 @@ pub(super) fn query_work_recordings(
         .collect())
 }
 
-// Whether `query_work_rows()` reads the lengths of the tracks, which Play
-// a Random Work weighs the works by, and a smart playlist's rule limits
-// and sorts them by: reading them takes the `fields` of every track, which
-// the Works page doesn't need
+// Whether `query_work_rows()` reads the lengths of the tracks, which a
+// smart playlist's rule limits and sorts them by: reading them takes the
+// `fields` of every track, which the Works page doesn't need
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lengths {
     Read,

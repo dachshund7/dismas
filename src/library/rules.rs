@@ -1052,10 +1052,9 @@ fn dates_by_album(
     .collect()
 }
 
-// How long each unit is, in whole seconds, as Play a Random Work counts a
-// recording: a track whose length isn't known as long as its unit's others
-// on average, and a unit with none known as long as the median unit; none
-// when no unit's length is known
+// How long each unit is, in whole seconds: a track whose length isn't
+// known as long as its unit's others on average, and a unit with none
+// known as long as the median unit; none when no unit's length is known
 fn unit_lengths(found: &[Found]) -> Vec<Option<u64>> {
     let own: Vec<Option<u64>> = found
         .iter()

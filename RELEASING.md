@@ -54,7 +54,7 @@ QA Plan
   - Import and export M3U
   - Restore the queue at startup, resuming paused at the same track and
     position
-  - Smart playlists; Play a Random Album, Track or Work; favorites
+  - Smart playlists; favorites
   - New Smart Playlist: a rule from Examples, one with a mistake, which
     can't be saved; Edit…, Export… and Delete… in its menu; Edit a Copy… of
     Not Heard Lately; Save Search as Smart Playlist… on the Albums and Works

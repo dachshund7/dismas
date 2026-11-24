@@ -96,9 +96,7 @@ Features
   such as an album you rip. The
   [wiki](https://github.com/dachshund7/dismas/wiki/Search-syntax-examples#smart-playlists)
   explains the rules, with more examples.
-- **Favorites:** mark tracks, albums, works and recordings as favorites, and
-  play a random album, track or work, more likely one you haven't heard
-  lately.
+- **Favorites:** mark tracks, albums, works and recordings as favorites.
 - **Queue:** drag tracks to reorder them, or use Alt+Up and Alt+Down. Play
   Next puts a track after the playing one, or after the last movement of the
   work that's playing. Sort the playlist once by album, artist, composer,

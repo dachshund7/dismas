@@ -306,63 +306,6 @@ fn query_search_albums(
     .collect()
 }
 
-// The albums of the grid, by their ids, with the paths of their tracks in
-// their order, without the tracks in the hidden folders
-pub(crate) fn album_track_paths(hidden: &[PathBuf]) -> Vec<(String, Vec<PathBuf>)> {
-    query_or_default("load the tracks of the albums", |conn| {
-        query_album_track_paths(conn, hidden)
-    })
-}
-
-// The title of an album, as `albums()` gives it, without the tracks in the
-// `hidden` folders
-pub(crate) fn album_title(album_id: &str, hidden: &[PathBuf]) -> Option<String> {
-    query_or_default("look up the title of an album", |conn| {
-        use rusqlite::types::Value;
-        let (hidden_sql, hidden_params) = hidden_condition("file", hidden);
-        conn.query_row(
-            &format!("SELECT MAX(album) FROM tracks WHERE album_id = ?{hidden_sql}"),
-            rusqlite::params_from_iter(
-                std::iter::once(Value::Text(album_id.to_owned()))
-                    .chain(hidden_params.into_iter().map(Value::Blob)),
-            ),
-            |row| row.get(0),
-        )
-    })
-}
-
-fn query_album_track_paths(
-    conn: &Connection,
-    hidden: &[PathBuf],
-) -> rusqlite::Result<Vec<(String, Vec<PathBuf>)>> {
-    let (hidden_sql, hidden_params) = hidden_condition("file", hidden);
-    let mut stmt = conn.prepare(&format!(
-        "SELECT album_id, path, disc, track FROM tracks
-         WHERE album_id IS NOT NULL{hidden_sql}
-         ORDER BY album_id"
-    ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
-        let path = path_from_bytes(row.get::<_, Vec<u8>>(1)?);
-        let order = TrackOrder::new(&path, row.get(2)?, row.get(3)?);
-        Ok((row.get::<_, String>(0)?, (order, path)))
-    })?;
-    let mut albums: Vec<(String, Vec<(TrackOrder, PathBuf)>)> = Vec::new();
-    for row in rows {
-        let (id, track) = row?;
-        match albums.last_mut() {
-            Some((last, tracks)) if *last == id => tracks.push(track),
-            _ => albums.push((id, vec![track])),
-        }
-    }
-    Ok(albums
-        .into_iter()
-        .map(|(id, mut tracks)| {
-            tracks.sort_by(|a, b| a.0.cmp(&b.0));
-            (id, tracks.into_iter().map(|(_, path)| path).collect())
-        })
-        .collect())
-}
-
 // The order of the tracks of an album: by disc, and without a disc number
 // by the folder, as the discs of an album are often in folders of their
 // own whose track numbers start again, then by track number, and then by
@@ -417,35 +360,6 @@ fn query_has_tracks_in(conn: &Connection, folders: &[PathBuf]) -> rusqlite::Resu
         }
     }
     Ok(false)
-}
-
-// The tracks the filter matches, as the Tracks toggle takes them from the
-// albums, each with its title, if its tags give one; the tracks in the
-// `hidden` folders are left out
-pub(crate) fn matching_tracks(
-    filter: &TrackFilter,
-    hidden: &[PathBuf],
-) -> Vec<(PathBuf, Option<String>)> {
-    query_or_default("load the tracks the search finds", |conn| {
-        query_matching_tracks(conn, filter, hidden)
-    })
-}
-
-fn query_matching_tracks(
-    conn: &Connection,
-    filter: &TrackFilter,
-    hidden: &[PathBuf],
-) -> rusqlite::Result<Vec<(PathBuf, Option<String>)>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT path, title FROM tracks WHERE album_id IS NOT NULL{}{}",
-        filter.conditions_sql(),
-        hidden_condition("file", hidden).0
-    ))?;
-    stmt.query_map(
-        rusqlite::params_from_iter(filter_values(conn, filter, hidden)?),
-        |row| Ok((path_from_bytes(row.get(0)?), row.get(1)?)),
-    )?
-    .collect()
 }
 
 // The paths of all the tracks of the library, to find where tracks moved,

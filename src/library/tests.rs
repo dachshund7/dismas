@@ -3156,18 +3156,19 @@ fn the_tracks_of_each_album_are_in_their_order() {
         )
         .unwrap();
     }
-    let albums = super::query_album_track_paths(&conn, &[PathBuf::from("/m/Gone")]).unwrap();
+    let gone = [PathBuf::from("/m/Gone")];
+    let all = super::TrackFilter::default();
+    let tracks = |album| {
+        super::query_album_tracks(&conn, album, &all, &gone)
+            .unwrap()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>()
+    };
     let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
-    assert_eq!(
-        albums,
-        [
-            ("a".to_string(), paths(&["/m/A/01.flac", "/m/A/02.flac"])),
-            (
-                "b".to_string(),
-                paths(&["/m/B/1-01.flac", "/m/B/2-01.flac"])
-            ),
-        ]
-    );
+    assert_eq!(tracks("a"), paths(&["/m/A/01.flac", "/m/A/02.flac"]));
+    assert_eq!(tracks("b"), paths(&["/m/B/1-01.flac", "/m/B/2-01.flac"]));
+    assert!(tracks("c").is_empty());
 }
 
 #[test]
@@ -3243,15 +3244,12 @@ fn tracks_without_numbers_are_in_the_order_of_their_names() {
         add(path, "set", Some(track));
     }
 
+    let all = super::TrackFilter::default();
     let names = |album: &str| -> Vec<String> {
-        super::query_album_track_paths(&conn, &[])
+        super::query_album_tracks(&conn, album, &all, &[])
             .unwrap()
-            .into_iter()
-            .find(|(id, _)| id == album)
-            .unwrap()
-            .1
             .iter()
-            .map(|path| path.strip_prefix("/m").unwrap().display().to_string())
+            .map(|(_, path)| path.strip_prefix("/m").unwrap().display().to_string())
             .collect()
     };
     assert_eq!(
@@ -3644,69 +3642,6 @@ fn the_favorite_tracks_are_found_with_the_other_filters() {
         ..Default::default()
     };
     assert!(albums(&filter).is_empty());
-}
-
-#[test]
-fn a_random_track_is_one_the_filter_matches() {
-    let conn = test_db();
-    for (path, album, title, search) in [
-        ("/m/A/01.opus", Some("a"), Some("Sonata"), "bwv 1001"),
-        ("/m/A/02.opus", Some("a"), None, "bwv 1002"),
-        ("/m/B/01.opus", Some("b"), Some("Partita"), "bwv 1004"),
-        ("/m/Gone/01.opus", Some("g"), Some("Gone"), "bwv 1003"),
-        // A file whose tags couldn't be read is in no album
-        ("/m/X/01.opus", None, None, "bwv 1005"),
-    ] {
-        conn.execute(
-            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, title, search)
-                 VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?3, ?4)",
-            rusqlite::params![path.as_bytes(), album, title, search],
-        )
-        .unwrap();
-    }
-    let hidden = [PathBuf::from("/m/Gone")];
-    let tracks = |filter: &super::TrackFilter| {
-        let mut tracks = super::query_matching_tracks(&conn, filter, &hidden)
-            .unwrap()
-            .into_iter()
-            .map(|(path, title)| (path.to_string_lossy().into_owned(), title))
-            .collect::<Vec<_>>();
-        tracks.sort();
-        tracks
-    };
-    let track =
-        |path: &str, title: Option<&str>| (path.to_string(), title.map(ToString::to_string));
-
-    assert_eq!(
-        tracks(&super::TrackFilter::default()),
-        [
-            track("/m/A/01.opus", Some("Sonata")),
-            track("/m/A/02.opus", None),
-            track("/m/B/01.opus", Some("Partita")),
-        ]
-    );
-    // The favorites, alone and with the words of a search
-    let favorites = super::TrackFilter {
-        favorites: Some(super::Favorites::Tracks(
-            ["/m/A/02.opus", "/m/B/01.opus"]
-                .iter()
-                .map(PathBuf::from)
-                .collect(),
-        )),
-        ..Default::default()
-    };
-    assert_eq!(
-        tracks(&favorites),
-        [
-            track("/m/A/02.opus", None),
-            track("/m/B/01.opus", Some("Partita")),
-        ]
-    );
-    let words = super::TrackFilter {
-        query: super::TrackFilter::query("1004"),
-        ..favorites
-    };
-    assert_eq!(tracks(&words), [track("/m/B/01.opus", Some("Partita"))]);
 }
 
 #[test]
@@ -4799,95 +4734,6 @@ fn arrangements_are_listed_under_the_works_they_arrange() {
             ("violin".to_string(), (3, 3)),
         ]
     );
-
-    // Play a Random Work picks from the works as they're listed, each
-    // with the recordings that `work_recordings()` gives for its keys
-    let sorted_paths = |recordings: Vec<(Vec<String>, String, Option<String>)>| {
-        let mut recordings = recordings;
-        recordings.sort();
-        recordings
-    };
-    let strings_of = |paths: &[std::path::PathBuf]| {
-        paths
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-    };
-    for filter in [TrackFilter::default(), trio.clone()] {
-        let candidates = super::query_work_recording_candidates(&conn, &filter, &[]).unwrap();
-        let listed = super::query_works(&conn, &filter, &[]).unwrap();
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|candidate| &candidate.info)
-                .collect::<Vec<_>>(),
-            listed.iter().collect::<Vec<_>>()
-        );
-        for candidate in &candidates {
-            assert_eq!(
-                candidate.recordings.len(),
-                candidate.info.recordings as usize
-            );
-            // The same tracks, of the same works, which are as much
-            // arrangements
-            let expected =
-                super::query_work_recordings(&conn, &candidate.info.keys(), &filter, &[])
-                    .unwrap()
-                    .into_iter()
-                    .map(|recording| {
-                        let arrangement = recording.arrangement.map(|a| a.shown());
-                        (
-                            strings_of(&recording.paths),
-                            recording.work_key,
-                            arrangement,
-                        )
-                    })
-                    .collect();
-            let found = candidate
-                .recordings
-                .iter()
-                .map(|recording| {
-                    let arrangement = recording
-                        .arrangement
-                        .as_ref()
-                        .map(super::Arrangement::shown);
-                    let work_key = recording.work_key.clone();
-                    (strings_of(&recording.paths), work_key, arrangement)
-                })
-                .collect();
-            assert_eq!(
-                sorted_paths(found),
-                sorted_paths(expected),
-                "{}",
-                candidate.info.key
-            );
-        }
-    }
-    let candidates =
-        super::query_work_recording_candidates(&conn, &TrackFilter::default(), &[]).unwrap();
-    let partita = candidates
-        .iter()
-        .find(|candidate| candidate.info.key == "partita")
-        .unwrap();
-    assert_eq!(partita.recordings.len(), 5);
-    // The arrangement on the lute goes with the work, as it's listed
-    // under it
-    assert!(partita.recordings.iter().any(|recording| {
-        recording.work_key == "lute" && strings_of(&recording.paths) == ["/m/violin/03"]
-    }));
-    // The work of a search that only finds an arrangement plays the
-    // arrangement, and the tracks of all its recordings tell when it was
-    // heard
-    let candidates = super::query_work_recording_candidates(&conn, &trio, &[]).unwrap();
-    let [d957] = candidates.as_slice() else {
-        panic!("{candidates:?}");
-    };
-    assert_eq!(d957.info.key, "d957");
-    let [recording] = d957.recordings.as_slice() else {
-        panic!("{d957:?}");
-    };
-    assert_eq!(recording.work_key, "standchen");
-    assert!(d957.paths.len() > recording.paths.len());
 }
 
 #[test]
@@ -5333,96 +5179,6 @@ fn works_are_listed_with_their_recordings() {
             String::new()
         )]
     );
-
-    // The works as Play a Random Work picks from them, each with the
-    // recordings of it that the filter matches
-    let candidates = |filter: &super::TrackFilter| {
-        super::query_work_recording_candidates(&conn, filter, &hidden)
-            .unwrap()
-            .into_iter()
-            .map(|work| {
-                let paths = |paths: &[PathBuf]| {
-                    paths
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                };
-                let recordings = work
-                    .recordings
-                    .iter()
-                    .map(|recording| paths(&recording.paths))
-                    .collect::<Vec<_>>();
-                (work.info.name, recordings, paths(&work.paths))
-            })
-            .collect::<Vec<_>>()
-    };
-    let kdf = strings(&["/m/E/01", "/m/E/02", "/m/E/04", "/m/E/05"]);
-    let goldberg = strings(&["/m/B/01", "/m/B/02", "/m/B/03", "/m/B/04", "/m/E/03"]);
-    let requiem = strings(&["/m/A/01", "/m/A/02", "/m/C/01", "/m/C/02"]);
-    assert_eq!(
-        candidates(&all),
-        [
-            ("Die Kunst der Fuge".to_string(), vec![kdf.clone()], kdf),
-            (
-                "Goldberg Variations".to_string(),
-                vec![
-                    strings(&["/m/B/01", "/m/B/02", "/m/B/03", "/m/B/04"]),
-                    strings(&["/m/E/03"]),
-                ],
-                goldberg
-            ),
-            (
-                "Requiem v B-moll".to_string(),
-                vec![
-                    strings(&["/m/A/01", "/m/A/02"]),
-                    strings(&["/m/C/01", "/m/C/02"])
-                ],
-                requiem.clone()
-            ),
-            (
-                "Stabat Mater".to_string(),
-                vec![strings(&["/m/A/04"])],
-                strings(&["/m/A/04"])
-            ),
-            (
-                "Symphony no. 2".to_string(),
-                vec![strings(&["/m/D/02"])],
-                strings(&["/m/D/02"])
-            ),
-            (
-                "Symphony no. 10".to_string(),
-                vec![strings(&["/m/D/01"])],
-                strings(&["/m/D/01"])
-            ),
-        ]
-    );
-    // Only the recordings the search matches, but the tracks of all of
-    // them, which tell when the work was heard last
-    assert_eq!(
-        candidates(&graduale),
-        [(
-            "Requiem v B-moll".to_string(),
-            vec![strings(&["/m/A/01", "/m/A/02"])],
-            requiem
-        )]
-    );
-    // The recordings that are a single movement of their work: not two
-    // movements, nor the parts of one with another, nor movements whose
-    // places aren't known, nor a whole work
-    let single_movements = super::query_work_recording_candidates(&conn, &all, &hidden)
-        .unwrap()
-        .into_iter()
-        .flat_map(|work| work.recordings)
-        .filter(|recording| recording.single_movement)
-        .map(|recording| {
-            recording
-                .paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(single_movements, [strings(&["/m/E/03"])]);
 }
 
 #[test]
@@ -5468,7 +5224,7 @@ fn export_infos_read_title_artist_and_length() {
 }
 
 #[test]
-fn a_recording_is_as_long_as_its_tracks() {
+fn a_track_is_as_long_as_its_fields_say() {
     let conn = test_db();
     let length = |fields: Option<&str>| -> Option<i64> {
         conn.query_row("SELECT dismas_length(?1)", [fields], |row| row.get(0))
@@ -5479,34 +5235,6 @@ fn a_recording_is_as_long_as_its_tracks() {
     assert_eq!(length(Some("ti\tadagio\nln\t7")), Some(7));
     assert_eq!(length(Some("ti\tadagio\n")), None);
     assert_eq!(length(None), None);
-
-    // A movement whose length isn't known counts as long as the others
-    // of its recording; a recording with no length known has none
-    for (path, album, order, fields) in [
-        ("/m/A/01", "a", "1", Some("ti\tlargo\nln\t100\n")),
-        ("/m/A/02", "a", "2", Some("ln\t200\n")),
-        ("/m/A/03", "a", "3", None),
-        ("/m/B/01", "b", "1", None),
-    ] {
-        conn.execute(
-            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album,
-                                     work_key, work, movement_order, fields)
-                 VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 'w', 'Work', ?3, ?4)",
-            rusqlite::params![path.as_bytes(), album, order, fields],
-        )
-        .unwrap();
-    }
-    let candidates =
-        super::query_work_recording_candidates(&conn, &super::TrackFilter::default(), &[]).unwrap();
-    let [work] = candidates.as_slice() else {
-        panic!("{candidates:?}");
-    };
-    let lengths = work
-        .recordings
-        .iter()
-        .map(|recording| recording.length)
-        .collect::<Vec<_>>();
-    assert_eq!(lengths, [Some(450), None]);
 }
 
 #[test]
@@ -5716,8 +5444,7 @@ fn a_work_played_again_on_an_album_is_split_only_by_another_date_or_other_perfor
         assert_eq!(found, wanted, "{keys:?}");
     }
 
-    // The rows count them, as Play a Random Work picks from them; the
-    // arrangement is listed under the work
+    // The rows count them; the arrangement is listed under the work
     let mut works = super::query_works(&conn, &all, &[])
         .unwrap()
         .into_iter()
@@ -5730,16 +5457,6 @@ fn a_work_played_again_on_an_album_is_split_only_by_another_date_or_other_perfor
         .collect::<Vec<_>>();
     wanted.sort();
     assert_eq!(works, wanted);
-    let candidates = super::query_work_recording_candidates(&conn, &all, &[]).unwrap();
-    assert_eq!(candidates.len(), wanted.len());
-    for candidate in &candidates {
-        assert_eq!(
-            candidate.recordings.len(),
-            candidate.info.recordings as usize,
-            "{}",
-            candidate.info.key
-        );
-    }
 }
 
 // The queue's search reads what the library keeps of the tracks, and of

@@ -170,6 +170,12 @@ All notable changes to this project will be documented in this file.
 
 ### Removed
 
+- Play a Random Album, Track and Work, in the menu of the Albums and
+  Works pages. A smart playlist plays one instead, such as A random album
+  in Examples, pick:shuffle limit:1 by:whole-album, which is more likely
+  to pick one you haven't heard lately, and can start from Save Search as
+  Smart Playlist… to pick from what the page shows
+
 ## [2026.11.2] - 2026-11-09
 
 ### Added

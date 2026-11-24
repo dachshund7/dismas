@@ -416,18 +416,6 @@ pub(crate) fn weight(stats: impl Iterator<Item = TrackStats> + Clone, now: i64) 
     freshness(age) * favorite(plays)
 }
 
-// The position of one of the weights, picked at random, each the more
-// likely the more weight it has: the one whose key would come first in
-// `shuffled_order()`
-pub(crate) fn weighted_pick(weights: &[f64], rng: &mut (impl Rng + ?Sized)) -> Option<usize> {
-    weights
-        .iter()
-        .map(|weight| weighted_key(*weight, rng))
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(pos, _)| pos)
-}
-
 // A random key for a weight, larger the more weight it has: of weights a
 // and b, a's key is the larger with a probability of a / (a + b). It's
 // Efraimidis and Spirakis's key, u^(1/w) for a random u in (0, 1],
@@ -1281,15 +1269,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pick_is_as_likely_as_its_weight() {
+    fn a_key_is_the_larger_as_often_as_its_weight() {
         let mut rng = seeded(7);
-        let mut picked = [0; 2];
+        let mut larger = 0;
         for _ in 0..11_000 {
-            picked[weighted_pick(&[1.0, 0.1], &mut rng).unwrap()] += 1;
+            if weighted_key(1.0, &mut rng) > weighted_key(0.1, &mut rng) {
+                larger += 1;
+            }
         }
         // About ten to one
-        assert!((9_500..=10_500).contains(&picked[0]), "{picked:?}");
-        assert_eq!(weighted_pick(&[], &mut rng), None);
+        assert!((9_500..=10_500).contains(&larger), "{larger}");
     }
 
     #[test]

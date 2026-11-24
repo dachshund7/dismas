@@ -302,8 +302,8 @@ impl From<rusqlite::types::Value> for Param {
 // `TrackFilter::conditions()`: the one evaluator of the search syntax, as
 // the queue's search uses. A NULL for an argument the search doesn't need
 // saves reading it. And `dismas_length(fields)`, a track's length in whole
-// seconds from its `fields`, or NULL when it's unknown, which Play a
-// Random Work weighs the works by, without a column of its own
+// seconds from its `fields`, or NULL when it's unknown, which a smart
+// playlist's rule limits and sorts by, without a column of its own
 pub(super) fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::{functions::FunctionFlags, types::ValueRef};
 

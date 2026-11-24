@@ -189,7 +189,6 @@ impl Window {
         self.update_queue_actions();
         for action in [
             "win.select-playlist",
-            "win.play-random",
             "win.new-playlist",
             "win.rename-playlist",
             "win.delete-playlist",

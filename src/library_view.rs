@@ -81,8 +81,7 @@ impl LibraryPage {
 
 // What the page shows and takes: whole albums; the albums of which only the
 // tracks the search matches are taken, with the Tracks toggle on; or the
-// works. The title, the heart, Play a Random … and the selection's label
-// name it
+// works. The title, the heart and the selection's label name it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryItems {
     Albums,
@@ -145,19 +144,6 @@ pub(crate) fn search_rule(
         parts.push(Query::has(Field::Work));
     }
     Some(Query::rule_of_all(&parts, by))
-}
-
-// What Play a Random … picks from on the page shown, see
-// `LibraryView::random_pool()`: on the Albums page, the albums with a track
-// the filter matches, which play whole, or with the Tracks toggle on, the
-// tracks the filter matches; on the Works page, the works listed for the
-// filter, and the recordings of them that it matches
-pub(crate) struct RandomPool {
-    pub(crate) items: LibraryItems,
-    pub(crate) filter: TrackFilter,
-    // Whether the heart is on, which only the Works page leaves out of the
-    // filter, as it shows only the favorite works
-    pub(crate) favorites_only: bool,
 }
 
 // The albums dragged from the grid, with the words of the search each was
@@ -251,9 +237,6 @@ mod imp {
         pub(crate) page: Cell<LibraryPage>,
         #[property(get)]
         pub(crate) has_works: Cell<bool>,
-        // The section of the main menu with Play a Random …, whose item
-        // names what the page shows, and Save Search as Smart Playlist…
-        pub(crate) page_menu: gio::Menu,
         // The step the covers of the grid and of the works are zoomed to,
         // which the cells follow
         #[property(get)]
@@ -443,7 +426,6 @@ mod imp {
             if self.favorites_button.is_active() {
                 obj.update_album_matches();
             }
-            obj.update_random_item();
         }
     }
 
@@ -460,15 +442,16 @@ mod imp {
 
             self.zoom_row.set_action_prefix("library");
             let obj = self.obj();
-            obj.update_random_item();
-            self.page_menu.append(
+            // The section of the main menu for the album pages
+            let page_menu = gio::Menu::new();
+            page_menu.append(
                 Some(&i18n("Save Search as S_mart Playlist…")),
                 Some("library.save-search"),
             );
             crate::utils::setup_primary_menu_button(
                 &self.menu_button,
                 Some(&self.zoom_row),
-                Some(self.page_menu.upcast_ref()),
+                Some(page_menu.upcast_ref()),
             );
 
             obj.setup_grid();
@@ -1520,36 +1503,11 @@ impl LibraryView {
         }
     }
 
-    // What Play a Random … picks from: what the search, the composer and
-    // the performer picked, and the heart ask for on the page shown, as
-    // the grid and the works are searched with it, rather than what the
-    // page shows, which is still the other page's just after a page switch
-    pub(crate) fn random_pool(&self) -> RandomPool {
-        RandomPool {
-            items: self.items(),
-            filter: self.wanted_filter(),
-            favorites_only: self.imp().favorites_button.is_active(),
-        }
-    }
-
-    // Names what Play a Random … plays on the page shown, the first item of
-    // its section
-    fn update_random_item(&self) {
-        let label = match self.items() {
-            LibraryItems::Albums => i18n("Play a _Random Album"),
-            LibraryItems::Tracks => i18n("Play a _Random Track"),
-            LibraryItems::Works => i18n("Play a _Random Work"),
-        };
-        let menu = &self.imp().page_menu;
-        if menu.n_items() > 0 {
-            menu.remove(0);
-        }
-        menu.insert(0, Some(&label), Some("win.play-random"));
-    }
-
     // The rule of Save Search as Smart Playlist…, see `search_rule()`: what
     // the search, the composer and the performer picked, and the heart ask
-    // for now, on the page shown, as for Play a Random …
+    // for now, on the page shown, as the grid and the works are searched
+    // with them, rather than what the page shows, which is still the other
+    // page's just after a page switch
     fn saved_search_rule(&self) -> Option<String> {
         let imp = self.imp();
         let composer = imp.composer.borrow();
