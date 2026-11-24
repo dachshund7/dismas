@@ -314,6 +314,9 @@ mod imp {
         // The albums matching the search, if there is one, with the
         // number of their tracks that match it and the number of all of them
         pub(crate) search_matches: RefCell<Option<HashMap<String, (u32, u32)>>>,
+        // The last search of the albums asked for, by a number that goes
+        // up, see `update_album_matches()`
+        pub(crate) album_search: Cell<u64>,
         // The words of the search, and the composer and the performer, that
         // the matches are for
         pub(crate) search_filter: RefCell<TrackFilter>,
@@ -1414,15 +1417,21 @@ impl LibraryView {
         self.update_album_matches();
     }
 
-    // Looks for the albums of the search, see `update_search`
+    // Looks for the albums of the search, see `update_search`. Each search
+    // has a number, as two for the same filter can find other albums, as
+    // when a favorite was marked and then unmarked meanwhile, and only the
+    // last one's matches are shown
     fn update_album_matches(&self) {
+        let imp = self.imp();
+        let number = imp.album_search.get().wrapping_add(1);
+        imp.album_search.set(number);
         let filter = self.wanted_filter();
         if filter.is_empty() {
             self.set_search_matches(TrackFilter::default(), None);
             return;
         }
 
-        let hidden = self.imp().hidden_folders.borrow().clone();
+        let hidden = imp.hidden_folders.borrow().clone();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = this)]
             self,
@@ -1437,7 +1446,7 @@ impl LibraryView {
                 };
 
                 // Results for an older search arriving late
-                if this.wanted_filter() != filter {
+                if this.imp().album_search.get() != number || this.wanted_filter() != filter {
                     return;
                 }
                 this.set_search_matches(filter, Some(matches));
