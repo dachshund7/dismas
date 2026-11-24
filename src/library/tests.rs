@@ -6280,17 +6280,11 @@ fn a_renamed_file_is_found_by_its_identity() {
                    identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
                    lasting: bool|
      -> Vec<Lookup> {
-        super::seen::query_renamed_to(
-            &conn,
-            paths,
-            &[PathBuf::from("/")],
-            identity,
-            &|_: &Path| lasting,
-        )
-        .unwrap()
-        .into_iter()
-        .map(|(_, lookup)| lookup)
-        .collect()
+        super::seen::query_renamed_to(&conn, paths, None, identity, &|_: &Path| lasting)
+            .unwrap()
+            .into_iter()
+            .map(|(_, lookup)| lookup)
+            .collect()
     };
     assert_eq!(
         lookups(&paths, &identity, true),
@@ -6332,7 +6326,8 @@ fn a_renamed_file_is_found_by_its_identity() {
     seen(&lone, Some(13), Some(100));
     assert_eq!(lookups(&[lone], &twelve, true), [Lookup::NoneHasIt]);
     // Not in a music folder now, as one taken out since, whose row is from
-    // when it was
+    // when it was, or the music folder moved whole: the playlists follow
+    // it, as above, and the play stats don't
     let outside =
         super::seen::rename_lookups(&conn, std::slice::from_ref(&old), &[dir.join("music")])
             .unwrap();

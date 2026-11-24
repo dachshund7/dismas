@@ -161,9 +161,9 @@ impl Window {
 
     // After a scan that changed the library, and after the first of a
     // session, the tracks of the queue and of the saved playlists whose
-    // files were renamed or moved within the music folders follow them,
-    // and then their play stats and favorites, see `move_renamed_stats()`,
-    // by what the library knows of the files, see
+    // files were renamed or moved into the music folders follow them, and
+    // then their play stats and favorites, of those moved within them, see
+    // `move_renamed_stats()`, by what the library knows of the files, see
     // `library::renamed_to()`, which is sure, rather than by their names,
     // which Find Missing Tracks guesses by when it's asked: in their files,
     // their orders from before a shuffle, their resume points, and for the
@@ -308,7 +308,6 @@ impl Window {
             .chain(playlists::names())
             .filter(|name| *name != selected)
             .collect();
-        let within = library::music_folder_paths();
         let (playlists, moved) = gio::spawn_blocking(move || {
             let mut gone: HashSet<PathBuf> = queue_paths
                 .into_iter()
@@ -326,7 +325,7 @@ impl Window {
                 }
             }
             let gone: Vec<PathBuf> = gone.into_iter().collect();
-            (playlists, library::renamed_to(&gone, &within))
+            (playlists, library::renamed_to(&gone))
         })
         .await
         .ok()?;
@@ -461,7 +460,7 @@ async fn find_moved(paths: Vec<PathBuf>) -> HashMap<PathBuf, PathBuf> {
     }
     let music_folders = library::music_folder_paths();
     gio::spawn_blocking(move || {
-        let mut moved = library::renamed_to(&paths, &music_folders);
+        let mut moved = library::renamed_to(&paths);
         let rest: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| !moved.contains_key(path))

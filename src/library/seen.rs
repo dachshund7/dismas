@@ -124,7 +124,7 @@ fn inodes_last(_path: &Path) -> bool {
 }
 
 // Where the files of the tracks at `paths` went, by the old paths, for the
-// tracks whose files are gone and were renamed or moved within the music
+// tracks whose files are gone and were renamed or moved into the music
 // folders: the file of a single track the library has now has the same
 // inode number and creation time as the gone one had, both known, and
 // still has them, on a filesystem whose numbers last, see
@@ -135,6 +135,13 @@ fn inodes_last(_path: &Path) -> bool {
 // library's tracks, so a file that now has a sheet in its tags, whose
 // tracks are under it, isn't taken for it. None when the library can't be
 // read. This blocks.
+//
+// The old path needn't be in a music folder now, as after the music
+// folder was moved whole and the setting changed with it: the playlists
+// and Find Missing Tracks follow it, where the library's row at it can be
+// from before another file was there, which a playlist would then get in
+// place of a track it had lost anyway. The play stats aren't followed so,
+// see `rename_lookups()`.
 //
 // A copy that keeps the inode number and the creation time, as a Btrfs or
 // LVM snapshot or a ZFS clone does, is taken for the file when it's the
@@ -148,8 +155,8 @@ fn inodes_last(_path: &Path) -> bool {
 // two copies give `Lookup::Several`, which moves nothing; and the copy
 // holds the same music, whose stats are added to its own, with the moves
 // kept in plays.db's journal
-pub(crate) fn renamed_to(paths: &[PathBuf], within: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
-    with_connection(|conn| rename_lookups(conn, paths, within)).map_or_else(
+pub(crate) fn renamed_to(paths: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
+    with_connection(|conn| lookups_of(conn, paths, None)).map_or_else(
         |e| {
             warn!("Unable to look up the renamed files: {e}");
             HashMap::new()
@@ -171,9 +178,7 @@ pub(crate) fn renamed_to(paths: &[PathBuf], within: &[PathBuf]) -> HashMap<PathB
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
     Moved(PathBuf),
-    // Not in a music folder now: the library's row at it is from when it
-    // was, as from a folder taken out since, and another file can have
-    // been there since, whose stats aren't the file's that was
+    // Not in a music folder now, for the play stats, see `rename_lookups()`
     OutsideMusicFolders,
     // The library has no row at its path, or one without an inode number
     // and a creation time past 0
@@ -193,13 +198,25 @@ pub(crate) enum Lookup {
     NotLasting(PathBuf),
 }
 
-// The lookups of `paths`, as `renamed_to()` makes them, of the gone files
-// that were in one of the music folders `within`, through `conn`, which
-// can be a copy of the library's opened as it is. This blocks
+// The lookups of `paths`, as `renamed_to()` makes them, for the play
+// stats: only of the gone files that are in one of the music folders
+// `within`. The library's row at a path outside them is from when it was
+// in one, as a folder taken out since, and another file can have been
+// there since, whose stats a move would add to another file's, where they
+// couldn't be told apart again. Through `conn`, which can be a copy of the
+// library's opened as it is. This blocks
 pub(crate) fn rename_lookups(
     conn: &Connection,
     paths: &[PathBuf],
     within: &[PathBuf],
+) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
+    lookups_of(conn, paths, Some(within))
+}
+
+fn lookups_of(
+    conn: &Connection,
+    paths: &[PathBuf],
+    within: Option<&[PathBuf]>,
 ) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
     let identity = |path: &Path| {
         let identity = file_status(path).ok()?.identity;
@@ -209,14 +226,14 @@ pub(crate) fn rename_lookups(
 }
 
 // The same, with `identity` giving a file's inode number and creation time
-// now, and `lasting` whether its filesystem's numbers last. The lookups in
-// the library come first, as a playlist and plays.db can keep many paths
-// that are gone for good, and looking at a file can be slow on a drive
-// that's away
+// now, and `lasting` whether its filesystem's numbers last; anywhere
+// without `within`. The lookups in the library come first, as a playlist
+// and plays.db can keep many paths that are gone for good, and looking at
+// a file can be slow on a drive that's away
 pub(super) fn query_renamed_to(
     conn: &Connection,
     paths: &[PathBuf],
-    within: &[PathBuf],
+    within: Option<&[PathBuf]>,
     identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
     lasting: &dyn Fn(&Path) -> bool,
 ) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
@@ -230,7 +247,7 @@ pub(super) fn query_renamed_to(
     let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
     let mut lookups = Vec::new();
     for path in paths {
-        if !within.iter().any(|folder| path.starts_with(folder)) {
+        if within.is_some_and(|within| !within.iter().any(|folder| path.starts_with(folder))) {
             lookups.push((path.clone(), Lookup::OutsideMusicFolders));
             continue;
         }

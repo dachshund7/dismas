@@ -598,9 +598,10 @@ fn on_several_discs(tracks: &[(Option<i64>, PathBuf)]) -> bool {
 }
 
 // The lookups of plays.db's `uris` that aren't the library's tracks, see
-// `renamed_to()`, which decide, with the music folders `within`; leaving
-// the library's tracks out first only spares looking up the most. Through
-// `conn`, which can be a copy of the library's. This blocks
+// `seen::rename_lookups()`, which decide, with the music folders
+// `within`; leaving the library's tracks out first only spares looking up
+// the most. Through `conn`, which can be a copy of the library's. This
+// blocks
 pub(crate) fn stat_lookups(
     conn: &Connection,
     uris: &[String],

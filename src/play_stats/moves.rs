@@ -4,7 +4,7 @@
 //! The play stats and the favorites of a track whose file was renamed or
 //! moved within the music folders follow it to its new URI, see
 //! `move_tracks()`, by what the library knows of the file, see
-//! `library::renamed_to()`. plays.db can't be read again from anywhere,
+//! `library::stat_moves()`. plays.db can't be read again from anywhere,
 //! so before the first move a copy of it is kept beside it, and each run
 //! of moves is written in a journal, `uri_moves`, with what each side had
 //! before. A move is a rewrite in place: the rows keep their numbers, which
