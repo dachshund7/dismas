@@ -73,6 +73,11 @@ impl LibraryView {
                 .unwrap_or_default();
                 if this.imp().reload_generation.get() == generation {
                     play_stats::update_favorite_albums(&favorites);
+                    // Albums whose ids changed with their folders, after
+                    // their favorites' first tracks were moved, see
+                    // `Window::favorites_moved()`, in a reload that has no
+                    // scan's changes, so nothing else would search again
+                    let favorites_moved = !favorites.moves.is_empty();
                     // Read again here, rather than kept from the other
                     // thread, which would leave out an album marked while
                     // the albums were read
@@ -81,7 +86,8 @@ impl LibraryView {
                         .replace(play_stats::favorite_album_ids());
                     // Read before `show_albums()` takes the flag
                     let changed = this.imp().tracks_changed.get()
-                        || *this.imp().hidden_folders.borrow() != hidden;
+                        || *this.imp().hidden_folders.borrow() != hidden
+                        || favorites_moved;
                     this.imp().hidden_folders.replace(hidden);
                     // Before the albums, which can switch to the page and
                     // give its button the focus, and also when there were
@@ -93,6 +99,9 @@ impl LibraryView {
                     // Also when the albums are the same, and the grid keeps
                     // them
                     this.apply_favorite_albums();
+                    if favorites_moved {
+                        this.favorite_album_matches_changed();
+                    }
                     this.set_pickers_available(has_composers, has_performers);
                     // The works are read again, as the tracks or the hidden
                     // folders can have changed

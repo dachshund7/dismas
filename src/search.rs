@@ -232,6 +232,24 @@ impl SearchFilter {
         }
         self.changed(gtk::FilterChange::Different);
     }
+
+    // The library changed, as after a scan, or the favorite albums' ids
+    // moved with their folders: a search that needs what the library keeps
+    // of the tracks reads it again, with the works it lists under others,
+    // so that it finds what the album pages' searches find. Otherwise it
+    // would keep them until the search is typed again after plays.db
+    // changed, see `QueueSources::cover()`
+    pub(crate) fn library_changed(&self) {
+        let imp = self.imp();
+        let Some(needs) = imp.query.borrow().as_ref().map(Query::needs) else {
+            return;
+        };
+        if !needs.library_entry() {
+            return;
+        }
+        imp.sources.replace(Some(QueueSources::read(&needs)));
+        self.changed(gtk::FilterChange::Different);
+    }
 }
 
 // How long a problem waits after the field changes before it shows, so

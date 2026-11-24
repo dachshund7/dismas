@@ -622,11 +622,15 @@ impl Window {
         // in a folder that's hidden, see `setup_more_button()`. Once the
         // albums are read again, not when the scan finishes, as the folders
         // hidden are those of the last reload, which the menu's lookups
-        // take, and a scan of a drive just plugged in can change nothing
+        // take, and a scan of a drive just plugged in can change nothing.
+        // The queue's search reads what it needs of the library again too
         library_view.connect_library_changed(clone!(
             #[weak(rename_to = win)]
             self,
-            move |_| win.refresh_more_menu()
+            move |_| {
+                win.refresh_more_menu();
+                win.imp().queue_filter.library_changed();
+            }
         ));
 
         // The search entry takes Esc, so the window doesn't get it. With

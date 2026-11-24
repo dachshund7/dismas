@@ -543,7 +543,9 @@ mod imp {
                     // library can find them now, or no longer. It comes
                     // after `scan-finished`, once the albums are read,
                     // and also before a scan, which shows the folders
-                    // first
+                    // first. Also when favorite albums moved to the new
+                    // ids of their folders, which the first reload after
+                    // a scan can't see yet
                     Signal::builder("library-changed").build(),
                 ]
             });
@@ -1628,12 +1630,7 @@ impl LibraryView {
             }
         }
         self.apply_favorite_albums();
-        // The albums the heart shows changed
-        if !self.search_favorites_changed(|needs| needs.favorite_albums)
-            && self.heart_filters(LibraryItems::Albums)
-        {
-            self.update_album_matches();
-        }
+        self.favorite_album_matches_changed();
         if !favorite {
             return;
         }
@@ -1657,6 +1654,17 @@ impl LibraryView {
                 ..Default::default()
             });
         });
+    }
+
+    // The favorite albums changed, marked or unmarked, or moved to new ids
+    // with their folders: a search for them finds them anew, and so does
+    // the heart on the albums
+    pub(super) fn favorite_album_matches_changed(&self) {
+        if !self.search_favorites_changed(|needs| needs.favorite_albums)
+            && self.heart_filters(LibraryItems::Albums)
+        {
+            self.update_album_matches();
+        }
     }
 
     // Shows the hearts of the favorite albums of the grid
