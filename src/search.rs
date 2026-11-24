@@ -29,7 +29,11 @@ use crate::{
 };
 
 // What a search of the queue needs that its tracks don't have, read when a
-// search needs it, see `Needs`
+// search needs it, see `Needs`, in parts that are each read again only
+// once they're out of date: the play stats once plays.db was written to,
+// as it is each time a listen is saved, and what the library keeps of the
+// tracks once the library changed. Each key typed, or each listen, would
+// otherwise read all the tracks of the library again, on the main thread
 #[derive(Debug, Default)]
 pub(crate) struct QueueSources {
     // From plays.db, by URI
@@ -43,50 +47,81 @@ pub(crate) struct QueueSources {
     // without reading the library again
     listings: WorkListings,
     pub(crate) favorite_works: HashSet<String>,
-    // What they were read for, and plays.db's `writes()` then
+    // What the stats were read for, and plays.db's `writes()` then
     needs: Needs,
     writes: u64,
+    // Whether `tracks` and `listings` were read since the library last
+    // changed
+    has_tracks: bool,
+    has_listings: bool,
 }
 
 impl QueueSources {
+    // As a search that needs `needs` reads them, first
+    #[cfg(test)]
     fn read(needs: &Needs) -> Self {
-        let writes = play_stats::writes();
-        let stats = play_stats::search_stats(needs);
-        let (tracks, listings) = if needs.library_entry() {
-            let listings = needs
-                .favorite_works
-                .then(library::work_listings)
-                .unwrap_or_default();
-            (library::track_entries(), listings)
-        } else {
-            Default::default()
-        };
-        Self::of(stats, tracks, listings, *needs, writes)
+        let mut sources = Self::default();
+        sources.update(needs);
+        sources
     }
 
-    // The sources of a search of `query` once the library changed, read
-    // again when it needs what the library keeps of the tracks, see
-    // `SearchFilter::library_changed()`; none when it doesn't
-    fn read_after_library_change(query: Option<&Query>) -> Option<Self> {
-        let needs = query?.needs();
-        needs.library_entry().then(|| Self::read(&needs))
-    }
-
-    fn of(
-        stats: SearchStats,
-        tracks: HashMap<PathBuf, TrackEntry>,
-        listings: WorkListings,
-        needs: Needs,
-        writes: u64,
-    ) -> Self {
-        Self {
-            favorite_works: listings.widen(&stats.favorite_works),
-            stats,
-            tracks,
-            listings,
-            needs,
-            writes,
+    // Reads what a search that needs `needs` lacks of them, or has out of
+    // date; what it has, and what it doesn't need, stay
+    fn update(&mut self, needs: &Needs) {
+        if !self.stats_cover(needs, play_stats::writes()) {
+            self.read_stats(*needs);
         }
+        if needs.library_entry() && !self.has_tracks {
+            self.tracks = library::track_entries();
+            self.has_tracks = true;
+        }
+        if needs.favorite_works && !self.has_listings {
+            self.listings = library::work_listings();
+            self.has_listings = true;
+            self.widen();
+        }
+    }
+
+    // Whether the stats have what a search that needs `needs` reads, as
+    // they were read, with plays.db at `writes`
+    fn stats_cover(&self, needs: &Needs, writes: u64) -> bool {
+        let read = &self.needs;
+        (!needs.stats || read.stats)
+            && (!needs.listens || read.listens)
+            && (!needs.favorites || read.favorites)
+            && (!needs.favorite_albums || read.favorite_albums)
+            && (!needs.favorite_works || read.favorite_works)
+            && self.writes == writes
+    }
+
+    // Reads the stats that `needs` asks for, with the number of plays.db's
+    // writes taken first, as what's read after it is at least as new
+    fn read_stats(&mut self, needs: Needs) {
+        self.writes = play_stats::writes();
+        self.stats = play_stats::search_stats(&needs);
+        self.needs = needs;
+        self.widen();
+    }
+
+    fn widen(&mut self) {
+        self.favorite_works = self.listings.widen(&self.stats.favorite_works);
+    }
+
+    // The library changed, as after a scan, or the favorite albums' ids
+    // moved with their folders: what it keeps of the tracks is read again,
+    // now for a search of `query` that needs it, and otherwise once one
+    // does, rather than taken from before the change. Whether it was read
+    // again now
+    fn library_changed(&mut self, query: Option<&Query>) -> bool {
+        self.tracks = HashMap::new();
+        self.listings = WorkListings::default();
+        self.has_tracks = false;
+        self.has_listings = false;
+        let Some(needs) = query.map(Query::needs).filter(Needs::library_entry) else {
+            return false;
+        };
+        self.update(&needs);
+        true
     }
 
     // As `read()` reads them, from the library of `tracks` and `listings`
@@ -96,22 +131,16 @@ impl QueueSources {
         tracks: HashMap<PathBuf, TrackEntry>,
         listings: WorkListings,
     ) -> Self {
-        Self::of(stats, tracks, listings, Needs::default(), 0)
-    }
-
-    // Whether they have what a search that needs `needs` reads, as they
-    // were read, with plays.db at `writes`: each key typed would otherwise
-    // read all the tracks of the library again, and all their play stats,
-    // on the main thread
-    fn cover(&self, needs: &Needs, writes: u64) -> bool {
-        let read = &self.needs;
-        (!needs.library_entry() || read.library_entry())
-            && (!needs.stats || read.stats)
-            && (!needs.listens || read.listens)
-            && (!needs.favorites || read.favorites)
-            && (!needs.favorite_albums || read.favorite_albums)
-            && (!needs.favorite_works || read.favorite_works)
-            && self.writes == writes
+        let mut sources = Self {
+            stats,
+            tracks,
+            listings,
+            has_tracks: true,
+            has_listings: true,
+            ..Default::default()
+        };
+        sources.widen();
+        sources
     }
 }
 
@@ -160,11 +189,9 @@ mod imp {
                 .filter(|query| !query.matches_all())
                 .map(|query| query.at(&context));
             let sources = query.as_ref().map(|query| {
-                let needs = query.needs();
-                match self.sources.take() {
-                    Some(sources) if sources.cover(&needs, play_stats::writes()) => sources,
-                    _ => QueueSources::read(&needs),
-                }
+                let mut sources = self.sources.take().unwrap_or_default();
+                sources.update(&query.needs());
+                sources
             });
             self.sources.replace(sources);
 
@@ -234,24 +261,23 @@ impl SearchFilter {
         }
         // What the library keeps of the tracks stays the same
         if let Some(sources) = imp.sources.borrow_mut().as_mut() {
-            sources.writes = play_stats::writes();
-            sources.stats = play_stats::search_stats(&sources.needs);
-            sources.favorite_works = sources.listings.widen(&sources.stats.favorite_works);
+            sources.read_stats(sources.needs);
         }
         self.changed(gtk::FilterChange::Different);
     }
 
-    // The library changed, as after a scan, or the favorite albums' ids
-    // moved with their folders: a search that needs what the library keeps
-    // of the tracks reads it again, with the works it lists under others,
-    // so that it finds what the album pages' searches find. Otherwise it
-    // would keep them until the search is typed again after plays.db
-    // changed, see `QueueSources::cover()`
+    // The library changed: a search that needs what the library keeps of
+    // the tracks reads it again, with the works it lists under others, so
+    // that it finds what the album pages' searches find, see
+    // `QueueSources::library_changed()`
     pub(crate) fn library_changed(&self) {
         let imp = self.imp();
-        let read = QueueSources::read_after_library_change(imp.query.borrow().as_ref());
-        if let Some(sources) = read {
-            imp.sources.replace(Some(sources));
+        let read = imp
+            .sources
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|sources| sources.library_changed(imp.query.borrow().as_ref()));
+        if read {
             self.changed(gtk::FilterChange::Different);
         }
     }
@@ -413,9 +439,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sources_read_serve_the_searches_that_need_as_much() {
+    fn the_stats_read_serve_the_searches_that_need_as_much() {
         let read = Needs {
-            added: true,
             stats: true,
             ..Needs::default()
         };
@@ -424,18 +449,19 @@ mod tests {
             writes: 7,
             ..QueueSources::default()
         };
-        assert!(sources.cover(&read, 7));
-        // Less, or the same with words to look for too
-        assert!(sources.cover(&Needs::default(), 7));
-        assert!(sources.cover(
+        assert!(sources.stats_cover(&read, 7));
+        // Less, or the same with words to look for too, or the library
+        assert!(sources.stats_cover(&Needs::default(), 7));
+        assert!(sources.stats_cover(
             &Needs {
                 search_key: true,
+                added: true,
                 ..read
             },
             7
         ));
         // More
-        assert!(!sources.cover(
+        assert!(!sources.stats_cover(
             &Needs {
                 favorites: true,
                 ..read
@@ -443,15 +469,16 @@ mod tests {
             7
         ));
         // Once plays.db was written to
-        assert!(!sources.cover(&read, 8));
+        assert!(!sources.stats_cover(&read, 8));
     }
 
     // The queue's search reads what the library keeps of the tracks again
-    // once it changed: after a scan adds the original of an arrangement the
-    // queue has, `is:favorite-work` for the original finds the arrangement,
-    // as the Works page's heart does. Through the sources and the tracks,
-    // as a `SearchFilter` can't be made without GTK, which a test can't
-    // start without a display
+    // once it changed, and only then: after a scan adds the original of an
+    // arrangement the queue has, `is:favorite-work` for the original finds
+    // the arrangement, as the Works page's heart does, while a write to
+    // plays.db between two keys reads only the stats again. Through the
+    // sources and the tracks, as a `SearchFilter` can't be made without
+    // GTK, which a test can't start without a display
     #[test]
     fn the_queue_searches_the_library_again_once_it_changed() {
         use gtk::gio;
@@ -493,15 +520,30 @@ mod tests {
 
         // As the search is typed
         let query = Query::parse("is:favorite-work", Mode::Search);
+        let needs = query.needs();
         let context = Context::now();
-        let typed = QueueSources::read(&query.needs());
-        assert!(!track.matches_query(&query, &context, Some(&typed)));
+        let mut sources = QueueSources::read(&needs);
+        assert!(!track.matches_query(&query, &context, Some(&sources)));
         add("/dismas-test-nowhere/concerto/01.flac", "concerto", None);
-        let read = QueueSources::read_after_library_change(Some(&query)).unwrap();
-        assert!(track.matches_query(&query, &context, Some(&read)));
-        // A search that needs nothing of the library keeps what it has
+        // plays.db written to before the next key, as it is each time a
+        // listen is saved: the stats are read again, the library's rows
+        // aren't
+        play_stats::set_favorite_work("other", true);
+        sources.update(&needs);
+        assert!(sources.stats.favorite_works.contains("other"));
+        assert!(!track.matches_query(&query, &context, Some(&sources)));
+        // Once the library changed
+        assert!(sources.library_changed(Some(&query)));
+        assert!(track.matches_query(&query, &context, Some(&sources)));
+        // A search that needs nothing of the library reads nothing, and
+        // forgets the rows, which the next search that needs them reads
+        // again, rather than taking them from before the change
         let words = Query::parse("bach", Mode::Search);
-        assert!(QueueSources::read_after_library_change(Some(&words)).is_none());
-        assert!(QueueSources::read_after_library_change(None).is_none());
+        sources.update(&words.needs());
+        assert!(!sources.library_changed(Some(&words)));
+        assert!(!sources.has_tracks && !sources.has_listings);
+        assert!(!sources.library_changed(None));
+        sources.update(&needs);
+        assert!(track.matches_query(&query, &context, Some(&sources)));
     }
 }

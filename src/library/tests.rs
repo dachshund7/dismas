@@ -5741,6 +5741,90 @@ fn a_work_played_again_on_an_album_is_split_only_by_another_date_or_other_perfor
     }
 }
 
+// Times what the queue's search reads of the library for `added:` and
+// `is:favorite-work`, see `search::QueueSources`, on a copy of a library
+// database that DISMAS_LIBRARY_DB names, opened read-only: each statement
+// alone, and with the maps made of what it reads, first with the file's
+// pages dropped from the cache, then with them cached. The copy is made on
+// the disk the user's files are on, as the filesystem changes the times:
+//   DISMAS_LIBRARY_DB=/path/to/copy/library.db \
+//     cargo test --release time_queue_search_reads -- --ignored --nocapture
+#[test]
+#[ignore]
+fn time_queue_search_reads() {
+    use std::{os::fd::AsRawFd, time::Instant};
+
+    let path = std::env::var_os("DISMAS_LIBRARY_DB").expect("DISMAS_LIBRARY_DB is not set");
+    let conn = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    super::add_functions(&conn).unwrap();
+    // Steps through the rows of `sql`, reading each of its `columns`
+    let step = |sql: &str, columns: usize| {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        let mut n = 0;
+        while let Some(row) = rows.next().unwrap() {
+            for i in 0..columns {
+                row.get_ref(i).unwrap();
+            }
+            n += 1;
+        }
+        n
+    };
+    // As `query_track_entries()` and `query_listing_rows()` have them
+    let entries = "SELECT path, added, album_id, work_key FROM tracks";
+    let listings = "SELECT work_key, movement_order IS NOT NULL, work_composers,
+                           work_arrangement_of, work_arrangement_of_id, work_part_ids
+                    FROM tracks WHERE album_id IS NOT NULL AND work_key IS NOT NULL";
+    println!(
+        "{} tracks, {} of works",
+        step(entries, 0),
+        step(listings, 0)
+    );
+    let runs: [(&str, &dyn Fn()); 4] = [
+        ("entries, the statement", &|| {
+            step(entries, 4);
+        }),
+        ("entries, with the map", &|| {
+            super::query_track_entries(&conn).unwrap();
+        }),
+        ("listings, the statement", &|| {
+            step(listings, 6);
+        }),
+        ("listings, with the maps", &|| {
+            super::query_work_listings(&conn, &[]).unwrap();
+        }),
+    ];
+    let drop_pages = || {
+        let file = std::fs::File::open(&path).unwrap();
+        // SAFETY: the descriptor is the open file's, which outlives the call
+        let dropped =
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(dropped, 0);
+    };
+    for (name, run) in runs {
+        drop_pages();
+        let start = Instant::now();
+        run();
+        let uncached = start.elapsed();
+        let mut cached: Vec<_> = (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                run();
+                start.elapsed()
+            })
+            .collect();
+        cached.sort();
+        println!(
+            "{name}: {uncached:.1?} uncached, {:.1?} cached (the median of 5)",
+            cached[2]
+        );
+    }
+}
+
 // Prints, for a library database, the albums where a work has more than
 // one recording, with the tracks of each, to check the rule of
 // `recordings_of_works()` on a real library rather than on a copy of it:
