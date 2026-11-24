@@ -10,6 +10,7 @@ use log::warn;
 use crate::{
     audio::{FileDetails, MusicBrainzIds, Track, TrackCredits},
     i18n::{i18n, i18n_f, i18n_k, ni18n_f},
+    utils,
 };
 
 mod imp {
@@ -153,7 +154,10 @@ impl TrackInfoDialog {
 
         fill_musicbrainz_group(&imp.musicbrainz_group, &credits.musicbrainz);
         fill_group(&imp.release_group, &release_fields(track, credits));
-        fill_group(&imp.file_group, &file_fields(track.file_details()));
+        fill_group(
+            &imp.file_group,
+            &file_fields(track.file_details(), track.duration()),
+        );
     }
 }
 
@@ -209,7 +213,9 @@ fn release_fields(track: &Track, credits: TrackCredits) -> Vec<(String, Vec<Stri
     ]
 }
 
-fn file_fields(details: FileDetails) -> Vec<(String, Vec<String>)> {
+// `seconds` is how long the track plays, which for a track of a CUE sheet is
+// its part of the file, and 0 if it isn't known
+fn file_fields(details: FileDetails, seconds: u64) -> Vec<(String, Vec<String>)> {
     let channels = details.channels.map(|channels| match channels {
         1 => i18n("Mono"),
         2 => i18n("Stereo"),
@@ -236,6 +242,13 @@ fn file_fields(details: FileDetails) -> Vec<(String, Vec<String>)> {
         (
             i18n("Format"),
             details.format.iter().map(ToString::to_string).collect(),
+        ),
+        (
+            i18n("Length"),
+            (seconds > 0)
+                .then(|| utils::format_duration(seconds))
+                .into_iter()
+                .collect(),
         ),
         (
             i18n("Bitrate"),
@@ -438,7 +451,22 @@ fn capitalize(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{country_name, position};
+    use super::{FileDetails, country_name, file_fields, position};
+
+    // The values of the row with the given title
+    fn row(fields: &[(String, Vec<String>)], title: &str) -> Vec<String> {
+        let (_, values) = fields.iter().find(|(t, _)| t == title).unwrap();
+        values.clone()
+    }
+
+    #[test]
+    fn length_is_shown_if_known() {
+        let fields = file_fields(FileDetails::default(), 4 * 60 + 5);
+        assert_eq!(row(&fields, "Length"), ["4:05"]);
+        // Left out, rather than "0:00"
+        let fields = file_fields(FileDetails::default(), 0);
+        assert!(row(&fields, "Length").is_empty());
+    }
 
     #[test]
     fn positions_have_a_total_if_known() {
