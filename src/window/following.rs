@@ -766,22 +766,24 @@ impl Window {
     // in seconds, the current one's rest too: from `ENDLESS_AHEAD` before
     // the end, or on the last track, once for each track that's current,
     // while the queue is selected. Not with Repeat All or Repeat Track,
-    // with which it never ends. Nor while the renames are followed, as a
-    // track of the queue under its old path would be lacked under its new
-    // one, and be there twice once it's moved; it's asked again at the next
-    // position, well before the end. During a scan, which ends with them,
-    // the tracks are picked, and wait for them, see `put_helping()`, rather
-    // than asked for later, as the music could run out meanwhile, and no
-    // position would ask again. This is asked at each position, so it
-    // looks at what the window has before what the settings and the rule's
-    // file have
+    // with which it never ends. Nor while the renames are followed, before
+    // the last track, as a track of the queue under its old path would be
+    // lacked under its new one, and picked, to be left out once it's
+    // moved, see `put_lacked()`, which leaves the helping short; it's asked
+    // again at the next position. On the last track, and during a scan,
+    // which ends with them, the tracks are picked, and wait for them, see
+    // `put_helping()`, rather than asked for later, as the music could run
+    // out meanwhile, and no position would ask again. This is asked at
+    // each position, so it looks at what the window has before what the
+    // settings and the rule's file have
     pub(super) fn top_up_when_due(&self, remaining: u64) {
         let imp = self.imp();
         let player = self.player();
         let queue = player.queue();
+        let last = queue.is_last_track();
         if imp.topping_up.get()
-            || imp.following_renames.running()
-            || (remaining >= ENDLESS_AHEAD && !queue.is_last_track())
+            || (imp.following_renames.running() && !last)
+            || (remaining >= ENDLESS_AHEAD && !last)
             || !self.may_top_up()
         {
             return;
@@ -885,7 +887,11 @@ impl Window {
             .filter_map(|track| track.file().path())
             .collect();
         let query = following.query();
-        let (sources, hidden) = self.rule_library();
+        // The folders are looked at as the rule is carried out, as when the
+        // new tracks come in, rather than taken from the last reload of the
+        // albums, which a drive plugged in or taken out can be ahead of
+        let sources = library::SearchSources::of_folders(&imp.settings);
+        let folders = library::music_folders(&imp.settings);
         // Picked from a library that a scan or the renames are changing,
         // whose helping can come after them without waiting for them
         let unsettled = self.library_settling();
@@ -894,6 +900,7 @@ impl Window {
             self,
             async move {
                 let found = gio::spawn_blocking(move || {
+                    let (hidden, _) = hidden_folders(&folders);
                     library::rule_tracks_lacking(&query, Some(&sources), &hidden, &had)
                 })
                 .await
