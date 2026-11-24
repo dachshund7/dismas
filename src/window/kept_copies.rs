@@ -187,7 +187,8 @@ impl Window {
     // rules pick now, once the library is whole, see `library_whole()`, if
     // they were `asked` to be now or before. After a scan that changed the
     // library, and after the first one, which reads what changed while
-    // Dismas was closed, as the library is whole then
+    // Dismas was closed, as the library is whole then, once the renames
+    // are followed, see `library_settled()`
     pub(super) fn write_smart_copies(&self, asked: bool) {
         let kept = &self.imp().kept_copies;
         if asked {
@@ -229,9 +230,14 @@ impl Window {
     // Whether the library is read whole: not before the first scan is over,
     // nor in the middle of one, as when it's read again for a new version of
     // its schema; a smart playlist's copy written from it then would be
-    // sent half, until the scan's end writes it again
+    // sent half, until the scan's end writes it again. Nor after a scan
+    // that failed partway, which keeps the tracks it wrote before it
+    // failed, and after a new version of the schema has none of the others;
+    // the copies wait for a scan that doesn't fail. Nor while the renames
+    // are followed, as a renamed file's play stats and favorites are still
+    // at its old path: a rule that reads them would leave it out
     fn library_whole(&self) -> bool {
-        self.imp().scanned.get() && !self.library_scanning()
+        self.imp().last_scan_whole.get() && !self.library_settling()
     }
 
     // A smart playlist's rule was saved: its copy is written again with

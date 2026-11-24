@@ -586,8 +586,12 @@ impl Window {
                 // The playlists and the play stats follow the files renamed
                 // since, and after the first scan of a session, which retries
                 // a move that failed; and then the new tracks come in. A scan
-                // that failed partway could have changed any
+                // that failed partway could have changed any file. The copies
+                // of the smart playlists are written once that's done, see
+                // `library_settled()`, and not after a failed scan, see
+                // `library_whole()`
                 let first = !win.imp().scanned.replace(true);
+                win.imp().last_scan_whole.set(!failed);
                 let changed = n_changed > 0 || failed;
                 if changed || first {
                     win.follow_renames_then_arrivals();

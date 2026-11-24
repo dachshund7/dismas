@@ -253,13 +253,15 @@ impl Window {
 
     // No scan runs and no renames are followed any more: what waited for
     // the library to settle goes on, the new tracks too when `arrivals`
-    // were asked for, see `follow_renames_then_arrivals()`
+    // were asked for, see `follow_renames_then_arrivals()`, and the copies
+    // of the smart playlists that wait, see `write_smart_copies()`
     pub(super) fn library_settled(&self, arrivals: bool) {
         if arrivals {
             self.take_arrivals();
             self.take_playlist_arrivals();
         }
         self.put_waiting_helping();
+        self.write_smart_copies(false);
     }
 
     // Whether a scan or following the renames is changing the library
