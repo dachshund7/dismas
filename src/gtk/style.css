@@ -110,7 +110,6 @@ playbackcontrol {
 libraryview menubutton.filtering > button,
 libraryview button.favorites-filter:checked,
 playbackcontrol menubutton.sleep-timer-on > button,
-playbackcontrol button.stop-after:checked,
 playbackcontrol button.shuffle:checked {
   background-color: var(--accent-bg-color);
   color: var(--accent-fg-color);
@@ -119,7 +118,6 @@ playbackcontrol button.shuffle:checked {
 libraryview menubutton.filtering > button:hover,
 libraryview button.favorites-filter:checked:hover,
 playbackcontrol menubutton.sleep-timer-on > button:hover,
-playbackcontrol button.stop-after:checked:hover,
 playbackcontrol button.shuffle:checked:hover {
   background-image: image(color-mix(in srgb, currentColor 10%, transparent));
 }
@@ -129,7 +127,6 @@ libraryview menubutton.filtering > button:checked,
 libraryview button.favorites-filter:checked:active,
 playbackcontrol menubutton.sleep-timer-on > button:active,
 playbackcontrol menubutton.sleep-timer-on > button:checked,
-playbackcontrol button.stop-after:checked:active,
 playbackcontrol button.shuffle:checked:active {
   background-image: image(color-mix(in srgb, currentColor 20%, transparent));
 }
@@ -438,16 +435,17 @@ queuerow image.cover-placeholder {
   border-radius: 4px;
 }
 
-/* The icon of the track playing, or paused, is over its cover, on a
- * scrim with the cover's corners, so that it shows on any cover */
-queuerow image.playing-indicator {
+/* The icon of the track playing, or paused, and the stop of the track
+ * the music stops after, are over its cover, on a scrim with the cover's
+ * corners, so that they show on any cover */
+queuerow box.cover-icons {
   background-color: rgb(0 0 0 / 50%);
   color: white;
   border-radius: 4px;
 }
 
 @media (prefers-contrast: more) {
-  queuerow image.playing-indicator {
+  queuerow box.cover-icons {
     background-color: rgb(0 0 0 / 75%);
   }
 }

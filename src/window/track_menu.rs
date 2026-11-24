@@ -119,6 +119,12 @@ impl Window {
         self.append_track_items(&section, &actions, &track, kind, &mut lookups);
         menu.append_section(None, &section);
 
+        if in_queue {
+            let section = gio::Menu::new();
+            self.append_stop_after_items(&section, &actions, &track);
+            menu.append_section(None, &section);
+        }
+
         // On a selected track, it removes all the selected ones, like the
         // button of selection mode; on another, only that one. It comes
         // last, away from the pointer, as the menu opens under it
@@ -163,6 +169,82 @@ impl Window {
                 }
             ),
         );
+    }
+
+    // Stop After This Track, and on a movement that its work goes on after,
+    // Stop After This Work, which marks the work's last movement in the
+    // queue as it is now. Shuffles, sorts, the tracks mixed in and Play
+    // Next keep the movements of a work together, so the mark stays at its
+    // end; only a drag, or a movement put right after it, can leave it
+    // short of the end. Each is checked while the music stops after its
+    // track, and takes the mark off then, as there's only one. When one is
+    // chosen, the queue is looked at again, as it can have changed while
+    // the menu was open. They're for the track clicked, even when it's
+    // selected, and off for one that can't play
+    fn append_stop_after_items(
+        &self,
+        section: &gio::Menu,
+        actions: &gio::SimpleActionGroup,
+        track: &Track,
+    ) {
+        let player = self.player();
+        let queue = player.queue();
+        let marked = queue.stop_after();
+        let can_play = !track.missing();
+
+        let stop_after = gio::SimpleAction::new_stateful(
+            "stop-after",
+            None,
+            &(marked.as_ref() == Some(track)).to_variant(),
+        );
+        stop_after.set_enabled(can_play);
+        stop_after.connect_activate(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            track,
+            move |_, _| win.toggle_stop_after(&track)
+        ));
+        actions.add_action(&stop_after);
+        section.append(
+            Some(&i18n("Stop After This Track")),
+            Some("track.stop-after"),
+        );
+
+        let Some(work_end) = queue.work_end(track).filter(|end| end != track) else {
+            return;
+        };
+        let stop_after_work = gio::SimpleAction::new_stateful(
+            "stop-after-work",
+            None,
+            &(marked.as_ref() == Some(&work_end)).to_variant(),
+        );
+        stop_after_work.set_enabled(can_play);
+        stop_after_work.connect_activate(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[strong]
+            track,
+            move |_, _| {
+                if let Some(work_end) = win.player().queue().work_end(&track) {
+                    win.toggle_stop_after(&work_end);
+                }
+            }
+        ));
+        actions.add_action(&stop_after_work);
+        section.append(
+            Some(&i18n("Stop After This Work")),
+            Some("track.stop-after-work"),
+        );
+    }
+
+    // Marks the track for the music to stop after it, or takes the mark
+    // off if it has it
+    fn toggle_stop_after(&self, track: &Track) {
+        let player = self.player();
+        let queue = player.queue();
+        let marked = queue.stop_after().as_ref() == Some(track);
+        queue.set_stop_after((!marked).then_some(track));
     }
 
     // Appends to a section of a menu the items that every menu of a track

@@ -20,11 +20,10 @@ use crate::{
     application::ApplicationAction,
     audio::{
         Controller, GstBackend, InhibitController, MprisController, PlayerState, Queue, RemovedRun,
-        SleepTimer, TimerEnd, Track, TrackSource, WaveformGenerator, is_muted, same_volume,
+        SleepTimer, Track, TrackSource, WaveformGenerator, is_muted, same_volume,
     },
     play_stats::{self, Listen, ListenTracker},
     utils,
-    work_sections::continues_work,
 };
 
 // One step of the volume, by the slider, the keyboard or the tray
@@ -278,15 +277,15 @@ enum AfterFailure {
     Next,
     // Stay at the failed track, which Play tries again
     Stop,
-    // Pause at the next track, as the sleep timer waited for the end of
-    // this one
+    // Pause at the next track, as the music stops at the end of this one,
+    // for the sleep timer or the track's mark
     EndForTimer,
 }
 
 // After `failures` tracks failed in a row, this one included: whether a
 // next track that didn't fail yet comes, whether the player was playing,
-// rather than getting a paused track ready, and whether the sleep timer
-// waits for the end of the track
+// rather than getting a paused track ready, and whether the music stops at
+// the end of the track
 fn after_failure(
     failures: usize,
     next: bool,
@@ -309,8 +308,8 @@ enum Ended {
     // It didn't end, or played again since
     #[default]
     No,
-    // The music stopped at the end, for the sleep timer, or was paused or
-    // stopped after it ended
+    // The music stopped at the end, for the sleep timer or the last track's
+    // mark, or was paused or stopped after it ended
     Stopped,
     // The music ran out while playing, and goes on if tracks come that
     // were asked for while it played, see `play_on()`
@@ -322,8 +321,8 @@ enum Ended {
 }
 
 impl Ended {
-    // At the end of the last track: the sleep timer stopped the music
-    // there, or it ran out
+    // At the end of the last track: the sleep timer or the track's mark
+    // stopped the music there, or it ran out
     fn at_end(for_timer: bool) -> Self {
         if for_timer {
             Self::Stopped
@@ -395,6 +394,9 @@ pub(crate) struct AudioPlayer {
     // which picks more tracks when Play is pressed after it ended; set by
     // the window, see `Window::show_following()`
     tops_up: Cell<bool>,
+    // The track the sleep timer runs out during, which is marked as such,
+    // see `update_timer_track()`
+    timer_track: RefCell<Option<Track>>,
     // How long the current track has been heard, for the smart playlists
     listens: RefCell<ListenTracker>,
     // The tracks that failed to play one after the other, to stop rather
@@ -472,6 +474,7 @@ impl AudioPlayer {
             settings,
             ended: Cell::new(Ended::No),
             tops_up: Cell::new(false),
+            timer_track: RefCell::default(),
             listens: RefCell::default(),
             failed: RefCell::default(),
             kept_volume: Rc::new(kept_volume),
@@ -479,6 +482,7 @@ impl AudioPlayer {
 
         res.setup_channel();
         res.setup_next_track();
+        res.setup_timer_track();
         res.setup_preamp();
         res.setup_volume();
 
@@ -543,15 +547,20 @@ impl AudioPlayer {
                 }
             }
         ));
-        self.sleep_timer.connect_waiting_for_notify(clone!(
+        self.sleep_timer.connect_finishing_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.update_next_track()
+        ));
+        self.queue.connect_stop_after_notify(clone!(
             #[weak(rename_to = this)]
             self,
             move |_| this.update_next_track()
         ));
     }
 
-    // The music stops at the end of the track for the sleep timer, so the
-    // next one isn't handed over
+    // The music stops at the end of the track for the sleep timer or the
+    // track's mark, so the next one isn't handed over
     fn update_next_track(&self) {
         let next_track = self.queue.peek_next_track();
         for c in &self.controllers {
@@ -575,20 +584,77 @@ impl AudioPlayer {
         }
     }
 
-    // Whether the music stops at the end of the current track, for the
-    // sleep timer: it waits for the end of the track, or for the end of the
-    // work, and the next track doesn't continue it. Repeating the track
-    // doesn't continue it either. The tracks are the queue's, as it goes
-    // on to the next one before the state shows it
+    // Whether the music stops at the end of the current track: the sleep
+    // timer ran out and waits for its end, or the track is the one marked
+    // to stop after. Repeating the track doesn't continue it either. The
+    // track is the queue's, as it goes on to the next one before the state
+    // shows it, and the mark is the queue's, see `Queue::stop_after`
     fn stops_at_track_end(&self) -> bool {
-        match self.sleep_timer.waiting_for() {
-            TimerEnd::None => false,
-            TimerEnd::Track => true,
-            TimerEnd::Work => !self
-                .queue
-                .current()
-                .zip(self.queue.peek_next_track())
-                .is_some_and(|(current, next)| continues_work(&current, &next)),
+        self.sleep_timer.finishing() || self.queue.stops_after_current()
+    }
+
+    // Follows the track the sleep timer runs out during, see
+    // `update_timer_track()`: each second while it counts down, which also
+    // catches up with seeks and with changes to the queue's tracks, rather
+    // than at each of those, as a scan that retags a long queue changes it
+    // one track at a time; and at once when the timer starts or stops,
+    // another track is current, the queue repeats otherwise, or another
+    // track is marked to stop after
+    fn setup_timer_track(self: &Rc<Self>) {
+        for property in ["active", "remaining", "finishing"] {
+            self.sleep_timer.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = this)]
+                    self,
+                    move |_, _| this.update_timer_track()
+                ),
+            );
+        }
+        for property in ["current", "repeat-mode", "stop-after"] {
+            self.queue.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = this)]
+                    self,
+                    move |_, _| this.update_timer_track()
+                ),
+            );
+        }
+    }
+
+    // Marks the track that plays when the sleep timer runs out, as the
+    // queue goes on from where the current track is, as if it plays from
+    // now on, also while it's paused; see `Queue::track_playing_in()`.
+    // Once the timer ran out with Finish Last Track, it's the current
+    // track. Another track can be current in the queue before the state
+    // shows it, which still has the position of the one before, so the
+    // position only counts for the track it's of, as in
+    // `Window::show_queue_time()`
+    fn update_timer_track(&self) {
+        let timer = &self.sleep_timer;
+        let track = if !timer.active() {
+            None
+        } else if timer.finishing() {
+            self.queue.current()
+        } else {
+            let current = self.queue.current();
+            let elapsed = if current.is_some() && self.state.track() == current {
+                self.state.position_time()
+            } else {
+                Duration::ZERO
+            };
+            self.queue
+                .track_playing_in(elapsed, Duration::from_secs(timer.remaining()))
+        };
+        let old = self.timer_track.replace(track.clone());
+        if old != track {
+            if let Some(old) = old {
+                old.set_timer_stops_in(false);
+            }
+            if let Some(track) = track {
+                track.set_timer_stops_in(true);
+            }
         }
     }
 
@@ -709,8 +775,15 @@ impl AudioPlayer {
         let timer_ends = self.stops_at_track_end();
         if timer_ends {
             // Go on to the next track without playing it, so playing
-            // again starts there
-            self.sleep_timer.cancel();
+            // again starts there. A countdown goes on, as it's not done
+            // with: if it runs out while the music is paused, it turns off
+            if self.sleep_timer.finishing() {
+                self.sleep_timer.cancel();
+            }
+            // The mark has done its part
+            if self.queue.stops_after_current() {
+                self.queue.set_stop_after(None);
+            }
             self.set_playback_state(PlaybackState::Paused);
         }
 
@@ -820,9 +893,10 @@ impl AudioPlayer {
             return;
         }
 
-        // The queue changed after the track was handed over, or the sleep
-        // timer ran out: go on as at the end of the track, loading the
-        // track that comes next
+        // The queue changed after the track was handed over, or the music
+        // stops at the end of the track, as the sleep timer ran out or the
+        // track was marked since: go on as at the end of the track, loading
+        // the track that comes next
         let follows = self.queue.peek_next_track().is_some_and(|t| t.uri() == uri);
         if !follows || self.stops_at_track_end() {
             self.play_next();
@@ -852,9 +926,14 @@ impl AudioPlayer {
         // shown, which ended. It's loaded like any next track, so that the
         // backend has it if playback stops there. If the queue changed
         // since it was handed over, it's no longer the next track, and the
-        // shown one ended as when the handed track starts
+        // shown one ended as when the handed track starts; so it did if the
+        // music stops at its end, which only the shown track can say, as
+        // its mark can have come after the hand-over: the music pauses at
+        // the handed track, which Play tries again
         if let Some(id) = handed {
-            if !self.queue.peek_next_track().is_some_and(|t| t.uri() == id) {
+            if !self.queue.peek_next_track().is_some_and(|t| t.uri() == id)
+                || self.stops_at_track_end()
+            {
                 self.play_next();
                 return;
             }
@@ -889,7 +968,7 @@ impl AudioPlayer {
             self.stops_at_track_end(),
         ) {
             AfterFailure::Next => self.play_next_track(Queue::next_track),
-            // As at the end of the track, which the sleep timer waited for
+            // As at the end of the track, where the music stops
             AfterFailure::EndForTimer => self.play_next(),
             AfterFailure::Stop => self.set_playback_state(PlaybackState::Stopped),
         }
@@ -1158,7 +1237,8 @@ impl AudioPlayer {
         self.end_listen();
         self.listens.borrow_mut().clear();
         self.failed.borrow_mut().clear();
-        // Stopping after this track or work was about the track that's gone
+        // Finishing the last track for the sleep timer was about the track
+        // that's gone
         self.sleep_timer.track_gone();
         self.state.set_current_track(None);
         for c in &self.controllers {
@@ -1558,7 +1638,7 @@ mod tests {
         assert_eq!(after_failure(1, false, true, false), Stop);
         // A paused track that was being got ready
         assert_eq!(after_failure(1, true, false, false), Stop);
-        // The sleep timer waited for the end of the track
+        // The music stops at the end of the track
         assert_eq!(after_failure(1, true, true, true), EndForTimer);
         assert_eq!(after_failure(1, false, false, true), EndForTimer);
     }

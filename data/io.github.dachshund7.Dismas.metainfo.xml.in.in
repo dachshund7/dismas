@@ -31,7 +31,7 @@
       <li>lyrics from files next to the tracks or from their tags, synchronized lyrics following the music</li>
       <li>a shuffle that goes by what you've heard, and repeat</li>
       <li>ReplayGain that takes the album gain while an album plays in order</li>
-      <li>a sleep timer, which can also stop after the playing track or work</li>
+      <li>a sleep timer, and stopping after any track or work of the queue</li>
       <li>colors that match the cover art</li>
       <li>a tray icon while playing in the background</li>
       <li>MPRIS integration</li>

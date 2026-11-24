@@ -70,7 +70,7 @@ pub(crate) use player::{
     VOLUME_STEP,
 };
 pub(crate) use queue::{Queue, RemovedRun};
-pub(crate) use sleep_timer::{SleepTimer, TimerEnd};
+pub(crate) use sleep_timer::SleepTimer;
 pub(crate) use sort::SortKey;
 pub(crate) use state::{PlayerState, is_muted, same_volume};
 #[cfg(test)]

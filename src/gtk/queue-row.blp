@@ -56,22 +56,38 @@ template $DismasQueueRow: Widget {
         }
       };
 
-      // Over the cover of the track playing, rather than at the end of the
-      // row, where every other row kept its room empty; it takes no input,
+      // Over the cover, on a scrim, rather than at the end of the row,
+      // where every other row kept their room empty: the icon of the track
+      // playing, and the stop of the track the music stops after, side by
+      // side when they're the same track (queue_row.rs). It takes no input,
       // so a click or a long press on the cover still reaches the row
       [overlay]
-      Image track_playing_image {
-        icon-name: "media-playback-start-symbolic";
-        pixel-size: 16;
-        opacity: 0;
+      Box cover_icons {
+        visible: false;
         can-target: false;
 
         styles [
-          "playing-indicator",
+          "cover-icons",
         ]
 
-        accessibility {
-          label: C_("a11y", "Currently playing");
+        // Centered on the scrim, which takes the whole cover
+        Box {
+          halign: center;
+          valign: center;
+          hexpand: true;
+          spacing: 4;
+
+          Image track_playing_image {
+            icon-name: "media-playback-start-symbolic";
+            pixel-size: 16;
+            visible: false;
+          }
+
+          Image stop_image {
+            icon-name: "media-playback-stop-symbolic";
+            pixel-size: 16;
+            visible: false;
+          }
         }
       }
     }

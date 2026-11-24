@@ -183,48 +183,22 @@ Popover sleep_timer_popover {
     margin-start: 6;
     margin-end: 6;
 
-    // Shows the time left while the timer counts down
+    // What the music stops for: the time left while the timer counts
+    // down, and the track marked to stop after, one per line. A long title
+    // wraps rather than widening the popover
     Label sleep_timer_label {
       visible: false;
+      wrap: true;
+      wrap-mode: word_char;
+      lines: 4;
+      ellipsize: end;
+      max-width-chars: 30;
+      justify: center;
 
       styles [
         "dim-label",
       ]
     }
-
-    // The one that's waiting is highlighted
-    Box {
-      orientation: vertical;
-      spacing: 3;
-
-      ToggleButton {
-        label: _("Stop _After This Track");
-        use-underline: true;
-        action-name: "win.sleep-timer-stop-after";
-        action-target: "'track'";
-
-        styles [
-          "flat",
-          "stop-after",
-        ]
-      }
-
-      // Only while a movement of a work plays
-      ToggleButton stop_after_work_button {
-        label: _("Stop After This _Work");
-        use-underline: true;
-        action-name: "win.sleep-timer-stop-after";
-        action-target: "'work'";
-        visible: false;
-
-        styles [
-          "flat",
-          "stop-after",
-        ]
-      }
-    }
-
-    Separator {}
 
     Box {
       spacing: 6;

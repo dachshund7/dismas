@@ -41,13 +41,11 @@ mod imp {
         #[template_child]
         pub(crate) sleep_timer_minutes: TemplateChild<gtk::SpinButton>,
         #[template_child]
-        pub(crate) stop_after_work_button: TemplateChild<gtk::ToggleButton>,
-        #[template_child]
         pub(crate) favorite_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(crate) more_button: TemplateChild<gtk::MenuButton>,
 
-        // What the sleep timer is waiting for, which its tooltip says
+        // What the music stops for, which the sleep timer's tooltip says
         pub(crate) sleep_timer_status: std::cell::RefCell<Option<String>>,
     }
 
@@ -166,17 +164,14 @@ impl PlaybackControl {
         imp.sleep_timer_button.is_active() || imp.more_button.is_active()
     }
 
-    // Stopping after the work is offered while a movement plays
-    pub(crate) fn set_stop_after_work_visible(&self, visible: bool) {
-        self.imp().stop_after_work_button.set_visible(visible);
-    }
-
     pub(crate) fn close_sleep_timer(&self) {
         self.imp().sleep_timer_popover.popdown();
     }
 
-    // Shows what the sleep timer is waiting for, or None when it's off:
-    // its button is highlighted, and its tooltip says it
+    // Shows what the music stops for, the sleep timer or the track marked
+    // to stop after, or None when nothing stops it: the sleep timer's
+    // button is highlighted, and its tooltip and the top of its popover
+    // say it
     pub(crate) fn set_sleep_timer(&self, status: Option<&str>) {
         let imp = self.imp();
         imp.sleep_timer_status
@@ -187,14 +182,9 @@ impl PlaybackControl {
         } else {
             button.remove_css_class("sleep-timer-on");
         }
-    }
-
-    // The time left, at the top of the popover while the timer counts
-    // down; the end of a track or a work shows on its button instead
-    pub(crate) fn set_sleep_timer_remaining(&self, remaining: Option<&str>) {
-        let label = &self.imp().sleep_timer_label;
-        label.set_label(remaining.unwrap_or_default());
-        label.set_visible(remaining.is_some());
+        let label = &imp.sleep_timer_label;
+        label.set_label(status.unwrap_or_default());
+        label.set_visible(status.is_some());
     }
 
     pub(crate) fn set_repeat_mode(&self, repeat_mode: RepeatMode) {

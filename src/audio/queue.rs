@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     hash::Hash,
+    time::Duration,
 };
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
@@ -42,6 +43,13 @@ mod imp {
         // back among those of another playlist
         #[property(get)]
         pub(crate) generation: Cell<u64>,
+        // The track the music stops after, which is marked as such, see
+        // `Track::stops_after`; one at a time
+        #[property(get, nullable)]
+        pub(crate) stop_after: RefCell<Option<Track>>,
+        // The marked track, while a removal took it out of the queue, so that
+        // the removal's Undo puts it back marked, see `remove_tracks()`
+        pub(crate) removed_stop_after: glib::WeakRef<Track>,
     }
 
     #[glib::object_subclass]
@@ -57,6 +65,8 @@ mod imp {
                 n_tracks: Default::default(),
                 played_next: RefCell::default(),
                 generation: Cell::new(0),
+                stop_after: RefCell::default(),
+                removed_stop_after: glib::WeakRef::new(),
             }
         }
     }
@@ -150,6 +160,7 @@ impl Queue {
             .store
             .splice(self.imp().store.n_items(), 0, tracks);
         self.notify_n_tracks();
+        self.put_back_stop_after(tracks);
     }
 
     // Inserts tracks before another one, or at the end if it's not there
@@ -163,6 +174,66 @@ impl Queue {
         self.imp().store.splice(pos, 0, tracks);
         self.notify_n_tracks();
         self.update_current_pos(current);
+        self.put_back_stop_after(tracks);
+    }
+
+    // Marks the track the music stops after, in place of the one marked
+    // before, if any, or none. A track that's no longer in the queue, as one
+    // that a menu still holds, isn't marked. A mark that a removal took out
+    // doesn't come back with the removal's Undo once another is chosen, or
+    // none is, see `remove_tracks()`
+    pub(crate) fn set_stop_after(&self, track: Option<&Track>) {
+        let imp = self.imp();
+        imp.removed_stop_after.set(None);
+        let track = track.filter(|track| self.position(track).is_some());
+        if imp.stop_after.borrow().as_ref() == track {
+            return;
+        }
+        self.mark_stop_after(track.cloned());
+    }
+
+    // Whether the music stops after the current track, for its mark
+    pub(crate) fn stops_after_current(&self) -> bool {
+        self.current()
+            .is_some_and(|current| self.imp().stop_after.borrow().as_ref() == Some(&current))
+    }
+
+    // Moves the mark, which only the queue's track has, see
+    // `Track::stops_after`
+    fn mark_stop_after(&self, track: Option<Track>) {
+        let old = self.imp().stop_after.replace(track.clone());
+        if let Some(old) = old {
+            old.set_stops_after(false);
+        }
+        if let Some(track) = track {
+            track.set_stops_after(true);
+        }
+        self.notify_stop_after();
+    }
+
+    // The marked track was removed: it's unmarked, and kept for the
+    // removal's Undo to mark it again, see `put_back_stop_after()`
+    fn stop_after_removed(&self) {
+        let mark = self.imp().stop_after.borrow().clone();
+        self.mark_stop_after(None);
+        self.imp().removed_stop_after.set(mark.as_ref());
+    }
+
+    // The tracks just put in can be the marked track that a removal took
+    // out, which its Undo puts back, see `remove_tracks()`
+    fn put_back_stop_after(&self, tracks: &[impl IsA<glib::Object>]) {
+        let Some(removed) = self.imp().removed_stop_after.upgrade() else {
+            return;
+        };
+        let removed = removed.upcast_ref::<glib::Object>();
+        if let Some(track) = tracks
+            .iter()
+            .find(|track| track.as_ref() == removed)
+            .and_then(|track| track.as_ref().downcast_ref::<Track>())
+        {
+            self.imp().removed_stop_after.set(None);
+            self.mark_stop_after(Some(track.clone()));
+        }
     }
 
     // Puts back tracks that were removed: before the track that came
@@ -192,7 +263,9 @@ impl Queue {
     // one. Removing tracks moves the ones after them, so the current track
     // is found again first, for the handlers of the number of tracks.
     // Returns the runs of tracks removed, in the order of the queue, to put
-    // them back
+    // them back. Removing the marked track unmarks it, and keeps it, so
+    // that putting it back marks it again, unless another track was marked
+    // since, see `set_stop_after()`
     pub(crate) fn remove_tracks(&self, tracks: &[Track]) -> Vec<RemovedRun> {
         let removed: HashSet<&Track> = tracks.iter().collect();
         let mut old = self.tracks();
@@ -215,6 +288,16 @@ impl Queue {
             .splice(start as u32, (end - start + 1) as u32, &kept);
         self.update_current_pos(current);
         self.notify_n_tracks();
+
+        if self
+            .imp()
+            .stop_after
+            .borrow()
+            .as_ref()
+            .is_some_and(|mark| removed.contains(mark))
+        {
+            self.stop_after_removed();
+        }
         runs
     }
 
@@ -506,7 +589,10 @@ impl Queue {
     }
 
     // The covers go with the tracks, unless other tracks of their albums
-    // are still around, like the tracks that replace these
+    // are still around, like the tracks that replace these. The mark of the
+    // track the music stops after goes as when the track is removed, so
+    // that the Undo of Remove All puts it back; once another playlist is
+    // selected, its tracks are others
     pub(crate) fn clear(&self) {
         self.forget_played_next();
         self.imp().current_pos.replace(None);
@@ -515,6 +601,9 @@ impl Queue {
         let generation = &self.imp().generation;
         generation.set(generation.get() + 1);
         self.notify_generation();
+        if self.imp().stop_after.borrow().is_some() {
+            self.stop_after_removed();
+        }
     }
 
     pub(crate) fn skip_track(&self, pos: u32) -> Option<Track> {
@@ -573,19 +662,91 @@ impl Queue {
     // The position after the current track, or the first one if there
     // is no current track, skipping the tracks whose files weren't found
     fn next_pos(&self, repeat_mode: RepeatMode) -> Option<u32> {
-        let n_tracks = self.imp().store.n_items();
         let Some(current) = self.current_track_index() else {
             return self.playable_from(0);
         };
+        self.pos_after(current, repeat_mode)
+    }
 
+    // The position that plays after the track at `pos`
+    fn pos_after(&self, pos: u32, repeat_mode: RepeatMode) -> Option<u32> {
+        let n_tracks = self.imp().store.n_items();
         match repeat_mode {
-            RepeatMode::Consecutive => self.playable_from(current + 1),
-            RepeatMode::RepeatOne => Some(current).filter(|&pos| self.playable(pos)),
-            // Round to the start, and to the current track itself
-            RepeatMode::RepeatAll => (current + 1..n_tracks)
-                .chain(0..=current)
+            RepeatMode::Consecutive => self.playable_from(pos + 1),
+            RepeatMode::RepeatOne => Some(pos).filter(|&pos| self.playable(pos)),
+            // Round to the start, and to the track itself
+            RepeatMode::RepeatAll => (pos + 1..n_tracks)
+                .chain(0..=pos)
                 .find(|&pos| self.playable(pos)),
         }
+    }
+
+    // The track that plays `ahead` from now, as the queue goes on from
+    // `elapsed` into the current track, or from the start of the first one
+    // that can play when none is current, in its repeat mode; see
+    // `AudioPlayer::update_timer_track()`. None when the queue ends first,
+    // when a track on the way has no known length, or when the music stops
+    // after the marked track before then (`stop_after()`); the marked track
+    // itself when the time comes as it plays. Going round and round, as
+    // Repeat All and Repeat Track do, it walks the queue once: after a lap,
+    // the time left is what's over once as many laps as fit have played
+    pub(crate) fn track_playing_in(&self, elapsed: Duration, ahead: Duration) -> Option<Track> {
+        let repeat_mode = self.repeat_mode();
+        let mark = self.stop_after();
+        let mut pos = self
+            .current_track_index()
+            .or_else(|| self.playable_from(0))?;
+        // From the start of the track at `pos`
+        let mut left = elapsed + ahead;
+        // A lap starts after the first track, which was partly heard
+        let mut lap_start = None;
+        let mut lap_length = Duration::ZERO;
+        let mut lapped = false;
+        loop {
+            let track = self.track_at(pos)?;
+            let length = track.length();
+            if length.is_zero() {
+                return None;
+            }
+            if left < length {
+                return Some(track);
+            }
+            if mark.as_ref() == Some(&track) {
+                return None;
+            }
+            left -= length;
+            let next = self.pos_after(pos, repeat_mode)?;
+            match lap_start {
+                None => lap_start = Some(next),
+                Some(start) if !lapped => {
+                    lap_length += length;
+                    if next == start {
+                        lapped = true;
+                        let over = left.as_nanos() % lap_length.as_nanos();
+                        left = Duration::from_nanos(u64::try_from(over).unwrap_or(u64::MAX));
+                    }
+                }
+                Some(_) => (),
+            }
+            pos = next;
+        }
+    }
+
+    // The last movement of the work of `track`, as far as its movements
+    // follow on from `track` in the queue, as under a header of the queue;
+    // `track` itself when the work ends there, or it isn't a movement. It
+    // goes by the queue rather than by the rows shown, which a search can
+    // leave out
+    pub(crate) fn work_end(&self, track: &Track) -> Option<Track> {
+        let mut pos = self.position(track)?;
+        let mut end = track.clone();
+        while let Some(next) = self.track_at(pos + 1)
+            && continues_work(&end, &next)
+        {
+            end = next;
+            pos += 1;
+        }
+        Some(end)
     }
 
     pub(crate) fn set_repeat_mode(&self, repeat_mode: RepeatMode) {
@@ -1503,5 +1664,215 @@ mod tests {
         let (_, removed, added) = changes[0];
         assert_eq!(added - removed, 3);
         assert_eq!(queue.n_tracks(), 9);
+    }
+
+    #[test]
+    fn one_track_at_a_time_is_marked_to_stop_after() {
+        let (queue, t) = queue_of(3);
+        queue.set_stop_after(Some(&t[0]));
+        assert_eq!(queue.stop_after(), Some(t[0].clone()));
+        assert!(t[0].stops_after());
+
+        queue.set_stop_after(Some(&t[2]));
+        assert_eq!(queue.stop_after(), Some(t[2].clone()));
+        assert!(!t[0].stops_after());
+        assert!(t[2].stops_after());
+
+        queue.set_stop_after(None);
+        assert_eq!(queue.stop_after(), None);
+        assert!(!t[2].stops_after());
+
+        // One that isn't in the queue, as a menu can still hold
+        let gone = Track::new(TrackData::default());
+        queue.set_stop_after(Some(&gone));
+        assert_eq!(queue.stop_after(), None);
+        assert!(!gone.stops_after());
+    }
+
+    #[test]
+    fn the_mark_stays_through_moves_sorts_and_shuffles() {
+        let (queue, t) = queue_of(5);
+        queue.set_stop_after(Some(&t[1]));
+        let notified = Rc::new(Cell::new(0));
+        queue.connect_stop_after_notify({
+            let notified = notified.clone();
+            move |_| notified.set(notified.get() + 1)
+        });
+
+        queue.move_tracks(&[t[1].clone()], None);
+        queue.sort(SortKey::Reverse);
+        queue.shuffle(None, &HashMap::new(), 0, &mut seeded(1));
+        let arriving = [Track::new(TrackData::default())];
+        queue.mix_in(&arriving, |_| HashMap::new(), None, &mut seeded(2));
+        queue.track_changed(&t[1]);
+
+        assert_eq!(queue.stop_after(), Some(t[1].clone()));
+        assert!(t[1].stops_after());
+        assert_eq!(notified.get(), 0);
+    }
+
+    #[test]
+    fn a_removed_mark_comes_back_with_the_undo() {
+        let (queue, t) = queue_of(4);
+        queue.set_stop_after(Some(&t[2]));
+        let runs = queue.remove_tracks(&[t[1].clone(), t[2].clone()]);
+        assert_eq!(queue.stop_after(), None);
+        assert!(!t[2].stops_after());
+        for run in runs.iter().rev() {
+            queue.put_back(run);
+        }
+        assert_eq!(queue.stop_after(), Some(t[2].clone()));
+        assert!(t[2].stops_after());
+
+        // Not once another track was marked, or the mark was turned off
+        for other in [Some(&t[0]), None] {
+            queue.set_stop_after(Some(&t[2]));
+            let runs = queue.remove_tracks(&[t[2].clone()]);
+            queue.set_stop_after(other);
+            for run in runs.iter().rev() {
+                queue.put_back(run);
+            }
+            assert_eq!(queue.stop_after().as_ref(), other);
+            assert!(!t[2].stops_after());
+        }
+    }
+
+    #[test]
+    fn removing_the_marked_track_notifies_once_the_current_track_is_found() {
+        let (queue, t) = queue_of(4);
+        queue.set_current_track(Some(t[3].clone()));
+        queue.set_stop_after(Some(&t[1]));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        queue.connect_stop_after_notify({
+            let seen = seen.clone();
+            move |queue| seen.borrow_mut().push(queue.current())
+        });
+        queue.remove_tracks(&[t[1].clone()]);
+        assert_eq!(*seen.borrow(), [Some(t[3].clone())]);
+    }
+
+    #[test]
+    fn the_mark_goes_with_the_queue_and_comes_back_with_remove_all_undone() {
+        let (queue, t) = queue_of(3);
+        queue.set_stop_after(Some(&t[1]));
+        let all = RemovedRun::all(queue.tracks());
+        queue.clear();
+        assert_eq!(queue.stop_after(), None);
+        assert!(!t[1].stops_after());
+        queue.put_back(&all);
+        assert_eq!(queue.stop_after(), Some(t[1].clone()));
+        assert!(t[1].stops_after());
+
+        // Another playlist's tracks are others
+        queue.clear();
+        queue.add_tracks(&[Track::new(TrackData::default())]);
+        assert_eq!(queue.stop_after(), None);
+    }
+
+    #[test]
+    fn a_work_ends_at_its_last_movement_in_the_queue() {
+        let queue = Queue::default();
+        let t = [
+            Track::new(TrackData::default()),
+            Track::new(TrackData::movement_of("Work", "album", 1)),
+            Track::new(TrackData::movement_of("Work", "album", 2)),
+            Track::new(TrackData::movement_of("Work", "album", 3)),
+            // The work again, from its start
+            Track::new(TrackData::movement_of("Work", "album", 1)),
+        ];
+        queue.add_tracks(&t);
+        for from in 1..=3 {
+            assert_eq!(queue.work_end(&t[from]), Some(t[3].clone()), "{from}");
+        }
+        assert_eq!(queue.work_end(&t[4]), Some(t[4].clone()));
+        assert_eq!(queue.work_end(&t[0]), Some(t[0].clone()));
+        assert_eq!(queue.work_end(&Track::new(TrackData::default())), None);
+    }
+
+    // A queue of tracks that last these seconds
+    fn queue_lasting(seconds: &[u64]) -> (Queue, Vec<Track>) {
+        let queue = Queue::default();
+        let tracks: Vec<Track> = seconds
+            .iter()
+            .map(|&seconds| Track::new(TrackData::lasting(seconds)))
+            .collect();
+        queue.add_tracks(&tracks);
+        (queue, tracks)
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn the_track_playing_when_the_time_comes() {
+        let (queue, t) = queue_lasting(&[100, 200, 300]);
+        queue.set_current_track(Some(t[0].clone()));
+        let playing_in = |elapsed, ahead| queue.track_playing_in(secs(elapsed), secs(ahead));
+        // From where the current track is
+        assert_eq!(playing_in(30, 60), Some(t[0].clone()));
+        assert_eq!(playing_in(50, 60), Some(t[1].clone()));
+        assert_eq!(playing_in(0, 299), Some(t[1].clone()));
+        assert_eq!(playing_in(0, 300), Some(t[2].clone()));
+        // Once the queue ended
+        assert_eq!(playing_in(0, 600), None);
+        // Without a current track, from the start of the first one
+        queue.set_current_track(None);
+        assert_eq!(playing_in(0, 150), Some(t[1].clone()));
+    }
+
+    #[test]
+    fn the_track_playing_when_the_time_comes_round_again() {
+        let (queue, t) = queue_lasting(&[100, 200, 300]);
+        queue.set_current_track(Some(t[1].clone()));
+        let playing_in = |ahead| queue.track_playing_in(secs(50), secs(ahead));
+
+        queue.set_repeat_mode(RepeatMode::RepeatOne);
+        assert_eq!(playing_in(12 * 3600), Some(t[1].clone()));
+
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        // The rest of track 1, then 2, and round to 0
+        assert_eq!(playing_in(150 + 300 + 50), Some(t[0].clone()));
+        // 12 hours on, as many laps of 10 minutes later
+        for ahead in [10, 150 + 10, 150 + 300 + 10] {
+            assert_eq!(playing_in(ahead), playing_in(ahead + 72 * 600), "{ahead}");
+        }
+    }
+
+    #[test]
+    fn the_track_playing_when_the_time_comes_skips_missing_tracks() {
+        let queue = Queue::default();
+        let t = [
+            Track::new(TrackData::lasting(100)),
+            missing_track("gone"),
+            Track::new(TrackData::lasting(100)),
+        ];
+        queue.add_tracks(&t);
+        queue.set_current_track(Some(t[0].clone()));
+        assert_eq!(
+            queue.track_playing_in(secs(0), secs(150)),
+            Some(t[2].clone())
+        );
+
+        // Past a track whose length isn't known, there's no telling
+        let unknown = Track::new(TrackData::default());
+        queue.add_tracks(&[unknown, Track::new(TrackData::lasting(100))]);
+        assert_eq!(queue.track_playing_in(secs(0), secs(250)), None);
+    }
+
+    #[test]
+    fn the_music_stops_after_the_marked_track_before_the_time_comes() {
+        let (queue, t) = queue_lasting(&[100, 100, 100]);
+        queue.set_current_track(Some(t[0].clone()));
+        queue.set_stop_after(Some(&t[1]));
+        // In the marked track, which plays to its end
+        assert_eq!(
+            queue.track_playing_in(secs(0), secs(150)),
+            Some(t[1].clone())
+        );
+        // After it, the music stopped already
+        assert_eq!(queue.track_playing_in(secs(0), secs(250)), None);
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        assert_eq!(queue.track_playing_in(secs(0), secs(12 * 3600)), None);
     }
 }

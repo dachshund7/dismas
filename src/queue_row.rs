@@ -11,7 +11,7 @@ use crate::{
     application::Application,
     audio::Track,
     cover_picture::CoverPicture,
-    i18n::{i18n_k, ni18n_f, pi18n},
+    i18n::{i18n, i18n_k, ni18n_f, pi18n},
     list_scroll::header_above,
     utils,
 };
@@ -66,7 +66,11 @@ mod imp {
         )]
         pub(crate) track_credits_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub(crate) cover_icons: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(crate) track_playing_image: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(crate) stop_image: TemplateChild<gtk::Image>,
         #[template_child]
         pub(crate) drag_handle: TemplateChild<gtk::Image>,
         #[template_child]
@@ -95,6 +99,14 @@ mod imp {
         // queue, see `Track::picked_by`
         #[property(get, set = Self::set_picked_by, explicit_notify)]
         pub(crate) picked_by: RefCell<String>,
+        // Follows the track: the music stops after it, see
+        // `Track::stops_after`
+        #[property(get, set = Self::set_stops_after, explicit_notify)]
+        pub(crate) stops_after: Cell<bool>,
+        // Follows the track: the sleep timer runs out during it, see
+        // `Track::timer_stops_in`
+        #[property(get, set = Self::set_timer_stops, explicit_notify)]
+        pub(crate) timer_stops: Cell<bool>,
         // Whether the track can be dragged by its handle to another place
         // in the list
         #[property(get, set = Self::set_reorderable, explicit_notify)]
@@ -240,6 +252,22 @@ mod imp {
             }
         }
 
+        fn set_stops_after(&self, stops_after: bool) {
+            if stops_after != self.stops_after.replace(stops_after) {
+                let obj = self.obj();
+                obj.update_stop();
+                obj.notify_stops_after();
+            }
+        }
+
+        fn set_timer_stops(&self, timer_stops: bool) {
+            if timer_stops != self.timer_stops.replace(timer_stops) {
+                let obj = self.obj();
+                obj.update_stop();
+                obj.notify_timer_stops();
+            }
+        }
+
         fn set_track_title(&self, title: String) {
             self.track_title_label.set_label(&title);
         }
@@ -305,6 +333,10 @@ impl QueueRow {
             .bind(self, "missing", gtk::Widget::NONE);
         item.chain_property::<Track>("picked-by")
             .bind(self, "picked-by", gtk::Widget::NONE);
+        item.chain_property::<Track>("stops-after")
+            .bind(self, "stops-after", gtk::Widget::NONE);
+        item.chain_property::<Track>("timer-stops-in")
+            .bind(self, "timer-stops", gtk::Widget::NONE);
         utils::keep_selected_state(
             list_item,
             self,
@@ -726,10 +758,9 @@ impl QueueRow {
         )
     }
 
-    // The current track shows a pause icon over its cover while the player
-    // is paused. The icon of the other rows is see-through, so it has no
-    // name there, as a screen reader would read it on every row; GTK still
-    // presents an icon with the hidden state
+    // The current track shows a play icon over its cover, or a pause icon
+    // while the player is paused. Screen readers present only the icons
+    // that show, so the other rows' hidden icon isn't read on every row
     fn update_playing_icon(&self) {
         let imp = self.imp();
         let (icon, label) = if imp.paused.get() {
@@ -741,20 +772,39 @@ impl QueueRow {
             )
         };
         imp.track_playing_image.set_icon_name(Some(icon));
-        if imp.playing.get() {
-            imp.track_playing_image
-                .update_property(&[gtk::accessible::Property::Label(&label)]);
-        } else {
-            imp.track_playing_image
-                .reset_property(gtk::AccessibleProperty::Label);
-        }
+        imp.track_playing_image
+            .update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 
     fn update_playing(&self) {
         let imp = self.imp();
-        let opacity = if imp.playing.get() { 1.0 } else { 0.0 };
-        imp.track_playing_image.set_opacity(opacity);
+        imp.track_playing_image.set_visible(imp.playing.get());
         self.update_playing_icon();
+        self.update_cover_icons();
+    }
+
+    // The track the music stops after, or that the sleep timer runs out
+    // during, shows a stop icon over its cover, which screen readers name
+    // as the tooltip's last line does; next to the play or pause icon, when
+    // it's the current track
+    fn update_stop(&self) {
+        let imp = self.imp();
+        let line = stop_line(imp.stops_after.get(), imp.timer_stops.get());
+        imp.stop_image.set_visible(line.is_some());
+        if let Some(line) = &line {
+            imp.stop_image
+                .update_property(&[gtk::accessible::Property::Label(line)]);
+        }
+        self.update_cover_icons();
+    }
+
+    // The scrim goes under the icons that show, and only then. It goes by
+    // the row's state rather than by the icons, whose `is_visible()` is
+    // false while the scrim is hidden
+    fn update_cover_icons(&self) {
+        let imp = self.imp();
+        let shown = imp.playing.get() || imp.stops_after.get() || imp.timer_stops.get();
+        imp.cover_icons.set_visible(shown);
     }
 
     // A track that the smart playlist the queue follows put in shows the
@@ -807,7 +857,8 @@ impl QueueRow {
     // work from the header of their section, which may be scrolled away, and
     // the levels of the work go above the movement, from the largest down,
     // and for a missing track, where its file was looked for; and last, the
-    // smart playlist that picked it, which the sparkle doesn't name
+    // smart playlist that picked it, which the sparkle doesn't name, and
+    // whether the music stops after it or during it, as the stop icon says
     fn tooltip(&self) -> String {
         let imp = self.imp();
         let track = self.track();
@@ -822,6 +873,7 @@ impl QueueRow {
             .map(|path| path.display().to_string());
         let work = track.as_ref().and_then(Track::movement_work);
         let picked = picked_line(&imp.picked_by.borrow());
+        let stop = stop_line(imp.stops_after.get(), imp.timer_stops.get());
 
         let mut lines = vec![title.as_str(), artist.as_str()];
         if track.as_ref().is_some_and(Track::has_movement_levels) {
@@ -830,6 +882,7 @@ impl QueueRow {
         lines.push(&credits);
         lines.extend(path.as_deref());
         lines.extend(picked.as_deref());
+        lines.extend(stop.as_deref());
         if let Some(work) = &work {
             lines.insert(0, work);
         }
@@ -851,4 +904,17 @@ fn picked_line(name: &str) -> Option<String> {
         // queue, which follows it
         i18n_k("Picked by “{playlist}”", &[("playlist", name)])
     })
+}
+
+// What a row says of a track that the music stops after, which is marked
+// for it, or that the sleep timer runs out during, for the tooltip and the
+// name of the stop icon; nothing for any other
+fn stop_line(stops_after: bool, timer_stops: bool) -> Option<String> {
+    if stops_after {
+        Some(i18n("The music stops after this track"))
+    } else if timer_stops {
+        Some(i18n("The sleep timer stops the music during this track"))
+    } else {
+        None
+    }
 }

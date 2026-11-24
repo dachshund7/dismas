@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::audio::TimerEnd;
 
 impl Window {
     // win.sleep-timer-start starts the timer for the minutes picked in the
-    // popover of the sleep timer button, win.sleep-timer-stop-after
-    // stops the music at the end of the "track" or the "work" that is
-    // playing, its state being the one it waits for, and
-    // win.sleep-timer-cancel turns it off
+    // popover of the sleep timer button, and win.sleep-timer-cancel turns
+    // it off, and takes off the mark of the track the music stops after,
+    // which the button shows too (see `Queue::stop_after`)
     pub(super) fn setup_sleep_timer(&self) {
         let player = self.player();
         let timer = player.sleep_timer();
@@ -41,50 +39,17 @@ impl Window {
                     control.close_sleep_timer();
                 })
                 .build(),
-            gio::ActionEntry::builder("sleep-timer-stop-after")
-                .parameter_type(Some(glib::VariantTy::STRING))
-                .state("".to_variant())
-                .activate(|win: &Window, action, target| {
-                    let Some(end) = target.and_then(String::from_variant) else {
-                        return;
-                    };
-                    let player = win.player();
-                    let timer = player.sleep_timer();
-                    // The one that's waiting turns off again
-                    if action
-                        .state()
-                        .is_some_and(|s| s.str() == Some(end.as_str()))
-                    {
-                        timer.cancel();
-                    } else {
-                        match end.as_str() {
-                            "track" => timer.stop_at_end(false),
-                            "work" => timer.stop_at_end(true),
-                            _ => return,
-                        }
-                    }
-                    win.imp().playback_control.close_sleep_timer();
-                })
-                .build(),
             gio::ActionEntry::builder("sleep-timer-cancel")
                 .activate(|win: &Window, _, _| {
-                    win.player().sleep_timer().cancel();
+                    let player = win.player();
+                    player.sleep_timer().cancel();
+                    player.queue().set_stop_after(None);
                     win.imp().playback_control.close_sleep_timer();
                 })
                 .build(),
         ]);
 
-        // What can stop follows the playing track, also while the popover
-        // is open, e.g. as the queue loads at startup
-        let id = player.state().connect_track_notify(clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_| win.update_stop_after()
-        ));
-        self.disconnect_on_close(player.state(), id);
-        self.update_stop_after();
-
-        for property in ["active", "remaining", "waiting-for"] {
+        for property in ["active", "remaining", "finishing"] {
             let id = timer.connect_notify_local(
                 Some(property),
                 clone!(
@@ -95,64 +60,49 @@ impl Window {
             );
             self.disconnect_on_close(timer, id);
         }
+        let queue = player.queue();
+        let id = queue.connect_stop_after_notify(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.update_sleep_timer()
+        ));
+        self.disconnect_on_close(queue, id);
         self.update_sleep_timer();
     }
 
+    // The button shows what the music stops for: the time left, the end of
+    // the track once the timer ran out, and the track marked to stop
+    // after, one per line
     fn update_sleep_timer(&self) {
         let player = self.player();
         let timer = player.sleep_timer();
-        let control = &self.imp().playback_control;
+        let stop_after = player.queue().stop_after();
         if let Some(action) = self
             .lookup_action("sleep-timer-cancel")
             .and_downcast::<gio::SimpleAction>()
         {
-            action.set_enabled(timer.active());
+            action.set_enabled(timer.active() || stop_after.is_some());
         }
 
-        // The button of the end it waits for is highlighted
-        let end = match (timer.active(), timer.waiting_for()) {
-            (true, TimerEnd::Track) => "track",
-            (true, TimerEnd::Work) => "work",
-            _ => "",
-        };
-        if let Some(action) = self
-            .lookup_action("sleep-timer-stop-after")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_state(&end.to_variant());
-        }
-
-        if !timer.active() {
-            // The timer ran out, or was turned off
-            control.set_sleep_timer(None);
-            control.set_sleep_timer_remaining(None);
-        } else if timer.waiting_for() == TimerEnd::Work {
-            control.set_sleep_timer(Some(&i18n("Stopping After This Work")));
-            control.set_sleep_timer_remaining(None);
-        } else if timer.waiting_for() == TimerEnd::Track {
-            control.set_sleep_timer(Some(&i18n("Stopping After This Track")));
-            control.set_sleep_timer_remaining(None);
-        } else {
+        let mut lines = Vec::new();
+        if timer.finishing() {
+            lines.push(i18n("Stopping After This Track"));
+        } else if timer.active() {
             let remaining = utils::format_duration(timer.remaining());
-            let status = i18n_k("Stopping in {time}", &[("time", &remaining)]);
-            control.set_sleep_timer(Some(&status));
-            control.set_sleep_timer_remaining(Some(&status));
+            lines.push(i18n_k("Stopping in {time}", &[("time", &remaining)]));
         }
-    }
-
-    // The music can stop after the track that is playing, and after its
-    // work while it's a movement of one
-    fn update_stop_after(&self) {
-        let track = self.player().state().track();
-        if let Some(action) = self
-            .lookup_action("sleep-timer-stop-after")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_enabled(track.is_some());
+        if let Some(track) = stop_after {
+            lines.push(i18n_k(
+                // Translators: `{title}` must be left unmodified; it is
+                // expanded to the title of the track that the music stops
+                // at the end of
+                "Stopping After “{title}”",
+                &[("title", &track.title())],
+            ));
         }
-        let movement = track.is_some_and(|track| track.is_movement());
+        let status = (!lines.is_empty()).then(|| lines.join("\n"));
         self.imp()
             .playback_control
-            .set_stop_after_work_visible(movement);
+            .set_sleep_timer(status.as_deref());
     }
 }

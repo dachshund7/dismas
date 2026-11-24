@@ -310,6 +310,34 @@ impl TrackData {
         &self.fields
     }
 
+    // A track that lasts `seconds`, for the tests of when the music stops
+    #[cfg(test)]
+    pub(crate) fn lasting(seconds: u64) -> Self {
+        Self {
+            length: Duration::from_secs(seconds),
+            ..Default::default()
+        }
+    }
+
+    // Movement `number` of `work`, which is track `number` of the album
+    // `release`, so that the movements follow each other in their order
+    #[cfg(test)]
+    pub(crate) fn movement_of(work: &str, release: &str, number: u32) -> Self {
+        Self {
+            credits: TrackCredits {
+                work: Some(work.to_string()),
+                movement: Some(format!("Movement {number}")),
+                track_number: Some(number),
+                musicbrainz: MusicBrainzIds {
+                    release: Some(release.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     // The path a search for one looks into: the one shown, outside the
     // sandbox, and for a track of a CUE sheet, its path under the sheet, as
     // the library keeps it
@@ -575,6 +603,15 @@ mod imp {
         // stops following, see `Window::mark_loaded_picks()`
         #[property(get, set = Self::set_picked_by, explicit_notify)]
         pub(crate) picked_by: RefCell<String>,
+        // The music stops at the end of the track, which marks its row: set
+        // by the queue alone, on the one track that is its `stop_after()`
+        #[property(get, set = Self::set_stops_after, explicit_notify)]
+        pub(crate) stops_after: Cell<bool>,
+        // The sleep timer runs out while the track plays, which marks its
+        // row too: set by the player alone, see
+        // `AudioPlayer::update_timer_track()`
+        #[property(get, set = Self::set_timer_stops_in, explicit_notify)]
+        pub(crate) timer_stops_in: Cell<bool>,
         pub(crate) search_key: RefCell<Option<String>>,
     }
 
@@ -757,6 +794,18 @@ mod imp {
             if *self.picked_by.borrow() != picked_by {
                 self.picked_by.replace(picked_by);
                 self.obj().notify_picked_by();
+            }
+        }
+
+        fn set_stops_after(&self, stops_after: bool) {
+            if self.stops_after.replace(stops_after) != stops_after {
+                self.obj().notify_stops_after();
+            }
+        }
+
+        fn set_timer_stops_in(&self, timer_stops_in: bool) {
+            if self.timer_stops_in.replace(timer_stops_in) != timer_stops_in {
+                self.obj().notify_timer_stops_in();
             }
         }
     }

@@ -13,20 +13,6 @@ use log::error;
 
 use crate::audio::PlaybackAction;
 
-// What the music stops at the end of, rather than when the timer runs out
-#[derive(Clone, Copy, Debug, glib::Enum, PartialEq, Eq, Default)]
-#[enum_type(name = "DismasTimerEnd")]
-pub(crate) enum TimerEnd {
-    #[default]
-    None,
-    // The track playing: the timer ran out and it's playing to its end, or
-    // the music was asked to stop at its end
-    Track,
-    // The work playing, which goes on while its movements follow each
-    // other: the music was asked to stop at its end
-    Work,
-}
-
 mod imp {
     use super::*;
 
@@ -44,8 +30,10 @@ mod imp {
         // when the timer runs out, instead of right away
         #[property(get, set)]
         pub(crate) finish_track: Cell<bool>,
-        #[property(get, builder(TimerEnd::default()))]
-        pub(crate) waiting_for: Cell<TimerEnd>,
+        // The timer ran out with Finish Last Track, and the track playing
+        // goes on to its end, where the music stops
+        #[property(get)]
+        pub(crate) finishing: Cell<bool>,
 
         pub(crate) deadline: Cell<Option<Instant>>,
         pub(crate) source: RefCell<Option<glib::SourceId>>,
@@ -89,7 +77,7 @@ impl SleepTimer {
         imp.deadline.set(Some(
             Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
         ));
-        self.set_waiting_for(TimerEnd::None);
+        self.set_finishing(false);
         self.set_active(true);
         self.update_remaining();
 
@@ -111,36 +99,21 @@ impl SleepTimer {
         self.stop_countdown();
         self.imp().deadline.set(None);
         self.set_remaining(0);
-        self.set_waiting_for(TimerEnd::None);
+        self.set_finishing(false);
         self.set_active(false);
-    }
-
-    // Stops the music at the end of the track that is playing, or at the
-    // end of its work, without counting down; the player works out where
-    // the work ends, as the tracks after it can change meanwhile
-    pub(crate) fn stop_at_end(&self, work: bool) {
-        self.stop_countdown();
-        self.imp().deadline.set(None);
-        self.set_remaining(0);
-        self.set_waiting_for(if work {
-            TimerEnd::Work
-        } else {
-            TimerEnd::Track
-        });
-        self.set_active(true);
     }
 
     // Waits for the end of the track instead of stopping the music now
     pub(crate) fn wait_for_track_end(&self) {
-        self.set_waiting_for(TimerEnd::Track);
+        self.set_finishing(true);
     }
 
     // There's no track playing any more, as the queue was emptied or
-    // another playlist was selected. Waiting for the end of the track or
-    // the work is over, so the timer turns off; a countdown goes on, as it
-    // doesn't depend on a track
+    // another playlist was selected. Waiting for the end of the track is
+    // over, so the timer turns off; a countdown goes on, as it doesn't
+    // depend on a track
     pub(crate) fn track_gone(&self) {
-        if self.waiting_for() != TimerEnd::None {
+        if self.finishing() {
             self.cancel();
         }
     }
@@ -190,9 +163,9 @@ impl SleepTimer {
         }
     }
 
-    fn set_waiting_for(&self, end: TimerEnd) {
-        if self.imp().waiting_for.replace(end) != end {
-            self.notify_waiting_for();
+    fn set_finishing(&self, finishing: bool) {
+        if self.imp().finishing.replace(finishing) != finishing {
+            self.notify_finishing();
         }
     }
 }
@@ -202,34 +175,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stopping_at_the_end_of_the_track_or_the_work() {
+    fn finishing_the_last_track_and_turning_off() {
         let (sender, _receiver) = async_channel::unbounded();
         let timer = SleepTimer::new(sender);
 
-        timer.stop_at_end(true);
+        timer.start(10);
         assert!(timer.active());
-        assert_eq!(timer.waiting_for(), TimerEnd::Work);
-        assert_eq!(timer.remaining(), 0);
+        assert!(!timer.finishing());
+        assert!(timer.remaining() > 0);
 
-        timer.stop_at_end(false);
-        assert_eq!(timer.waiting_for(), TimerEnd::Track);
+        // The timer ran out with Finish Last Track
+        timer.wait_for_track_end();
+        assert!(timer.active());
+        assert!(timer.finishing());
 
-        timer.stop_at_end(true);
+        // Starting again counts down rather than waiting for the track
+        timer.start(5);
+        assert!(!timer.finishing());
+
+        timer.wait_for_track_end();
         timer.cancel();
         assert!(!timer.active());
-        assert_eq!(timer.waiting_for(), TimerEnd::None);
+        assert!(!timer.finishing());
+        assert_eq!(timer.remaining(), 0);
     }
 
     #[test]
     fn waiting_for_the_end_stops_once_the_track_is_gone() {
         let (sender, _receiver) = async_channel::unbounded();
         let timer = SleepTimer::new(sender);
-
-        for work in [false, true] {
-            timer.stop_at_end(work);
-            timer.track_gone();
-            assert!(!timer.active());
-        }
 
         // The track the timer ran out during, with Finish Last Track
         timer.start(10);

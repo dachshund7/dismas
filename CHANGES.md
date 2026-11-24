@@ -124,6 +124,16 @@ All notable changes to this project will be documented in this file.
   finds the arrangements of a favorite work, and the work and the other
   arrangements of a favorite arrangement. So a search saved from the
   Works page with the heart on plays what the page shows
+- Stop After This Track is in the menu of each track of the queue rather
+  than in the popover of the sleep timer, so the music can stop after any
+  track, not only the one playing. The track shows a stop icon on its
+  cover, next to the play or pause icon of the track playing, and keeps it
+  as tracks are moved, sorted or shuffled, until the music stops there.
+  Stop After This Work, in the menu of a movement, marks the last movement
+  of its work. While a track is marked, the sleep timer's button is
+  highlighted, its tooltip and popover say which track, and Turn Off takes
+  the mark off. While the sleep timer counts down, the track that it runs
+  out during shows the stop icon too
 
 ### Fixed
 
