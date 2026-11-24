@@ -715,9 +715,13 @@ impl AudioPlayer {
         self.skip_next();
     }
 
+    // Called at each seek and track change: the controllers and the state
+    // are only told when whether Play waits for tracks changes
     fn set_ended(&self, ended: Ended) {
-        self.ended.set(ended);
         let waits = ended == Ended::PlayWaits;
+        if (self.ended.replace(ended) == Ended::PlayWaits) == waits {
+            return;
+        }
         // The controllers hear of it before the window, which can answer
         // from inside that call and set it again; told after, they'd hear
         // of the two in the wrong order

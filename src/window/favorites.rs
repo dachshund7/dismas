@@ -51,6 +51,19 @@ impl Window {
         self.favorite_works_changed();
     }
 
+    // The play stats of renamed files followed them, see
+    // `move_renamed_stats()`: any kind of favorite can have moved. A
+    // favorite album is found again by its first track, which the albums
+    // read again find
+    pub(super) fn favorites_moved(&self) {
+        self.sync_track_favorite();
+        self.player().current_track_stats_changed();
+        let imp = self.imp();
+        imp.library_view.favorite_tracks_changed();
+        self.favorite_works_changed();
+        imp.library_view.reload();
+    }
+
     // A favorite recording makes its work one, so both are followed alike,
     // and a search for the favorite works finds them, or leaves them out
     fn favorite_works_changed(&self) {

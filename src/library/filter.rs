@@ -140,7 +140,7 @@ pub(super) struct PathStats {
     pub(super) favorites: HashMap<PathBuf, i64>,
     favorite_albums: BTreeSet<String>,
     // As plays.db has them, see `Reading::favorite_works`
-    pub(super) favorite_works: Arc<HashSet<String>>,
+    favorite_works: HashSet<String>,
 }
 
 impl From<play_stats::SearchStats> for PathStats {
@@ -163,7 +163,7 @@ impl From<play_stats::SearchStats> for PathStats {
                 .filter_map(|(uri, marked)| Some((by_path(&uri)?, marked)))
                 .collect(),
             favorite_albums: stats.favorite_albums,
-            favorite_works: Arc::new(stats.favorite_works),
+            favorite_works: stats.favorite_works,
         }
     }
 }
@@ -212,12 +212,29 @@ pub(super) fn search_stats(_needs: &Needs) -> Arc<PathStats> {
     Arc::new(TEST_SEARCH_STATS.with_borrow(Clone::clone).into())
 }
 
+// The favorite works of `stats`, widened to those that are one with them,
+// read with `conn` without the `hidden` folders, as the Works page has
+// them, see `WorkListings`: what `is:favorite-work` finds, for a rule and
+// for a search alike. Only when the search needs them, as that reads every
+// track of a work; a read that fails, as one that's stopped does, fails
+// the statement rather than finding less
+pub(super) fn widened_favorite_works(
+    conn: &Connection,
+    hidden: &[PathBuf],
+    needs: &Needs,
+    stats: &PathStats,
+) -> rusqlite::Result<Arc<HashSet<String>>> {
+    if !needs.favorite_works || stats.favorite_works.is_empty() {
+        return Ok(Arc::default());
+    }
+    Ok(Arc::new(
+        query_work_listings(conn, hidden)?.widen(&stats.favorite_works),
+    ))
+}
+
 impl Matcher {
-    // Without a `Reading`, the favorite works are widened to those that are
-    // one with them, read with `conn` without the `hidden` folders, as the
-    // Works page has them, see `WorkListings`. Only when the search needs
-    // them, as that reads every track of a work; a read that fails, as one
-    // that's stopped does, fails the statement rather than finding less
+    // Without a `Reading`, the favorite works are widened for each
+    // statement, see `widened_favorite_works()`
     fn new(
         query: &Arc<Query>,
         sources: Option<&SearchSources>,
@@ -233,10 +250,7 @@ impl Matcher {
         );
         let favorite_works = match reading {
             Some(reading) => Arc::clone(&reading.favorite_works),
-            None if needs.favorite_works && !stats.favorite_works.is_empty() => {
-                Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
-            }
-            None => Arc::clone(&stats.favorite_works),
+            None => widened_favorite_works(conn, hidden, &needs, &stats)?,
         };
         Ok(Self {
             query: query.at(&context),

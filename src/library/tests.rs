@@ -6280,11 +6280,17 @@ fn a_renamed_file_is_found_by_its_identity() {
                    identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
                    lasting: bool|
      -> Vec<Lookup> {
-        super::seen::query_renamed_to(&conn, paths, identity, &|_: &Path| lasting)
-            .unwrap()
-            .into_iter()
-            .map(|(_, lookup)| lookup)
-            .collect()
+        super::seen::query_renamed_to(
+            &conn,
+            paths,
+            &[PathBuf::from("/")],
+            identity,
+            &|_: &Path| lasting,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|(_, lookup)| lookup)
+        .collect()
     };
     assert_eq!(
         lookups(&paths, &identity, true),

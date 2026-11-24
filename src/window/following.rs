@@ -820,11 +820,7 @@ impl Window {
             return;
         }
         let player = self.player();
-        let following = self
-            .may_top_up()
-            .then(|| self.endless_following())
-            .flatten();
-        let Some(following) = following else {
+        let Some(following) = self.endless_following() else {
             player.no_more_tracks();
             return;
         };
@@ -841,10 +837,14 @@ impl Window {
             && self.selected_playlist().is_empty()
     }
 
-    // The endless smart playlist the queue follows, if its rule is still the
-    // one it plays, see `check_following()`, and the queue isn't too long
-    // for more of its tracks, which ends the following
+    // The endless smart playlist the queue follows, if the queue can take
+    // more of its tracks, see `may_top_up()`, its rule is still the one it
+    // plays, see `check_following()`, and the queue isn't too long for more
+    // of its tracks, which ends the following
     fn endless_following(&self) -> Option<Following> {
+        if !self.may_top_up() {
+            return None;
+        }
         let following = self.check_following().filter(Following::is_endless)?;
         if self.player().queue().n_tracks() >= MAX_ENDLESS_TRACKS {
             self.stop_following();
@@ -888,7 +888,7 @@ impl Window {
         let (sources, hidden) = self.rule_library();
         // Picked from a library that a scan or the renames are changing,
         // whose helping can come after them without waiting for them
-        let unsettled = self.library_scanning() || imp.following_renames.running();
+        let unsettled = self.library_settling();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -930,7 +930,7 @@ impl Window {
     // waits, see `AudioPlayer::no_more_tracks()`
     fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool, stale: bool) {
         let imp = self.imp();
-        if self.library_scanning() || imp.following_renames.running() {
+        if self.library_settling() {
             let put = move |win: &Self| win.put_helping(read, tracks, playing, true);
             imp.waiting_helping.replace(Some(Box::new(put)));
             return;
@@ -950,16 +950,13 @@ impl Window {
             return;
         }
         let put = self.put_lacked(tracks, None);
-        if put == 0 && stale {
-            let following = self
-                .may_top_up()
-                .then(|| self.endless_following())
-                .flatten();
-            if let Some(following) = following {
-                debug!("Picking more tracks again, as the library changed meanwhile");
-                self.top_up_queue(following, playing);
-                return;
-            }
+        if put == 0
+            && stale
+            && let Some(following) = self.endless_following()
+        {
+            debug!("Picking more tracks again, as the library changed meanwhile");
+            self.top_up_queue(following, playing);
+            return;
         }
         if put > 0 {
             player.play_on(playing);

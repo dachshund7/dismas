@@ -42,7 +42,7 @@ impl Window {
 
     // The tracks a rule picks from the library now, in a separate thread;
     // none when the library can't be read, with why
-    pub(super) async fn rule_tracks(&self, query: Query) -> Result<library::RuleTracks, String> {
+    async fn rule_tracks(&self, query: Query) -> Result<library::RuleTracks, String> {
         let (sources, hidden) = self.rule_library();
         let tracks = gio::spawn_blocking(move || {
             library::rule_tracks(&query, Some(&sources), &hidden, None)

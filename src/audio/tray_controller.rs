@@ -383,7 +383,6 @@ impl Controller for TrayController {
     }
 
     fn set_waits_for_tracks(&self, waits: bool) {
-        // Told at each seek and track change
         let mut snapshot = self.shared.snapshot.borrow_mut();
         if std::mem::replace(&mut snapshot.waits_for_tracks, waits) == waits {
             return;

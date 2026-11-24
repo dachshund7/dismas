@@ -192,22 +192,7 @@ pub(crate) fn rename_lookups(
         let identity = file_status(path).ok()?.identity;
         Some((i64::try_from(identity.inode).ok()?, identity.created?))
     };
-    let inside: Vec<PathBuf> = paths
-        .iter()
-        .filter(|path| within.iter().any(|folder| path.starts_with(folder)))
-        .cloned()
-        .collect();
-    let mut lookups: HashMap<PathBuf, Lookup> =
-        query_renamed_to(conn, &inside, &identity, &inodes_last)?
-            .into_iter()
-            .collect();
-    Ok(paths
-        .iter()
-        .map(|path| {
-            let lookup = lookups.remove(path).unwrap_or(Lookup::OutsideMusicFolders);
-            (path.clone(), lookup)
-        })
-        .collect())
+    query_renamed_to(conn, paths, within, &identity, &inodes_last)
 }
 
 // The same, with `identity` giving a file's inode number and creation time
@@ -218,6 +203,7 @@ pub(crate) fn rename_lookups(
 pub(super) fn query_renamed_to(
     conn: &Connection,
     paths: &[PathBuf],
+    within: &[PathBuf],
     identity: &dyn Fn(&Path) -> Option<(i64, i64)>,
     lasting: &dyn Fn(&Path) -> bool,
 ) -> rusqlite::Result<Vec<(PathBuf, Lookup)>> {
@@ -231,6 +217,10 @@ pub(super) fn query_renamed_to(
     let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
     let mut lookups = Vec::new();
     for path in paths {
+        if !within.iter().any(|folder| path.starts_with(folder)) {
+            lookups.push((path.clone(), Lookup::OutsideMusicFolders));
+            continue;
+        }
         let (file, number) = match cue_sheet::missing_location_parts(path) {
             Some((sheet, number)) => (sheet, Some(number)),
             None => (path.as_path(), None),

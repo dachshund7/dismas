@@ -130,7 +130,7 @@ impl Window {
                 move || {
                     // Counted as written only once the copies are, as a scan
                     // that changes nothing doesn't write them, see
-                    // `library_scanned()`; until then, the next tick tries
+                    // `write_smart_copies()`; until then, the next tick tries
                     let writes = play_stats::writes();
                     let kept = &win.imp().kept_copies;
                     if kept.stats_written.get() != writes && win.write_stats_copies() {
@@ -186,7 +186,8 @@ impl Window {
     // Writes the copies of the smart playlists kept, with the tracks their
     // rules pick now, once the library is whole, see `library_whole()`, if
     // they were `asked` to be now or before. After a scan that changed the
-    // library, and after the first one, as the library is whole then
+    // library, and after the first one, which reads what changed while
+    // Dismas was closed, as the library is whole then
     pub(super) fn write_smart_copies(&self, asked: bool) {
         let kept = &self.imp().kept_copies;
         if asked {
@@ -231,13 +232,6 @@ impl Window {
     // sent half, until the scan's end writes it again
     fn library_whole(&self) -> bool {
         self.imp().scanned.get() && !self.library_scanning()
-    }
-
-    // A scan finished: the copies of the smart playlists are written again
-    // when it `changed` the library, and after the `first` one, which reads
-    // what changed while Dismas was closed
-    pub(super) fn library_scanned(&self, changed: bool, first: bool) {
-        self.write_smart_copies(changed || first);
     }
 
     // A smart playlist's rule was saved: its copy is written again with

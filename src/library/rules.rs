@@ -383,13 +383,9 @@ fn read_rule(
     // A favorite work makes those that are one with it on the Works page
     // favorites, as its heart shows them, read in the snapshot of the
     // tracks: the statements of the rule then agree with the units, which
-    // `listed_works()` makes from the same groups
-    let favorite_works =
-        if finds_nothing || !needs.favorite_works || stats.favorite_works.is_empty() {
-            Arc::default()
-        } else {
-            Arc::new(query_work_listings(conn, hidden)?.widen(&stats.favorite_works))
-        };
+    // `listed_works()` makes from the same groups. When it finds nothing,
+    // `stats` are empty, and so are they
+    let favorite_works = widened_favorite_works(conn, hidden, &needs, &stats)?;
     let reading = Reading {
         context,
         stats,

@@ -592,12 +592,10 @@ impl Window {
                 if changed || first {
                     win.follow_renames_then_arrivals();
                 } else {
-                    win.take_arrivals();
-                    win.take_playlist_arrivals();
-                    win.put_waiting_helping();
+                    win.library_settled(true);
                 }
                 win.read_offer_after_scan();
-                win.library_scanned(changed, first);
+                win.write_smart_copies(changed || first);
                 if requested {
                     let msg = if failed {
                         i18n("Unable to scan the music folders")

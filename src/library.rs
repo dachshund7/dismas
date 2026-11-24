@@ -450,14 +450,10 @@ fn query_matching_tracks(
 // see `playlists::LibraryIndex`. This blocks
 pub(crate) fn track_paths() -> Vec<PathBuf> {
     query_or_default("read the paths of the library's tracks", |conn| {
-        query_track_paths(conn)
+        conn.prepare("SELECT path FROM tracks")?
+            .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
+            .collect()
     })
-}
-
-fn query_track_paths<C: FromIterator<PathBuf>>(conn: &Connection) -> rusqlite::Result<C> {
-    conn.prepare("SELECT path FROM tracks")?
-        .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))?
-        .collect()
 }
 
 // What an exported playlist says of a track, in its #EXTINF line, as the
@@ -608,13 +604,16 @@ pub(crate) fn stat_lookups(
     uris: &[String],
     within: &[PathBuf],
 ) -> rusqlite::Result<Vec<(String, Lookup)>> {
-    let tracks: HashSet<PathBuf> = query_track_paths(conn)?;
-    let others: Vec<(String, PathBuf)> = uris
-        .iter()
-        .filter(|uri| uri.starts_with("file:"))
-        .filter_map(|uri| Some((uri.clone(), gio::File::for_uri(uri).path()?)))
-        .filter(|(_, path)| !tracks.contains(path))
-        .collect();
+    let mut track_at = conn.prepare("SELECT EXISTS (SELECT 1 FROM tracks WHERE path = ?1)")?;
+    let mut others: Vec<(String, PathBuf)> = Vec::new();
+    for uri in uris.iter().filter(|uri| uri.starts_with("file:")) {
+        let Some(path) = gio::File::for_uri(uri).path() else {
+            continue;
+        };
+        if !track_at.query_row([path_bytes(&path)], |row| row.get::<_, bool>(0))? {
+            others.push((uri.clone(), path));
+        }
+    }
     let paths: Vec<PathBuf> = others.iter().map(|(_, path)| path.clone()).collect();
     Ok(seen::rename_lookups(conn, &paths, within)?
         .into_iter()

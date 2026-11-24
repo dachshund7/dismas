@@ -2,14 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::play_stats::tests::test_db;
 
 const NOW: i64 = 1_800_000_000;
-
-fn test_db() -> Connection {
-    let mut conn = Connection::open_in_memory().unwrap();
-    migrate(&mut conn).unwrap();
-    conn
-}
 
 // A folder of its own for a test's copy
 fn test_dir() -> PathBuf {
@@ -17,20 +12,14 @@ fn test_dir() -> PathBuf {
 }
 
 fn heard(conn: &mut Connection, uri: &str, ended: i64, counted: bool) -> i64 {
-    let tx = conn.transaction().unwrap();
-    let row = write_listen(
-        &tx,
-        &Listen {
-            uri: uri.to_string(),
-            ended,
-            heard: 300,
-            counted,
-            row: None,
-        },
-    )
-    .unwrap();
-    tx.commit().unwrap();
-    row
+    let listen = Listen {
+        uri: uri.to_string(),
+        ended,
+        heard: 300,
+        counted,
+        row: None,
+    };
+    insert_listen(conn, &listen).unwrap()
 }
 
 fn favorite(conn: &Connection, uri: &str, added: i64) {

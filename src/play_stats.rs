@@ -393,15 +393,12 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
             .optional()?,
         None => None,
     };
-    let uri = saved
-        .as_ref()
-        .map_or(listen.uri.as_str(), |(_, uri, _, _)| uri.as_str());
-    let row = if let Some((row, _, _, _)) = saved {
+    let (row, uri, heard_before, counted_before) = if let Some((row, uri, heard, counted)) = saved {
         tx.execute(
             "UPDATE listens SET ended = ?2, heard = ?3, counted = ?4 WHERE rowid = ?1",
             params![row, listen.ended, listen.heard as i64, listen.counted],
         )?;
-        row
+        (row, uri, heard, counted)
     } else {
         tx.execute(
             "INSERT INTO listens (uri, ended, heard, counted) VALUES (?1, ?2, ?3, ?4)",
@@ -412,11 +409,8 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
                 listen.counted
             ],
         )?;
-        tx.last_insert_rowid()
+        (tx.last_insert_rowid(), listen.uri.clone(), 0, false)
     };
-    let (heard_before, counted_before) = saved
-        .as_ref()
-        .map_or((0, false), |&(_, _, heard, counted)| (heard, counted));
     // The listens are written in different threads, and the last of two
     // close together can be written first
     tx.execute(
@@ -973,7 +967,7 @@ fn update_albums(conn: &mut Connection, updates: &FavoriteAlbumUpdates) -> rusql
 mod tests {
     use super::*;
 
-    fn test_db() -> Connection {
+    pub(super) fn test_db() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
         conn

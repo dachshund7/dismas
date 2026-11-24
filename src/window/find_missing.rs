@@ -236,14 +236,7 @@ impl Window {
             Ok(Ok(0)) | Err(_) => (),
             Ok(Ok(moved)) => {
                 log::info!("The play stats of {moved} renamed tracks followed them");
-                self.sync_track_favorite();
-                self.player().current_track_stats_changed();
-                let imp = self.imp();
-                imp.library_view.favorite_tracks_changed();
-                imp.library_view.refresh_favorites();
-                imp.queue_filter.favorites_changed();
-                // A favorite album is found again by its first track
-                imp.library_view.reload();
+                self.favorites_moved();
             }
             Ok(Err(e)) => log::warn!("Unable to move the play stats of the renamed tracks: {e}"),
         }
@@ -255,11 +248,23 @@ impl Window {
             self.follow_renames();
             return;
         }
-        if imp.arrivals_after_renames.take() {
+        self.library_settled(imp.arrivals_after_renames.take());
+    }
+
+    // No scan runs and no renames are followed any more: what waited for
+    // the library to settle goes on, the new tracks too when `arrivals`
+    // were asked for, see `follow_renames_then_arrivals()`
+    pub(super) fn library_settled(&self, arrivals: bool) {
+        if arrivals {
             self.take_arrivals();
             self.take_playlist_arrivals();
         }
         self.put_waiting_helping();
+    }
+
+    // Whether a scan or following the renames is changing the library
+    pub(super) fn library_settling(&self) -> bool {
+        self.library_scanning() || self.imp().following_renames.running()
     }
 
     // After a scan: the renames are followed before the new tracks are

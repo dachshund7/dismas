@@ -90,6 +90,7 @@ pub(crate) struct WorkRecording {
 
 // A track of an album with works, as the recordings of the works are
 // worked out from
+#[derive(Default)]
 pub(super) struct WorkRow {
     pub(super) album_id: String,
     pub(super) path: PathBuf,
@@ -557,25 +558,14 @@ fn query_listing_rows(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result
     ))?;
     stmt.query_map(rusqlite::params_from_iter(hidden_params), |row| {
         Ok(WorkRow {
-            album_id: String::new(),
-            path: PathBuf::new(),
             work: row.get(0)?,
             // Only whether it's a movement
             order: row.get::<_, bool>(1)?.then(Vec::new),
-            matching: false,
-            name: None,
-            title: None,
-            collection: None,
             composers: row.get(2)?,
-            album: None,
-            dates: Default::default(),
-            performers: None,
             arrangement_of: row.get(3)?,
-            arrangement: None,
             arrangement_of_id: row.get(4)?,
             part_ids: part_ids(row.get(5)?),
-            length: None,
-            added: 0,
+            ..WorkRow::default()
         })
     })?
     .collect()
