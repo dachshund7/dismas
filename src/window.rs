@@ -121,7 +121,8 @@ struct LoadOptions {
     // rather than how many there are
     announce: Option<String>,
     // The smart playlist the queue follows once they're in it, in place of
-    // its tracks, see `following`
+    // its tracks, see `following`; for tracks added, only once they take
+    // over from the one it follows, see `Window::taking_over()`
     following: Option<Following>,
 }
 
@@ -385,6 +386,12 @@ mod imp {
         // shown, which spares reading the setting at every tick of the
         // position, see `show_following()`
         pub(super) follows_endless: Cell<bool>,
+        // The section of the playlist pane's title menu that has Stop
+        // Adding New Tracks while the selected playlist follows a smart
+        // playlist, and the playlist it's for, empty for the queue, see
+        // `show_title_stop()`
+        pub(super) title_stop_section: gio::Menu,
+        pub(super) title_stop_for: RefCell<Option<String>>,
         // The same as `taking_arrivals` for the saved playlists that follow
         // a smart playlist, see `take_playlist_arrivals()`
         pub(super) taking_playlist_arrivals: utils::Rerun,
@@ -924,6 +931,8 @@ mod imp {
                 topped_up_for: RefCell::default(),
                 waiting_helping: RefCell::default(),
                 follows_endless: Cell::new(false),
+                title_stop_section: gio::Menu::new(),
+                title_stop_for: RefCell::default(),
                 taking_playlist_arrivals: utils::Rerun::default(),
                 following_renames: utils::Rerun::default(),
                 library_settles: Cell::new(0),

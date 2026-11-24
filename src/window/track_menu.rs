@@ -47,8 +47,10 @@ impl Window {
         let tracks = match (in_queue, selection) {
             (true, true) => Tracks::InQueue(queue.selected_tracks()),
             (true, false) => Tracks::InQueue(vec![track.clone()]),
-            (false, true) => Tracks::Shown(album_tracks.files()),
-            (false, false) => Tracks::Shown(vec![track.file()]),
+            // A selection, or one track, never takes over from what the
+            // queue follows, see `Window::taking_over()`
+            (false, true) => Tracks::Shown(album_tracks.files(), None),
+            (false, false) => Tracks::Shown(vec![track.file()], None),
         };
         let enabled = self.imp().loads.get() == 0;
         self.add_adding_actions(&actions, enabled, move |_| Some(tracks.clone()));

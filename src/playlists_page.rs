@@ -209,8 +209,8 @@ impl PlaylistsPage {
     }
 
     // Says on the Queue's row that the queue takes in the new tracks of the
-    // smart playlist `name`, or more of its tracks as it ends when it's
-    // endless, or that it doesn't, in place, as `set_kept_playlists()`
+    // smart playlist `name`, or more of its tracks before it runs out when
+    // it's endless, or that it doesn't, in place, as `set_kept_playlists()`
     // changes the rows
     pub(crate) fn set_queue_following(&self, following: Option<(&str, bool)>) {
         let imp = self.imp();
@@ -220,7 +220,7 @@ impl PlaylistsPage {
                 // expanded to the name of a smart playlist, whose rule
                 // picks more tracks when the queue is about to end
                 i18n_k(
-                    "More tracks from “{playlist}” are added as the queue ends",
+                    "More tracks from “{playlist}” are added before the queue runs out",
                     &[("playlist", name)],
                 )
             } else {

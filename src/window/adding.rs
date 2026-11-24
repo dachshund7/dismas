@@ -9,8 +9,11 @@ pub(super) enum Tracks {
     // Tracks of the queue, which are moved rather than added again
     InQueue(Vec<Track>),
     // Tracks of the album or the playlist shown in the pane, which shows
-    // the queue again when they go to it, as with their Add button
-    Shown(Vec<gio::File>),
+    // the queue again when they go to it, as with their Add button; and
+    // for all those of a smart playlist made by the user, what the queue
+    // follows once they're in it, if they take over from what it follows,
+    // see `Window::taking_over()`
+    Shown(Vec<gio::File>, Option<Following>),
     // Albums of the grid, each with what its tracks have to match
     Albums(Vec<(String, TrackFilter)>),
 }
@@ -21,8 +24,15 @@ impl Tracks {
     async fn files(self, win: &Window) -> Option<Vec<gio::File>> {
         match self {
             Tracks::InQueue(tracks) => Some(tracks.iter().map(Track::file).collect()),
-            Tracks::Shown(files) => Some(files),
+            Tracks::Shown(files, _) => Some(files),
             Tracks::Albums(albums) => win.album_files(albums).await,
+        }
+    }
+
+    fn following(&self) -> Option<Following> {
+        match self {
+            Tracks::Shown(_, following) => following.clone(),
+            _ => None,
         }
     }
 }
@@ -42,11 +52,12 @@ impl Window {
                 self.move_to_play_next(tracks);
                 return;
             }
-            Tracks::Shown(_) => self.show_playlist_view(),
+            Tracks::Shown(..) => self.show_playlist_view(),
             Tracks::Albums(_) => {}
         }
 
         let selected = self.selected_playlist();
+        let following = tracks.following();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -67,6 +78,7 @@ impl Window {
                         QueueMode::Add,
                         LoadOptions {
                             place: Place::Next,
+                            following,
                             ..Default::default()
                         },
                     );
@@ -115,11 +127,12 @@ impl Window {
             return;
         }
         let to_queue = name == self.selected_playlist();
-        if to_queue && matches!(tracks, Tracks::Shown(_)) {
+        if to_queue && matches!(tracks, Tracks::Shown(..)) {
             self.show_playlist_view();
         }
 
         let name = name.to_string();
+        let following = tracks.following();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -133,7 +146,7 @@ impl Window {
                 // selected then, and the one that's selected instead doesn't
                 win.after_loads(move |win| {
                     if name == win.selected_playlist() {
-                        win.queue_tracks(files, QueueMode::Add);
+                        win.add_to_queue(files, following);
                     } else {
                         win.append_to_playlist(&name, &files);
                     }

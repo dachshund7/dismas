@@ -77,6 +77,21 @@ All notable changes to this project will be documented in this file.
   and goes on to them, and starts the queue over only when the rule has
   none left; while a scan keeps them waiting, the play button shows
   Pause, which stops the waiting
+- While the queue follows a smart playlist, the tracks its rule put in
+  have a sparkle at the end of their rows, and "Picked by “…”" in their
+  tooltips and for screen readers, so that they're told apart from the
+  tracks you added, also after a restart. The marks go once the queue
+  stops following. Removing the last of those tracks stops it too, as
+  Remove All does, and the toast says so; its Undo puts back both the
+  tracks and the following
+- Adding all the tracks of a smart playlist with Keep Going to a queue
+  that keeps going with another one, with Add, Add to Queue or Play Next
+  on its tracks page, makes it the one that picks more tracks from then
+  on, and the toast says so; the tracks of the other one keep their
+  sparkles, and say which smart playlist picked them
+- Stop Adding New Tracks is also in the menu of the playlist pane's
+  title, next to the tracks, while the playlist shown follows a smart
+  playlist
 - per: keeps at most so many of what by: takes for each composer,
   artist, album artist, album or work, as they're picked, such as
   pick:shuffle per:composer limit:2h by:whole-work for two hours of works

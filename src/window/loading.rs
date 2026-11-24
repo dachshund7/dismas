@@ -131,6 +131,21 @@ impl Window {
         self.load_into_queue(queue, mode, LoadOptions::default());
     }
 
+    // The same for tracks added from the tracks page, which follows
+    // `following` once they're in, for all those of a smart playlist made
+    // by the user, if they take over from what it follows, see
+    // `taking_over()`
+    pub(super) fn add_to_queue(&self, queue: Vec<gio::File>, following: Option<Following>) {
+        self.load_into_queue(
+            queue,
+            QueueMode::Add,
+            LoadOptions {
+                following,
+                ..Default::default()
+            },
+        );
+    }
+
     // Puts the tracks of a playlist in the queue, in place of those of the
     // selected one, once they're read; it goes on from `resume`, paused, or
     // playing with `play`
@@ -309,6 +324,29 @@ impl Window {
                         win.close_queue_search();
                     }
 
+                    // Tracks added only follow a smart playlist when they
+                    // take over from the one the queue follows, as it is
+                    // now that they're read; the toast says so, unless it's
+                    // the same one, which they're more tracks of
+                    let followed = win.following();
+                    let following = match mode {
+                        QueueMode::Add => {
+                            following.and_then(|following| win.taking_over(following))
+                        }
+                        _ => following,
+                    };
+                    let took_over = following.as_ref().filter(|following| {
+                        mode == QueueMode::Add
+                            && !followed
+                                .as_ref()
+                                .is_some_and(|followed| followed.same_as(following))
+                    });
+
+                    // Those the smart playlist the queue follows put in,
+                    // before the rows show them; the queue that's switched
+                    // to is the selected playlist already
+                    win.mark_loaded_picks(&tracks, following.as_ref(), mode == QueueMode::Restore);
+
                     // Bulk add to avoid hammering the UI with list model updates
                     let before = match &place {
                         Place::End => None,
@@ -384,6 +422,8 @@ impl Window {
                         // Nothing to announce
                     } else if replacing {
                         // Its toast is up already
+                    } else if let Some(following) = took_over {
+                        win.add_toast(took_over_message(&following.name, tracks.len()));
                     } else if tracks.len() == 1 {
                         // Allow jumping to the track we just added
                         // If we added a single track, and the queue was empty, we
@@ -1170,6 +1210,23 @@ impl Window {
         imp.drag_overlay.hide_zones();
         imp.playlist_view.stop_autoscroll();
     }
+}
+// The toast of the tracks of a smart playlist that took over from the one
+// the queue followed, `playlist`'s, which picks the tracks that come after
+// them from now on, as the Queue's row says too. The smart playlist comes
+// first, as a narrow window cuts the end
+fn took_over_message(playlist: &str, n_tracks: usize) -> String {
+    ni18n_k(
+        // Translators: `{playlist}` and `{n}` must be left unmodified; they
+        // are expanded to the name of a smart playlist, which picks more
+        // tracks before the queue runs out from now on, in place of the one
+        // it did, and to the number of its tracks added to the queue. Keep
+        // the smart playlist first, as a narrow window cuts the end
+        "More tracks now come from “{playlist}”; added one track",
+        "More tracks now come from “{playlist}”; added {n} tracks",
+        n_tracks as u32,
+        &[("playlist", playlist), ("n", &n_tracks.to_string())],
+    )
 }
 
 // Whether albums from the grid are dragged, rather than files

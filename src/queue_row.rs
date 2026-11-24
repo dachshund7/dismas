@@ -11,7 +11,7 @@ use crate::{
     application::Application,
     audio::Track,
     cover_picture::CoverPicture,
-    i18n::{ni18n_f, pi18n},
+    i18n::{i18n_k, ni18n_f, pi18n},
     list_scroll::header_above,
     utils,
 };
@@ -69,6 +69,8 @@ mod imp {
         pub(crate) track_playing_image: TemplateChild<gtk::Image>,
         #[template_child]
         pub(crate) drag_handle: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(crate) picked_image: TemplateChild<gtk::Image>,
 
         #[property(get, set, nullable)]
         pub(crate) track: RefCell<Option<Track>>,
@@ -89,6 +91,10 @@ mod imp {
         // Follows the track, whose file wasn't found
         #[property(get, set = Self::set_missing, explicit_notify)]
         pub(crate) missing: Cell<bool>,
+        // Follows the track: the smart playlist whose rule put it in the
+        // queue, see `Track::picked_by`
+        #[property(get, set = Self::set_picked_by, explicit_notify)]
+        pub(crate) picked_by: RefCell<String>,
         // Whether the track can be dragged by its handle to another place
         // in the list
         #[property(get, set = Self::set_reorderable, explicit_notify)]
@@ -225,6 +231,15 @@ mod imp {
             }
         }
 
+        fn set_picked_by(&self, picked_by: String) {
+            if *self.picked_by.borrow() != picked_by {
+                self.picked_by.replace(picked_by);
+                let obj = self.obj();
+                obj.update_picked();
+                obj.notify_picked_by();
+            }
+        }
+
         fn set_track_title(&self, title: String) {
             self.track_title_label.set_label(&title);
         }
@@ -288,6 +303,8 @@ impl QueueRow {
             .bind(self, "flashing", gtk::Widget::NONE);
         item.chain_property::<Track>("missing")
             .bind(self, "missing", gtk::Widget::NONE);
+        item.chain_property::<Track>("picked-by")
+            .bind(self, "picked-by", gtk::Widget::NONE);
         utils::keep_selected_state(
             list_item,
             self,
@@ -740,6 +757,23 @@ impl QueueRow {
         self.update_playing_icon();
     }
 
+    // A track that the smart playlist the queue follows put in shows the
+    // sparkle at the end of its row, which screen readers name as the
+    // tooltip's last line does; hidden, the icon isn't presented at all
+    fn update_picked(&self) {
+        let imp = self.imp();
+        let line = picked_line(&imp.picked_by.borrow());
+        imp.picked_image.set_visible(line.is_some());
+        match line {
+            Some(line) => imp
+                .picked_image
+                .update_property(&[gtk::accessible::Property::Label(&line)]),
+            None => imp
+                .picked_image
+                .reset_property(gtk::AccessibleProperty::Label),
+        }
+    }
+
     // Selected rows are highlighted in selection mode, in place of a
     // check button, so the cover stays visible
     fn update_selected(&self) {
@@ -772,7 +806,8 @@ impl QueueRow {
     // shows the whole text of the row; for movements, that includes the
     // work from the header of their section, which may be scrolled away, and
     // the levels of the work go above the movement, from the largest down,
-    // and for a missing track, where its file was looked for
+    // and for a missing track, where its file was looked for; and last, the
+    // smart playlist that picked it, which the sparkle doesn't name
     fn tooltip(&self) -> String {
         let imp = self.imp();
         let track = self.track();
@@ -786,6 +821,7 @@ impl QueueRow {
             .and_then(|t| t.file().path())
             .map(|path| path.display().to_string());
         let work = track.as_ref().and_then(Track::movement_work);
+        let picked = picked_line(&imp.picked_by.borrow());
 
         let mut lines = vec![title.as_str(), artist.as_str()];
         if track.as_ref().is_some_and(Track::has_movement_levels) {
@@ -793,6 +829,7 @@ impl QueueRow {
         }
         lines.push(&credits);
         lines.extend(path.as_deref());
+        lines.extend(picked.as_deref());
         if let Some(work) = &work {
             lines.insert(0, work);
         }
@@ -803,4 +840,15 @@ impl QueueRow {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+// What a row says of a track that the smart playlist `name` picked, for
+// the tooltip and the sparkle's name; nothing for one it didn't
+fn picked_line(name: &str) -> Option<String> {
+    (!name.is_empty()).then(|| {
+        // Translators: `{playlist}` must be left unmodified; it is expanded
+        // to the name of a smart playlist, whose rule put the track in the
+        // queue, which follows it
+        i18n_k("Picked by “{playlist}”", &[("playlist", name)])
+    })
 }

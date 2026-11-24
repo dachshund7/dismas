@@ -19,6 +19,7 @@
     <file alias="media-playlist-shuffle.svg">assets/icons/media-playlist-shuffle-symbolic.svg</file>
     <file alias="media-skip-backward-symbolic.svg">assets/icons/media-skip-backward-symbolic.svg</file>
     <file alias="media-skip-forward-symbolic.svg">assets/icons/media-skip-forward-symbolic.svg</file>
+    <file alias="picked-symbolic.svg">assets/icons/picked-symbolic.svg</file>
     <file alias="selection-mode-symbolic.svg">assets/icons/selection-mode-symbolic.svg</file>
     <file alias="sheet-music-symbolic.svg">assets/icons/sheet-music-symbolic.svg</file>
     <file alias="tracks-symbolic.svg">assets/icons/tracks-symbolic.svg</file>

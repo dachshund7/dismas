@@ -126,6 +126,20 @@ template $DismasQueueRow: Widget {
 
     }
 
+    // Marks a track that the rule of the smart playlist the queue follows
+    // put in; named only while it shows (queue_row.rs). Like the playing
+    // icon, it takes no input, so a click or a long press reaches the row
+    Image picked_image {
+      icon-name: "picked-symbolic";
+      valign: center;
+      visible: false;
+      can-target: false;
+
+      styles [
+        "dim-label",
+      ]
+    }
+
     styles [
       "track-details",
     ]

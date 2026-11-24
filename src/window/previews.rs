@@ -178,6 +178,17 @@ impl Window {
         ));
     }
 
+    // What the queue follows once all the tracks of the smart playlist made
+    // by the user that the tracks page shows are in it, as they play in its
+    // place, or take over from what it follows, see `taking_over()`; none
+    // for a selection of them, as in selection mode, which its buttons take
+    pub(super) fn shown_whole_following(&self) -> Option<Following> {
+        let imp = self.imp();
+        (!imp.album_tracks.selection_mode())
+            .then(|| imp.shown_following.borrow().clone())
+            .flatten()
+    }
+
     // The Play button of the tracks page, or a click on its track at `pos`:
     // an album and a smart playlist play the tracks shown in place of the
     // queue; a saved playlist is switched to and plays, from where it was,
@@ -197,9 +208,7 @@ impl Window {
                     .flatten()
                     .and_then(|track| files.iter().position(|f| f.equal(&track.file())))
                     .unwrap_or(0);
-                let following = (!album_tracks.selection_mode())
-                    .then(|| self.imp().shown_following.borrow().clone())
-                    .flatten();
+                let following = self.shown_whole_following();
                 self.play_shown_tracks(files, start as u32, following);
             }
             Some(name) => {

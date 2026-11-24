@@ -349,6 +349,175 @@ fn retain_unshuffled_in(dir: &Path, names: &[String]) {
     }
 }
 
+// The tracks of the queue that a smart playlist put in, see
+// `Track::picked_by`, for when its tracks are read again, as at startup,
+// each under the name of the smart playlist that picked it: the one the
+// queue follows, or one it took over from, see `Window::taking_over()`.
+// They're kept apart from the queue's file, a playlist that other players
+// read too, and whose files go through many hands that would all have to
+// carry the marks. One entry for each track marked, in the queue's order,
+// so that a copy of it added by hand isn't marked too, see
+// `Window::mark_loaded_picks()`. A group line names the smart playlist of
+// the entries after it, up to the next one
+fn picked_dir(dir: &Path) -> PathBuf {
+    dir.join("picked")
+}
+
+fn picked_path(dir: &Path) -> PathBuf {
+    picked_dir(dir).join(format!("queue.{EXTENSION}"))
+}
+
+const GROUP_LINE: &str = "#EXTGRP:";
+
+// A track of the queue that a smart playlist put in, and the name of that
+// smart playlist, empty in an entry that comes before any group line
+#[derive(Clone, Debug)]
+pub(crate) struct Pick {
+    pub(crate) by: String,
+    pub(crate) file: gio::File,
+}
+
+// Keeps which tracks of the queue are marked; with none, the file goes
+pub(crate) fn save_picked(picks: &[Pick]) {
+    save_picked_in(&data_dir(), picks);
+}
+
+fn save_picked_in(dir: &Path, picks: &[Pick]) {
+    let path = picked_path(dir);
+    let saved = if picks.is_empty() {
+        utils::remove_if_exists(&path).map_err(|e| e.to_string())
+    } else {
+        write_bytes(&path, format_picked(picks).as_bytes()).map_err(|e| e.to_string())
+    };
+    if let Err(e) = saved {
+        warn!("Unable to keep which tracks of the queue its smart playlists picked: {e}");
+    }
+}
+
+// The tracks of the queue that are marked, none when nothing keeps them
+pub(crate) fn load_picked() -> Vec<Pick> {
+    load_picked_in(&data_dir())
+}
+
+fn load_picked_in(dir: &Path) -> Vec<Pick> {
+    read_picked_in(dir).unwrap_or_default()
+}
+
+// The same, but none when the file is there and can't be read, so that
+// a change to it doesn't write over its marks
+fn read_picked_in(dir: &Path) -> Option<Vec<Pick>> {
+    let path = picked_path(dir);
+    if !path.exists() {
+        return Some(Vec::new());
+    }
+    match std::fs::read(&path) {
+        Ok(contents) => {
+            let base = gio::File::for_path(picked_dir(dir));
+            Some(parse_picked(&String::from_utf8_lossy(&contents), &base))
+        }
+        Err(e) => {
+            warn!("Unable to read which tracks of the queue its smart playlists picked: {e}");
+            None
+        }
+    }
+}
+
+// Marks the tracks that came into the queue's file while it isn't
+// selected, as `append_missing()` adds them, once each, as picked by the
+// smart playlist `by`
+pub(crate) fn append_picked(by: &str, files: &[gio::File]) -> Result<(), glib::Error> {
+    append_picked_in(&data_dir(), by, files)
+}
+
+fn append_picked_in(dir: &Path, by: &str, files: &[gio::File]) -> Result<(), glib::Error> {
+    let mut picks = read_picked_in(dir).ok_or_else(|| unreadable_error("picked"))?;
+    let had: Vec<gio::File> = picks.iter().map(|pick| pick.file.clone()).collect();
+    let added = missing_files(&had, files);
+    if added.is_empty() {
+        return Ok(());
+    }
+    picks.extend(added.into_iter().map(|file| Pick {
+        by: by.to_string(),
+        file,
+    }));
+    write_bytes(&picked_path(dir), format_picked(&picks).as_bytes())
+}
+
+// The marks of the smart playlist `name` say `new_name` once it's renamed,
+// in the file, while the queue's tracks aren't loaded
+pub(crate) fn rename_picked(name: &str, new_name: &str) {
+    rename_picked_in(&data_dir(), name, new_name);
+}
+
+fn rename_picked_in(dir: &Path, name: &str, new_name: &str) {
+    let Some(mut picks) = read_picked_in(dir) else {
+        return;
+    };
+    let mut renamed = false;
+    for pick in picks.iter_mut().filter(|pick| pick.by == name) {
+        new_name.clone_into(&mut pick.by);
+        renamed = true;
+    }
+    if renamed {
+        save_picked_in(dir, &picks);
+    }
+}
+
+// The marked tracks that moved keep their marks, see `relocate()`
+fn relocate_picked_in(dir: &Path, moved: &HashMap<String, gio::File>) {
+    let mut picks = load_picked_in(dir);
+    if picks.is_empty() {
+        return;
+    }
+    for pick in &mut picks {
+        if let Some(file) = moved.get(pick.file.uri().as_str()) {
+            pick.file = file.clone();
+        }
+    }
+    save_picked_in(dir, &picks);
+}
+
+// The file of marks, see `picked_dir()`, with a group line before each
+// run of entries of one smart playlist. A name that the line can't hold as
+// it is has no marks kept: an empty one, one with a line break, or with
+// spaces around it, which reading trims, as from a setting edited by hand
+fn format_picked(picks: &[Pick]) -> String {
+    let mut text = String::from("#EXTM3U\n");
+    let mut group = None;
+    let mut left_out = HashSet::new();
+    for pick in picks {
+        let by = pick.by.as_str();
+        if by.is_empty() || by.trim() != by || by.contains(char::is_control) {
+            if left_out.insert(by) {
+                warn!("Unable to keep which tracks of the queue {by:?} picked");
+            }
+            continue;
+        }
+        let Some(line) = m3u_line(&pick.file) else {
+            continue;
+        };
+        if group != Some(by) {
+            text.push_str(GROUP_LINE);
+            text.push_str(by);
+            text.push('\n');
+            group = Some(by);
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+// The entries of the file of marks, with the names their group lines give
+fn parse_picked(text: &str, base: &gio::File) -> Vec<Pick> {
+    m3u_entries(text)
+        .map(|entry| Pick {
+            by: entry.group.unwrap_or_default().to_string(),
+            file: m3u_entry(entry.line, base),
+        })
+        .collect()
+}
+
 // The tracks of a playlist; the queue has none until it's first saved
 pub(crate) fn load(name: &str) -> Option<Vec<gio::File>> {
     load_in(&data_dir(), name)
@@ -501,10 +670,15 @@ fn index_key(path: &Path) -> Option<(String, String, Option<u32>)> {
 }
 
 // Puts the tracks that moved in their places in a playlist's file, and in
-// its order from before it was shuffled, by the URIs they had
+// its order from before it was shuffled, by the URIs they had; for the
+// queue, among its marked tracks too, which only logs a failure, as the
+// resume points still have to move
 pub(crate) fn relocate(name: &str, moved: &HashMap<String, gio::File>) -> Result<(), glib::Error> {
     let files = load(name).ok_or_else(|| unreadable_error(name))?;
     write(name, &relocated(files, moved))?;
+    if name.is_empty() {
+        relocate_picked_in(&data_dir(), moved);
+    }
     relocate_unshuffled(name, moved)
 }
 
@@ -1078,24 +1252,30 @@ pub(crate) fn write_new_bytes(path: &Path, contents: &[u8]) -> std::io::Result<(
 // history know it, and which needs no sheet read to load the playlist
 fn format_m3u(files: &[gio::File]) -> String {
     let mut text = String::from("#EXTM3U\n");
-    for file in files {
-        let path = file.path();
-        let line: Cow<str> = match path.as_deref().and_then(Path::to_str) {
-            Some(path) if !path.contains(['\n', '\r']) && !path.ends_with(char::is_whitespace) => {
-                path.into()
-            }
-            _ => String::from(file.uri()).into(),
-        };
-        // A line break would split the entry in two, as in the URI of a
-        // file that GIO can't read, which it keeps as it was given
-        if line.contains(['\n', '\r']) {
-            warn!("Unable to save {line:?} in a playlist");
-            continue;
-        }
+    for line in files.iter().filter_map(m3u_line) {
         text.push_str(&line);
         text.push('\n');
     }
     text
+}
+
+// The line of a track in a playlist of Dismas's own, see `format_m3u()`;
+// none for one that no line can hold
+fn m3u_line(file: &gio::File) -> Option<String> {
+    let path = file.path();
+    let line = match path.as_deref().and_then(Path::to_str) {
+        Some(path) if !path.contains(['\n', '\r']) && !path.ends_with(char::is_whitespace) => {
+            path.to_string()
+        }
+        _ => String::from(file.uri()),
+    };
+    // A line break would split the entry in two, as in the URI of a
+    // file that GIO can't read, which it keeps as it was given
+    if line.contains(['\n', '\r']) {
+        warn!("Unable to save {line:?} in a playlist");
+        return None;
+    }
+    Some(line)
 }
 
 // A playlist for other players, see `ExportPaths`. Each track has an
@@ -1257,19 +1437,23 @@ fn parse_m3u(text: &str, base: &gio::File) -> Vec<gio::File> {
 // number, as it names the track by the audio file the sheet splits
 const CUE_TRACK_LINE: &str = "#EXTSTRAWBERRYTRACK:";
 
-// An entry of an M3U playlist, and the number of the track of a CUE sheet
-// that a line before it gave
+// An entry of an M3U playlist, the number of the track of a CUE sheet
+// that a line before it gave, and the name of the group it's in, which
+// only the file of marks reads, see `picked_dir()`
 struct M3uEntry<'a> {
     line: &'a str,
     cue_track: Option<u32>,
+    group: Option<&'a str>,
 }
 
 // The entries of an M3U playlist, the lines that name tracks. A number
 // Strawberry gave holds until the next entry, across the other lines that
 // start with "#", such as #EXTINF, which Strawberry writes before it or
-// after it. Old Macs ended lines with a carriage return alone
+// after it; a group, up to the next group line. Old Macs ended lines with
+// a carriage return alone
 fn m3u_entries(text: &str) -> impl Iterator<Item = M3uEntry<'_>> {
     let mut cue_track = None;
+    let mut group = None;
     text.split(['\n', '\r'])
         .map(|line| line.trim_start_matches('\u{feff}').trim())
         // GLib can't take a path with a NUL byte, as in a UTF-16 playlist
@@ -1283,12 +1467,16 @@ fn m3u_entries(text: &str) -> impl Iterator<Item = M3uEntry<'_>> {
                     .ok()
                     .filter(|number| (1..=cue_sheet::MAX_TRACK_NUMBER).contains(number));
                 None
+            } else if let Some(name) = line.strip_prefix(GROUP_LINE) {
+                group = Some(name);
+                None
             } else if line.starts_with('#') {
                 None
             } else {
                 Some(M3uEntry {
                     line,
                     cue_track: cue_track.take(),
+                    group,
                 })
             }
         })
@@ -2637,5 +2825,147 @@ mod tests {
         // Inside a character
         assert_eq!(path_end("/é/x", 3), "/x");
         assert_eq!(path_end("/abcdef", 3), "");
+    }
+
+    // The marks of the tracks `marked`, each the name of a smart playlist
+    // and a file under /music
+    fn picks(marked: &[(&str, &str)]) -> Vec<Pick> {
+        marked
+            .iter()
+            .map(|(by, name)| Pick {
+                by: by.to_string(),
+                file: gio::File::for_path(format!("/music/{name}")),
+            })
+            .collect()
+    }
+
+    fn marked(picks: &[Pick]) -> Vec<(String, String)> {
+        picks
+            .iter()
+            .map(|pick| {
+                (
+                    pick.by.clone(),
+                    pick.file.path().unwrap().display().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    // Kept beside the queue, out of the directory of the saved playlists,
+    // with each copy of a track, the tracks of CUE sheets as they are, and
+    // the smart playlist of each, also when they take turns
+    #[test]
+    fn the_marked_tracks_of_the_queue_are_kept_apart() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        assert!(load_picked_in(&dir).is_empty());
+        let picked = picks(&[
+            ("Bach", "a.opus"),
+            ("Bach", "Album/Album.cue/track03"),
+            ("Händel #2", "a.opus"),
+            ("Bach", "b.opus"),
+        ]);
+        save_picked_in(&dir, &picked);
+        let path = dir.join("picked/queue.m3u8");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "#EXTM3U\n#EXTGRP:Bach\n/music/a.opus\n/music/Album/Album.cue/track03\n\
+             #EXTGRP:Händel #2\n/music/a.opus\n#EXTGRP:Bach\n/music/b.opus\n"
+        );
+        assert_eq!(marked(&load_picked_in(&dir)), marked(&picked));
+        assert!(names_in(&dir, Kind::Playlist).is_empty());
+
+        // With none marked, the file goes
+        save_picked_in(&dir, &[]);
+        assert!(!path.exists());
+        assert!(load_picked_in(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // As in a file that came before the marks had names, which are the
+    // following's then, see `Window::mark_loaded_picks()`
+    #[test]
+    fn marks_before_any_group_have_no_name() {
+        let base = gio::File::for_path("/music");
+        let text = "#EXTM3U\n/music/a.opus\n#EXTGRP:Bach\n/music/b.opus\n";
+        assert_eq!(
+            marked(&parse_picked(text, &base)),
+            [
+                (String::new(), "/music/a.opus".to_string()),
+                ("Bach".to_string(), "/music/b.opus".to_string()),
+            ]
+        );
+        // The groups of other playlists don't change what they name
+        assert_eq!(
+            paths(&parse_m3u(text, &base)),
+            ["/music/a.opus", "/music/b.opus"]
+        );
+    }
+
+    // A name that a line can't hold as it is, as from a setting edited by
+    // hand, keeps no marks, rather than marks under another name
+    #[test]
+    fn a_name_that_cannot_be_written_keeps_no_marks() {
+        let picked = picks(&[
+            ("", "a.opus"),
+            ("Two\nlines", "b.opus"),
+            (" Bach", "c.opus"),
+            ("Bach", "d.opus"),
+        ]);
+        assert_eq!(
+            format_picked(&picked),
+            "#EXTM3U\n#EXTGRP:Bach\n/music/d.opus\n"
+        );
+    }
+
+    #[test]
+    fn tracks_marked_in_the_file_are_added_once() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        let files = |names: &[&str]| -> Vec<gio::File> {
+            picks(&names.iter().map(|name| ("", *name)).collect::<Vec<_>>())
+                .into_iter()
+                .map(|pick| pick.file)
+                .collect()
+        };
+        append_picked_in(&dir, "Bach", &files(&["a.opus"])).unwrap();
+        append_picked_in(&dir, "Händel", &files(&["a.opus", "b.opus", "b.opus"])).unwrap();
+        assert_eq!(
+            marked(&load_picked_in(&dir)),
+            marked(&picks(&[("Bach", "a.opus"), ("Händel", "b.opus")]))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn marked_tracks_that_moved_keep_their_marks() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        // Nothing to move, and no file made
+        relocate_picked_in(&dir, &HashMap::new());
+        assert!(!dir.join("picked").exists());
+
+        save_picked_in(&dir, &picks(&[("Bach", "a.opus"), ("Händel", "b.opus")]));
+        let a = gio::File::for_path("/music/a.opus").uri().to_string();
+        let moved = HashMap::from([(a, gio::File::for_path("/music/New/a.opus"))]);
+        relocate_picked_in(&dir, &moved);
+        assert_eq!(
+            marked(&load_picked_in(&dir)),
+            marked(&picks(&[("Bach", "New/a.opus"), ("Händel", "b.opus")]))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Only those of the smart playlist renamed, and no file made
+    #[test]
+    fn marks_in_the_file_follow_a_rename() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        rename_picked_in(&dir, "Bach", "J. S. Bach");
+        assert!(!dir.join("picked").exists());
+
+        save_picked_in(&dir, &picks(&[("Bach", "a.opus"), ("Händel", "b.opus")]));
+        rename_picked_in(&dir, "Bach", "J. S. Bach");
+        assert_eq!(
+            marked(&load_picked_in(&dir)),
+            marked(&picks(&[("J. S. Bach", "a.opus"), ("Händel", "b.opus")]))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

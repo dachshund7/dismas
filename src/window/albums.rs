@@ -497,7 +497,7 @@ impl Window {
         let actions = gio::SimpleActionGroup::new();
         self.add_adding_actions(&actions, true, |win| {
             let files = win.imp().album_tracks.files();
-            (!files.is_empty()).then_some(Tracks::Shown(files))
+            (!files.is_empty()).then(|| Tracks::Shown(files, win.shown_whole_following()))
         });
         let album_tracks = self.imp().album_tracks.get();
         album_tracks.insert_action_group("album-tracks", Some(&actions));
@@ -533,7 +533,7 @@ impl Window {
             self,
             move |album_tracks| {
                 win.show_playlist_view();
-                win.queue_tracks(album_tracks.files(), QueueMode::Add);
+                win.add_to_queue(album_tracks.files(), win.shown_whole_following());
             }
         ));
         // The Play button plays the tracks it takes from their start, and a

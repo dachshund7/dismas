@@ -779,8 +779,12 @@ impl Window {
             return;
         }
         self.update_selected_count();
+        // The undo was taken out first, so the tracks it puts back keep
+        // their marks, as for Remove All
+        let stopped = self.picks_removed(&runs);
         self.store_queue();
         undo.runs.extend(runs);
+        undo.following = undo.following.or(stopped);
         self.add_removed_toast(undo);
         if refocus {
             self.focus_queue_track(next.as_ref());
@@ -846,6 +850,9 @@ impl Window {
         if queue.is_empty() {
             return;
         }
+        // Taken out before the queue is cleared, which stops its following:
+        // that would unmark the tracks the Undo puts back, see
+        // `stop_following()`, while this Undo puts the following back too
         let mut undo = self.take_queue_undo();
         let tracks = queue.tracks();
         let unshuffled = playlists::load_unshuffled(&self.selected_playlist());
@@ -884,16 +891,46 @@ impl Window {
         undo
     }
 
+    // The tracks that the Undo of the toast about removed tracks would put
+    // back, if it's up
+    pub(super) fn removed_tracks(&self) -> Vec<Track> {
+        self.imp()
+            .queue_undo
+            .borrow()
+            .iter()
+            .flat_map(|undo| &undo.runs)
+            .flat_map(|run| run.tracks.iter().cloned())
+            .collect()
+    }
+
+    // Says how many tracks the Undo puts back, and that the smart playlist
+    // the playlist followed adds no more, when removing them ended that, as
+    // Remove All and removing the last of its tracks do, which the Undo
+    // puts back too
     fn add_removed_toast(&self, undo: QueueUndo) {
         let n_tracks: usize = undo.runs.iter().map(|run| run.tracks.len()).sum();
-        let msg = ni18n_f(
-            // Translators: the `{}` must be left unmodified; it will be
-            // expanded to the number of tracks removed from the playlist
-            "Removed one track",
-            "Removed {} tracks",
-            n_tracks as u32,
-            &[&n_tracks.to_string()],
-        );
+        let msg = match &undo.following {
+            None => ni18n_f(
+                // Translators: the `{}` must be left unmodified; it will be
+                // expanded to the number of tracks removed from the playlist
+                "Removed one track",
+                "Removed {} tracks",
+                n_tracks as u32,
+                &[&n_tracks.to_string()],
+            ),
+            // What ended first, as a narrow window cuts the end of a toast
+            Some(following) => ni18n_k(
+                // Translators: `{playlist}` and `{n}` must be left
+                // unmodified; they are expanded to the name of a smart
+                // playlist, which stops adding tracks to the playlist, and
+                // to the number of tracks removed from the playlist. Keep
+                // the smart playlist first, as a narrow window cuts the end
+                "No more tracks from “{playlist}” are added; removed one track",
+                "No more tracks from “{playlist}” are added; removed {n} tracks",
+                n_tracks as u32,
+                &[("playlist", &following.name), ("n", &n_tracks.to_string())],
+            ),
+        };
         let toast = self.add_undo_toast(msg, Self::undo_removal);
         // The tracks are let go of once the toast is gone
         toast.connect_dismissed(clone!(

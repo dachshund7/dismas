@@ -567,6 +567,14 @@ mod imp {
         // Briefly, to show where the track is in a list
         #[property(get, set = Self::set_flashing, explicit_notify)]
         pub(crate) flashing: Cell<bool>,
+        // The name of the smart playlist whose rule put the track in the
+        // queue, which marks its row, while the queue follows one: the one
+        // it follows, or one it took over from, see `Window::taking_over()`;
+        // empty otherwise. It's the track's own, so that it stays through
+        // moves, sorts and the Undo of a removal, and goes once the queue
+        // stops following, see `Window::mark_loaded_picks()`
+        #[property(get, set = Self::set_picked_by, explicit_notify)]
+        pub(crate) picked_by: RefCell<String>,
         pub(crate) search_key: RefCell<Option<String>>,
     }
 
@@ -744,6 +752,13 @@ mod imp {
                 self.obj().notify_flashing();
             }
         }
+
+        fn set_picked_by(&self, picked_by: String) {
+            if *self.picked_by.borrow() != picked_by {
+                self.picked_by.replace(picked_by);
+                self.obj().notify_picked_by();
+            }
+        }
     }
 }
 
@@ -786,6 +801,13 @@ impl Track {
     // Why the track has none of its file's tags, if it's a placeholder
     pub(crate) fn missing_reason(&self) -> Option<Missing> {
         self.imp().data.borrow().missing_reason()
+    }
+
+    // Whether the rule of a smart playlist put it in the queue, see
+    // `picked_by`, without copying the name, as the whole queue is looked
+    // at each time it's saved
+    pub(crate) fn is_picked(&self) -> bool {
+        !self.imp().picked_by.borrow().is_empty()
     }
 
     // Makes the track one whose file wasn't found, like those of a

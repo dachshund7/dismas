@@ -93,10 +93,13 @@ impl Window {
         item.set_action_and_target_value(Some("win.page"), Some(&"playlists".to_variant()));
         manage.append_item(&item);
 
+        let imp = self.imp();
         let menu = gio::Menu::new();
         menu.append_section(None, &playlists);
+        // Stop Adding New Tracks, while the selected playlist follows a
+        // smart playlist, see `show_title_stop()`
+        menu.append_section(None, &imp.title_stop_section);
         menu.append_section(None, &manage);
-        let imp = self.imp();
         imp.playlist_view.set_playlists_menu(menu.upcast_ref());
 
         // The other playlists the Add buttons can add to
@@ -156,7 +159,10 @@ impl Window {
         imp.drag_overlay.set_title(drop);
     }
 
-    // Saves the tracks of the queue to the selected playlist
+    // Saves the tracks of the queue to the selected playlist. For the queue,
+    // which of them its smart playlists put in goes first, so that a crash
+    // in between can't leave tracks it added unmarked for good, as they
+    // don't come in again; marks removed since go, see `Track::picked_by`
     pub(super) fn store_queue(&self) {
         let player = self.player();
         // A deleted playlist could still be playing, while the queue loads
@@ -164,8 +170,28 @@ impl Window {
         if !name.is_empty() && !playlists::exists(&name) {
             return;
         }
+        if name.is_empty() {
+            self.save_queue_picks();
+        }
         playlists::save(&name, &player.queue().files());
         self.playlist_saved(&name);
+    }
+
+    // Keeps which of the tracks of the queue, while it's selected, the
+    // smart playlists put in, and the name of each, in the queue's order
+    pub(super) fn save_queue_picks(&self) {
+        let picks: Vec<playlists::Pick> = self
+            .player()
+            .queue()
+            .tracks()
+            .iter()
+            .filter(|track| track.is_picked())
+            .map(|track| playlists::Pick {
+                by: track.picked_by(),
+                file: track.file(),
+            })
+            .collect();
+        playlists::save_picked(&picks);
     }
 
     // Whether the tracks of the selected playlist, `name`, can be put in
@@ -374,6 +400,7 @@ impl Window {
             selected,
             queue,
             queue_unshuffled: playlists::load_unshuffled(""),
+            queue_picked: playlists::load_picked(),
             queue_point: ResumePoint::load(&self.imp().settings, ""),
             following: self.following(),
         }
@@ -418,9 +445,14 @@ impl Window {
             None => points.remove(""),
         });
         // What it followed, which takes in what came while the toast was
-        // up, once the queue is loaded again, or into its file
+        // up, once the queue is loaded again, or into its file; and the
+        // tracks it put in, which the load marks again, unless it stopped
+        // as it was put back, as when its rule changed meanwhile
         self.stop_following();
         self.put_back_following(replaced.following.as_ref());
+        if self.following().is_some() {
+            playlists::save_picked(&replaced.queue_picked);
+        }
         self.load_playlist(selected, false, None);
     }
 
@@ -999,6 +1031,9 @@ pub(super) struct ReplacedQueue {
     queue: Vec<gio::File>,
     // The order the queue had before it was shuffled, if it was
     queue_unshuffled: Option<Vec<gio::File>>,
+    // The tracks of the queue that the smart playlists put in, while it
+    // followed one
+    queue_picked: Vec<playlists::Pick>,
     queue_point: Option<ResumePoint>,
     // The smart playlist the queue followed, if any
     following: Option<Following>,
@@ -1047,6 +1082,7 @@ mod tests {
             selected: String::new(),
             queue: files(queue),
             queue_unshuffled: None,
+            queue_picked: Vec::new(),
             queue_point: None,
             following: None,
         }

@@ -20,7 +20,11 @@
 //
 // An endless smart playlist, whose rule has a limit, is followed too, and
 // takes in no new files, but picks more tracks as the queue is about to
-// end, see `top_up_queue()`.
+// end, see `top_up_queue()`. All the tracks of another endless one added
+// to the queue make it the one the queue follows from then on, see
+// `Window::taking_over()`. The tracks that the smart playlists put in the
+// queue are marked with their names, those of the ones it took over from
+// too, until it follows none, see `Track::picked_by`.
 //
 // A saved playlist follows a smart playlist too once it's saved from a
 // queue that follows one, which isn't endless, see
@@ -33,7 +37,7 @@
 // or its rule changed
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
 };
 
@@ -387,6 +391,11 @@ impl Offer {
 
 impl Window {
     pub(super) fn setup_following(&self) {
+        // Marks left by a crash, as between a following that ended and the
+        // removal of its file
+        if self.following().is_none() {
+            playlists::save_picked(&[]);
+        }
         self.show_following();
         // Those that waited when Dismas quit
         self.read_offer();
@@ -540,7 +549,8 @@ impl Window {
             .set(shown.is_some_and(|(_, endless)| endless));
         // Play after it ended picks more, see `top_up_for_play()`, while
         // the queue is selected, rather than a saved playlist
-        let queue_selected = self.selected_playlist().is_empty();
+        let selected = self.selected_playlist();
+        let queue_selected = selected.is_empty();
         let player = self.player();
         player.set_tops_up(imp.follows_endless.get() && queue_selected);
         // Once it stops, as by Stop Adding New Tracks, Play that waits
@@ -552,6 +562,43 @@ impl Window {
         }
         page.set_queue_following(shown);
         page.set_queue_offer(offered);
+        // The pane's title menu stops what the selected playlist follows,
+        // as its row's menu here does, as it's where the tracks are shown
+        let follows = if queue_selected {
+            following.is_some()
+        } else {
+            playlist_followings.contains_key(&selected)
+        };
+        self.show_title_stop(follows.then_some(selected));
+    }
+
+    // Puts Stop Adding New Tracks in the playlist pane's title menu for the
+    // selected playlist `stop_for`, empty for the queue, with the action of
+    // its row's menu on the Playlists page, or takes it out with none. In
+    // place, only once it changes, so that the menu stays as it is while
+    // it's open. The queue's action is on while it follows, also while
+    // another playlist is selected, for the Queue's row, so the item can't
+    // be hidden by it, as that row's is
+    fn show_title_stop(&self, stop_for: Option<String>) {
+        let imp = self.imp();
+        if *imp.title_stop_for.borrow() == stop_for {
+            return;
+        }
+        let section = &imp.title_stop_section;
+        section.remove_all();
+        if let Some(playlist) = &stop_for {
+            let item = gio::MenuItem::new(Some(&i18n("Stop Adding _New Tracks")), None);
+            if playlist.is_empty() {
+                item.set_action_and_target_value(Some("win.stop-adding-new-tracks"), None);
+            } else {
+                item.set_action_and_target_value(
+                    Some("win.stop-playlist-following"),
+                    Some(&playlist.to_variant()),
+                );
+            }
+            section.append_item(&item);
+        }
+        imp.title_stop_for.replace(stop_for);
     }
 
     // Whether the queue can take in new tracks now. Mixing them in needs
@@ -573,9 +620,25 @@ impl Window {
         self.take_arrivals();
     }
 
+    // Add, Add to Queue and Play Next on all the tracks of a smart playlist
+    // made by the user that its tracks page shows, see
+    // `shown_whole_following()`, once they're read: what the queue follows
+    // once they're in it, in place of what it followed, when they take
+    // over from that, see `takes_over()`. The tracks of the one it followed
+    // keep their marks, with its name, until the queue follows none. With
+    // none, they're added as any tracks are, without marks
+    pub(super) fn taking_over(&self, following: Following) -> Option<Following> {
+        let queue_selected = self.selected_playlist().is_empty();
+        takes_over(self.following().as_ref(), &following, queue_selected).then_some(following)
+    }
+
     // Stop Adding New Tracks, and the queue's tracks replaced or cleared:
     // the tracks the queue has stay, and the toast about new ones goes, so
-    // that its button is always about what the queue follows
+    // that its button is always about what the queue follows. The marks of
+    // the tracks the smart playlists put in go, those of the ones it took
+    // over from too, and from the tracks the Undo of a removal would put
+    // back; Remove All took its Undo out first, which keeps them for the
+    // Undo that puts the following back
     pub(super) fn stop_following(&self) {
         if self.following().is_some() {
             self.set_following(None);
@@ -585,6 +648,114 @@ impl Window {
         imp.waiting_arrivals_toast.take();
         imp.offer_toast_asked.set(false);
         self.dismiss_arrivals_toast();
+        self.unmark_picks();
+        playlists::save_picked(&[]);
+    }
+
+    // The queue's tracks, and those the Undo of a removal would put back,
+    // which a smart playlist put in, see `Track::picked_by`. Those of a
+    // saved playlist, while it's selected, are never marked
+    fn marked_tracks(&self) -> Vec<Track> {
+        let mut tracks = self.player().queue().tracks();
+        tracks.extend(self.removed_tracks());
+        tracks.retain(Track::is_picked);
+        tracks
+    }
+
+    fn unmark_picks(&self) {
+        mark_picked(&self.marked_tracks(), "");
+    }
+
+    // The tracks marked as picked by the smart playlist `name` say
+    // `new_name` once it's renamed, in the file too, which keeps them while
+    // a saved playlist is selected
+    fn rename_picks(&self, name: &str, new_name: &str) {
+        if !self.selected_playlist().is_empty() {
+            playlists::rename_picked(name, new_name);
+            return;
+        }
+        let tracks = self.marked_tracks();
+        let renamed: Vec<&Track> = tracks
+            .iter()
+            .filter(|track| track.picked_by() == name)
+            .collect();
+        if !renamed.is_empty() {
+            mark_picked(renamed, new_name);
+            self.save_queue_picks();
+        }
+    }
+
+    // A removal that took out the last of the queue's tracks that a smart
+    // playlist put in, the `removed` runs, ends the following, as Remove
+    // All does, so that it adds nothing more to the tracks left, which are
+    // the user's own; what it followed, for the removal's Undo to put back,
+    // with its tracks, which keep their marks as Remove All's do, see
+    // `stop_following()`. While the tracks of a smart playlist it took over
+    // from are left, it goes on, as ending it would take away their marks,
+    // which the Undo couldn't put back. Not for a saved playlist, whose
+    // tracks are never marked, nor for a queue with none to begin with, as
+    // one that followed before the marks were kept
+    pub(super) fn picks_removed(&self, removed: &[RemovedRun]) -> Option<Following> {
+        if !self.selected_playlist().is_empty() {
+            return None;
+        }
+        let took_picks = removed
+            .iter()
+            .flat_map(|run| &run.tracks)
+            .any(Track::is_picked);
+        if !took_picks || self.player().queue().tracks().iter().any(Track::is_picked) {
+            return None;
+        }
+        let following = self.following()?;
+        debug!(
+            "The last track that '{}' put in the queue was removed",
+            following.name
+        );
+        self.stop_following();
+        Some(following)
+    }
+
+    // Marks the tracks just read for the queue that a smart playlist put
+    // in, see `Track::picked_by`, before they're in it: all those of one
+    // that plays in place of the queue, or takes over from the one it
+    // follows, `played`, see `taking_over()`; and of the queue's own tracks
+    // `reloaded`, as at startup, or when it's switched back to, those its
+    // file of marked tracks keeps, as many copies of each as it has, each
+    // with its smart playlist's name, see `picked_among()`, or the one it
+    // follows, for a mark that has none. A queue that follows nothing has
+    // no such file
+    pub(super) fn mark_loaded_picks(
+        &self,
+        tracks: &[Track],
+        played: Option<&Following>,
+        reloaded: bool,
+    ) {
+        if let Some(played) = played {
+            mark_picked(tracks, &played.name);
+            return;
+        }
+        if !reloaded || !self.selected_playlist().is_empty() {
+            return;
+        }
+        let Some(following) = self.following() else {
+            playlists::save_picked(&[]);
+            return;
+        };
+        let picked: Vec<(String, String)> = playlists::load_picked()
+            .into_iter()
+            .map(|pick| (pick.file.uri().to_string(), pick.by))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let uris: Vec<String> = tracks.iter().map(Track::uri).collect();
+        for (track, by) in tracks.iter().zip(picked_among(&uris, &picked)) {
+            match by {
+                Some("") => track.set_picked_by(following.name.as_str()),
+                Some(by) => track.set_picked_by(by),
+                None => {}
+            }
+        }
     }
 
     // The same, for the queue emptied for other tracks, or by Remove All,
@@ -624,12 +795,14 @@ impl Window {
 
     // A smart playlist was renamed in the editor: the queue and the saved
     // playlists follow it under its new name, and the tracks that wait for
-    // it still do
+    // it still do; the queue's tracks it put in say its new name, also
+    // when the queue follows another one, which took over from it
     pub(super) fn following_renamed(&self, name: &str, new_name: &str) {
         if let Some(mut following) = self.following().filter(|following| following.name == name) {
             following.name = new_name.to_string();
             self.set_following(Some(&following));
         }
+        self.rename_picks(name, new_name);
         self.change_followings(|followings| {
             for (playlist, mut following) in followings.of_playlists() {
                 if following.name == name {
@@ -944,7 +1117,8 @@ impl Window {
             }
             return;
         }
-        let put = self.put_lacked(tracks, None);
+        // Its name is the queue's following's, as `same_as()` checked
+        let put = self.put_lacked(tracks, None, Some(&read.name));
         if put == 0 {
             match pick_again(settles, imp.library_settles.get(), self.library_settling()) {
                 Some(PickAgain::OnceSettled) => {
@@ -1089,7 +1263,7 @@ impl Window {
             return;
         }
         let added = if let Some(tracks) = tracks {
-            self.put_lacked(tracks, None)
+            self.put_lacked(tracks, None, None)
         } else {
             let had = playlists::load(playlist).unwrap_or_default();
             let files = files_of(lacked(paths, &had));
@@ -1247,21 +1421,32 @@ impl Window {
         }
         let mixes_in = following.mixes_in(playlists::is_shuffled(""));
         let added = match tracks {
-            Some(tracks) => self.put_lacked(tracks, mixes_in),
+            Some(tracks) => self.put_lacked(tracks, mixes_in, Some(&following.name)),
             // Mixing them in waits until the queue is loaded, see
             // `can_take_arrivals()`
             None if mixes_in.is_some() => return,
-            None => match playlists::append_missing("", files) {
-                Ok(added) => {
-                    self.shown_playlist_added_to("", &added);
-                    added.len()
+            None => {
+                // Marked first, as `store_queue()` does: a crash in between
+                // leaves a mark on a track the queue lacks, which no track
+                // takes, rather than tracks in it unmarked for good, as they
+                // don't come in again
+                let had = playlists::load("").unwrap_or_default();
+                let lacked = playlists::missing_files(&had, files);
+                if let Err(e) = playlists::append_picked(&following.name, &lacked) {
+                    log::warn!("Unable to mark the new tracks of the queue: {e}");
                 }
-                // Taken again after the next scan
-                Err(e) => {
-                    log::warn!("Unable to add the new tracks to the queue: {e}");
-                    return;
+                match playlists::append_missing("", &lacked) {
+                    Ok(added) => {
+                        self.shown_playlist_added_to("", &added);
+                        added.len()
+                    }
+                    // Taken again after the next scan
+                    Err(e) => {
+                        log::warn!("Unable to add the new tracks to the queue: {e}");
+                        return;
+                    }
                 }
-            },
+            }
         };
         match arriving {
             Arriving::Run { taken, .. } => self.set_following(Some(taken)),
@@ -1278,8 +1463,15 @@ impl Window {
     // end, before the queue is saved, as a shuffle keeps it first: a crash in
     // between leaves paths there that the queue lacks, which Unshuffle
     // leaves out, and the queue's number not yet moved, so they come in
-    // again. How many it lacked
-    fn put_lacked(&self, tracks: Vec<Track>, mixes_in: Option<bool>) -> usize {
+    // again. They're marked as picked by the smart playlist `picked_by`,
+    // for the queue, see `Track::picked_by`, and not for a saved playlist,
+    // which takes in its new tracks too. How many it lacked
+    fn put_lacked(
+        &self,
+        tracks: Vec<Track>,
+        mixes_in: Option<bool>,
+        picked_by: Option<&str>,
+    ) -> usize {
         let queue = self.player().queue();
         let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
         let tracks: Vec<Track> = tracks
@@ -1288,6 +1480,9 @@ impl Window {
             .collect();
         if tracks.is_empty() {
             return 0;
+        }
+        if let Some(name) = picked_by {
+            mark_picked(&tracks, name);
         }
         let playlist = self.selected_playlist();
         let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
@@ -1631,7 +1826,8 @@ fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
 
 // Whether a queue can follow a rule: not one with a limit, as a track that
 // came in would have to push another out, unless it's `endless`, which
-// takes more of its tracks as the queue ends, see `SmartRule::is_endless()`
+// takes more of its tracks before the queue runs out, see
+// `SmartRule::is_endless()`
 fn followable(rule: &Query, endless: bool) -> bool {
     !rule.directives().is_limited() || endless
 }
@@ -1703,9 +1899,118 @@ fn lacked(paths: Vec<PathBuf>, queue: &[gio::File]) -> Vec<PathBuf> {
         .collect()
 }
 
+// Whether the tracks of a smart playlist added to the queue, `added`, take
+// over from the one it `followed`: only an endless one, from an endless
+// one, which picks more tracks before the queue runs out, as the one added
+// does from then on, and only while the queue is selected, as it's the only
+// one that picks more. The tracks of one without a limit are only added,
+// as it would take in new tracks instead, as the queue does for the one it
+// plays, and the one it follows picks more after them
+fn takes_over(followed: Option<&Following>, added: &Following, queue_selected: bool) -> bool {
+    queue_selected && added.is_endless() && followed.is_some_and(Following::is_endless)
+}
+
+// Marks the tracks as put in the queue by the rule of the smart playlist
+// `name`, or unmarks them with an empty one, see `Track::picked_by`
+fn mark_picked<'a>(tracks: impl IntoIterator<Item = &'a Track>, name: &str) {
+    for track in tracks {
+        track.set_picked_by(name);
+    }
+}
+
+// The names that the queue's tracks, by their URIs in its order, are
+// marked with again once it's read, by `picked`, the URIs its file of
+// marked tracks keeps and their names, in the queue's order: as many
+// copies of each, from the first, as the file has, each with the next name
+// it has for it, so that a copy added by hand stays unmarked; and none for
+// a URI the queue lacks. The file doesn't say which copy was picked, so
+// after a copy added by hand was put before it, by Play Next, a drag or a
+// sort, the mark goes to that one: the same file, and as many marks
+fn picked_among<'a>(uris: &[String], picked: &'a [(String, String)]) -> Vec<Option<&'a str>> {
+    let mut left: HashMap<&str, VecDeque<&str>> = HashMap::new();
+    for (uri, by) in picked {
+        left.entry(uri.as_str()).or_default().push_back(by.as_str());
+    }
+    uris.iter()
+        .map(|uri| left.get_mut(uri.as_str())?.pop_front())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn uris(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|name| format!("file:///music/{name}"))
+            .collect()
+    }
+
+    // The marks of the file, each the URI of a track and the name of the
+    // smart playlist that picked it
+    fn marks(marked: &[(&str, &str)]) -> Vec<(String, String)> {
+        marked
+            .iter()
+            .map(|(by, name)| (format!("file:///music/{name}"), by.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_marked_tracks_are_marked_again_once_read() {
+        let queue = uris(&["a", "b", "c"]);
+        assert_eq!(
+            picked_among(&queue, &marks(&[("Bach", "c"), ("Händel", "a")])),
+            [Some("Händel"), None, Some("Bach")]
+        );
+        // Nothing kept, as for a queue that follows nothing
+        assert_eq!(picked_among(&queue, &[]), [None, None, None]);
+    }
+
+    // The rule never picks a track the queue has, so a second copy was
+    // added by hand, or by a smart playlist that took over, whose copy
+    // comes after
+    #[test]
+    fn a_copy_added_by_hand_stays_unmarked() {
+        let queue = uris(&["a", "b", "a", "a"]);
+        assert_eq!(
+            picked_among(&queue, &marks(&[("Bach", "a")])),
+            [Some("Bach"), None, None, None]
+        );
+        assert_eq!(
+            picked_among(&queue, &marks(&[("Bach", "a"), ("Händel", "a")])),
+            [Some("Bach"), None, Some("Händel"), None]
+        );
+    }
+
+    // As after a crash between the file of marks and the queue's, or a
+    // track removed while the queue wasn't read
+    #[test]
+    fn marks_without_their_tracks_mark_nothing() {
+        let queue = uris(&["a", "b"]);
+        let picked = marks(&[("Bach", "x"), ("Bach", "b"), ("Bach", "b"), ("Bach", "y")]);
+        assert_eq!(picked_among(&queue, &picked), [None, Some("Bach")]);
+    }
+
+    // Only an endless smart playlist takes over, from an endless one, while
+    // the queue is selected
+    #[test]
+    fn an_endless_smart_playlist_takes_over_from_another() {
+        let endless = following("Bach", "composer:bach limit:2h by:track");
+        let added = following("Händel", "composer:händel limit:2h by:track");
+        let open = following("Händel", "composer:händel by:track");
+        assert!(takes_over(Some(&endless), &added, true));
+        // The one it follows again, from where the library is now
+        assert!(takes_over(Some(&endless), &endless, true));
+        // One that takes in new tracks only adds its tracks
+        assert!(!takes_over(Some(&endless), &open, true));
+        // Nor does one added to a queue that takes in new tracks, or that
+        // follows nothing
+        assert!(!takes_over(Some(&open), &added, true));
+        assert!(!takes_over(None, &added, true));
+        // Nor while a saved playlist is selected, whose tracks are added to
+        assert!(!takes_over(Some(&endless), &added, false));
+    }
 
     fn following(name: &str, rule: &str) -> Following {
         Following {
