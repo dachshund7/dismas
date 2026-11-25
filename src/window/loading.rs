@@ -585,6 +585,8 @@ impl Window {
         );
     }
 
+    // Kept in the window while the toast is up, so that a smart playlist
+    // renamed meanwhile renames it too, see `replaced_following_renamed()`
     fn add_replaced_toast(&self, n_tracks: usize, replaced: ReplacedQueue) {
         let msg = if n_tracks == 0 {
             i18n("No tracks found")
@@ -599,7 +601,36 @@ impl Window {
                 &[&n_tracks.to_string()],
             )
         };
-        self.add_undo_toast(msg, move |win| win.undo_replace(&replaced));
+        let toast = self.add_undo_toast(msg, |win| {
+            let replaced = win.imp().replaced_undo.take();
+            if let Some(replaced) = replaced {
+                win.undo_replace(&replaced);
+            }
+        });
+        toast.connect_dismissed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |toast| {
+                let replaced_undo = &win.imp().replaced_undo;
+                let ours = replaced_undo
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|replaced| replaced.toast.upgrade().as_ref() == Some(toast));
+                if ours {
+                    replaced_undo.take();
+                }
+            }
+        ));
+        replaced.toast.set(Some(&toast));
+        self.imp().replaced_undo.replace(Some(replaced));
+    }
+
+    // A smart playlist was renamed: the Undo of the toast about a replaced
+    // queue, if it's up, puts it back under its new name
+    pub(super) fn replaced_following_renamed(&self, name: &str, new_name: &str) {
+        if let Some(replaced) = self.imp().replaced_undo.borrow_mut().as_mut() {
+            replaced.following_renamed(name, new_name);
+        }
     }
 
     // Reads the tags of the tracks in the queue and in the album shown in

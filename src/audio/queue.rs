@@ -130,10 +130,16 @@ impl Queue {
     }
 
     // Shows the new tags of a track that was updated: its row and the
-    // section of its work are made again
+    // section of its work are made again. When it's the marked track, what
+    // is said of it, as its title, and whether it can play change too, so
+    // `stop-after` is notified, though it's the same track
     pub(crate) fn track_changed(&self, track: &Track) {
         if let Some(pos) = self.position(track) {
             self.imp().store.splice(pos, 1, std::slice::from_ref(track));
+        }
+        let marked = self.imp().stop_after.borrow().as_ref() == Some(track);
+        if marked {
+            self.notify_stop_after();
         }
     }
 
@@ -192,10 +198,45 @@ impl Queue {
         self.mark_stop_after(track.cloned());
     }
 
-    // Whether the music stops after the current track, for its mark
+    // Whether the music stops after the current track, for the mark, see
+    // `stops_between()`
     pub(crate) fn stops_after_current(&self) -> bool {
-        self.current()
-            .is_some_and(|current| self.imp().stop_after.borrow().as_ref() == Some(&current))
+        self.current_track_index().is_some_and(|pos| {
+            let next = self.pos_after(pos, self.repeat_mode());
+            self.stops_between(pos, next, self.mark_pos())
+        })
+    }
+
+    // Where the marked track is
+    fn mark_pos(&self) -> Option<u32> {
+        let mark = self.imp().stop_after.borrow().clone();
+        self.position(&mark?)
+    }
+
+    // Whether the music stops after the track at `pos`, which goes on to
+    // the one at `next`, or ends the queue when it's None: it's the marked
+    // track at `mark`, or the marked track comes in between, as it can't
+    // play, which is where the music would have stopped, as for the last
+    // movement of a work that went missing. Going on to the next track that
+    // can play would skip it, and the mark with it, and the music wouldn't
+    // stop at all. Repeating a track goes past nothing
+    fn stops_between(&self, pos: u32, next: Option<u32>, mark: Option<u32>) -> bool {
+        let Some(mark) = mark else {
+            return false;
+        };
+        if mark == pos {
+            return true;
+        }
+        match self.repeat_mode() {
+            RepeatMode::RepeatOne => false,
+            RepeatMode::Consecutive => mark > pos && next.is_none_or(|next| mark < next),
+            // Round to the start, and to the track itself, past all the others
+            RepeatMode::RepeatAll => {
+                let n_tracks = self.imp().store.n_items();
+                let after_pos = |p: u32| (p + n_tracks - pos) % n_tracks;
+                next.is_none_or(|next| next == pos || after_pos(mark) < after_pos(next))
+            }
+        }
     }
 
     // Moves the mark, which only the queue's track has, see
@@ -643,7 +684,12 @@ impl Queue {
 
     // The track that `next_track` would go to, without going there
     pub(crate) fn peek_next_track(&self) -> Option<Track> {
-        self.track_at(self.next_pos(self.imp().repeat_mode.get())?)
+        self.track_at(self.peek_next_pos()?)
+    }
+
+    // Its position
+    pub(crate) fn peek_next_pos(&self) -> Option<u32> {
+        self.next_pos(self.imp().repeat_mode.get())
     }
 
     fn advance(&self, repeat_mode: RepeatMode) -> Option<Track> {
@@ -680,20 +726,22 @@ impl Queue {
     }
 
     // The track that plays `ahead` from now, as the queue goes on from
-    // `elapsed` into the current track, or from the start of the first one
-    // that can play when none is current, in its repeat mode; see
+    // `elapsed` into the track at `from`, in its repeat mode; see
     // `AudioPlayer::update_timer_track()`. None when the queue ends first,
-    // when a track on the way has no known length, or when the music stops
-    // after the marked track before then (`stop_after()`); the marked track
-    // itself when the time comes as it plays. Going round and round, as
-    // Repeat All and Repeat Track do, it walks the queue once: after a lap,
-    // the time left is what's over once as many laps as fit have played
-    pub(crate) fn track_playing_in(&self, elapsed: Duration, ahead: Duration) -> Option<Track> {
+    // when a track on the way has no known length, or when the mark stops
+    // the music before then (`stops_between()`); the marked track itself
+    // when the time comes as it plays. Going round and round, as Repeat All
+    // and Repeat Track do, it walks the queue once: after a lap, the time
+    // left is what's over once as many laps as fit have played
+    pub(crate) fn track_playing_in(
+        &self,
+        from: u32,
+        elapsed: Duration,
+        ahead: Duration,
+    ) -> Option<Track> {
         let repeat_mode = self.repeat_mode();
-        let mark = self.stop_after();
-        let mut pos = self
-            .current_track_index()
-            .or_else(|| self.playable_from(0))?;
+        let mark = self.mark_pos();
+        let mut pos = from;
         // From the start of the track at `pos`
         let mut left = elapsed + ahead;
         // A lap starts after the first track, which was partly heard
@@ -708,11 +756,12 @@ impl Queue {
             if left < length {
                 return Some(track);
             }
-            if mark.as_ref() == Some(&track) {
+            left -= length;
+            let next = self.pos_after(pos, repeat_mode);
+            if self.stops_between(pos, next, mark) {
                 return None;
             }
-            left -= length;
-            let next = self.pos_after(pos, repeat_mode)?;
+            let next = next?;
             // Once it's cut short, the time left runs out within the lap
             // that follows, which can't come round to its start again
             match lap_start {
@@ -1701,11 +1750,62 @@ mod tests {
         queue.shuffle(None, &HashMap::new(), 0, &mut seeded(1));
         let arriving = [Track::new(TrackData::default())];
         queue.mix_in(&arriving, |_| HashMap::new(), None, &mut seeded(2));
-        queue.track_changed(&t[1]);
 
         assert_eq!(queue.stop_after(), Some(t[1].clone()));
         assert!(t[1].stops_after());
         assert_eq!(notified.get(), 0);
+    }
+
+    #[test]
+    fn new_tags_of_the_marked_track_notify_the_mark() {
+        let (queue, t) = queue_of(3);
+        queue.set_stop_after(Some(&t[1]));
+        let notified = Rc::new(Cell::new(0));
+        queue.connect_stop_after_notify({
+            let notified = notified.clone();
+            move |_| notified.set(notified.get() + 1)
+        });
+        queue.track_changed(&t[0]);
+        assert_eq!(notified.get(), 0);
+        queue.track_changed(&t[1]);
+        assert_eq!(notified.get(), 1);
+        assert_eq!(queue.stop_after(), Some(t[1].clone()));
+    }
+
+    // Where the music would have gone on to it, which skipping it would
+    // play past
+    #[test]
+    fn a_marked_track_that_cant_play_stops_the_music_before_it() {
+        let (queue, t) = queue_with_missing_tracks();
+        queue.set_current_track(Some(t[0].clone()));
+        queue.set_stop_after(Some(&t[1]));
+        assert!(queue.stops_after_current());
+        queue.set_current_track(Some(t[2].clone()));
+        assert!(!queue.stops_after_current());
+        // At the end of the queue, which it would have ended
+        queue.set_stop_after(Some(&t[3]));
+        assert!(queue.stops_after_current());
+
+        // Round to the start, past the last
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        assert!(queue.stops_after_current());
+        queue.set_stop_after(Some(&t[1]));
+        assert!(!queue.stops_after_current());
+        queue.set_current_track(Some(t[0].clone()));
+        assert!(queue.stops_after_current());
+
+        // Repeating the track goes past none
+        queue.set_repeat_mode(RepeatMode::RepeatOne);
+        assert!(!queue.stops_after_current());
+
+        // Round to the only track that plays, past all the others
+        let queue = Queue::default();
+        let t = [Track::new(TrackData::default()), missing_track("gone")];
+        queue.add_tracks(&t);
+        queue.set_current_track(Some(t[0].clone()));
+        queue.set_stop_after(Some(&t[1]));
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        assert!(queue.stops_after_current());
     }
 
     #[test]
@@ -1804,25 +1904,24 @@ mod tests {
     #[test]
     fn the_track_playing_when_the_time_comes() {
         let (queue, t) = queue_lasting(&[100, 200, 300]);
-        queue.set_current_track(Some(t[0].clone()));
-        let playing_in = |elapsed, ahead| queue.track_playing_in(secs(elapsed), secs(ahead));
-        // From where the current track is
+        let playing_in = |elapsed, ahead| queue.track_playing_in(0, secs(elapsed), secs(ahead));
         assert_eq!(playing_in(30, 60), Some(t[0].clone()));
         assert_eq!(playing_in(50, 60), Some(t[1].clone()));
         assert_eq!(playing_in(0, 299), Some(t[1].clone()));
         assert_eq!(playing_in(0, 300), Some(t[2].clone()));
         // Once the queue ended
         assert_eq!(playing_in(0, 600), None);
-        // Without a current track, from the start of the first one
-        queue.set_current_track(None);
-        assert_eq!(playing_in(0, 150), Some(t[1].clone()));
+        // From another track
+        assert_eq!(
+            queue.track_playing_in(1, secs(0), secs(250)),
+            Some(t[2].clone())
+        );
     }
 
     #[test]
     fn the_track_playing_when_the_time_comes_round_again() {
         let (queue, t) = queue_lasting(&[100, 200, 300]);
-        queue.set_current_track(Some(t[1].clone()));
-        let playing_in = |ahead| queue.track_playing_in(secs(50), secs(ahead));
+        let playing_in = |ahead| queue.track_playing_in(1, secs(50), secs(ahead));
 
         queue.set_repeat_mode(RepeatMode::RepeatOne);
         assert_eq!(playing_in(12 * 3600), Some(t[1].clone()));
@@ -1845,31 +1944,44 @@ mod tests {
             Track::new(TrackData::lasting(100)),
         ];
         queue.add_tracks(&t);
-        queue.set_current_track(Some(t[0].clone()));
         assert_eq!(
-            queue.track_playing_in(secs(0), secs(150)),
+            queue.track_playing_in(0, secs(0), secs(150)),
             Some(t[2].clone())
         );
 
         // Past a track whose length isn't known, there's no telling
         let unknown = Track::new(TrackData::default());
         queue.add_tracks(&[unknown, Track::new(TrackData::lasting(100))]);
-        assert_eq!(queue.track_playing_in(secs(0), secs(250)), None);
+        assert_eq!(queue.track_playing_in(0, secs(0), secs(250)), None);
     }
 
     #[test]
     fn the_music_stops_after_the_marked_track_before_the_time_comes() {
         let (queue, t) = queue_lasting(&[100, 100, 100]);
-        queue.set_current_track(Some(t[0].clone()));
         queue.set_stop_after(Some(&t[1]));
         // In the marked track, which plays to its end
         assert_eq!(
-            queue.track_playing_in(secs(0), secs(150)),
+            queue.track_playing_in(0, secs(0), secs(150)),
             Some(t[1].clone())
         );
         // After it, the music stopped already
-        assert_eq!(queue.track_playing_in(secs(0), secs(250)), None);
+        assert_eq!(queue.track_playing_in(0, secs(0), secs(250)), None);
         queue.set_repeat_mode(RepeatMode::RepeatAll);
-        assert_eq!(queue.track_playing_in(secs(0), secs(12 * 3600)), None);
+        assert_eq!(queue.track_playing_in(0, secs(0), secs(12 * 3600)), None);
+
+        // Before a marked track that can't play, where it would have
+        let queue = Queue::default();
+        let t = [
+            Track::new(TrackData::lasting(100)),
+            missing_track("gone"),
+            Track::new(TrackData::lasting(100)),
+        ];
+        queue.add_tracks(&t);
+        queue.set_stop_after(Some(&t[1]));
+        assert_eq!(
+            queue.track_playing_in(0, secs(0), secs(50)),
+            Some(t[0].clone())
+        );
+        assert_eq!(queue.track_playing_in(0, secs(0), secs(150)), None);
     }
 }

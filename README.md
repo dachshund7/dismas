@@ -128,8 +128,8 @@ Features
   that crashed or exploited a plugin only leaves that file unread. Covers are
   decoded in sandboxed
   [glycin](https://gitlab.gnome.org/GNOME/glycin) loaders.
-- **Sleep timer:** stop the music after a set number of minutes, at the end of
-  the playing track, or at the end of the work that's playing.
+- **Sleep timer:** stop the music after a set number of minutes, or, from the
+  menu of any track in the queue, after that track or the end of its work.
 - **Background playback:** turned on in Preferences, it keeps the music going
   with the window closed, and adds a tray icon to control it. The icon needs
   a tray that supports StatusNotifierItem: stock GNOME needs the AppIndicator

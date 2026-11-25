@@ -397,6 +397,7 @@ impl Window {
             .or_else(|| selected.is_empty().then(|| self.player().queue().files()))
             .unwrap_or_default();
         ReplacedQueue {
+            toast: glib::WeakRef::new(),
             selected,
             queue,
             queue_unshuffled: playlists::load_unshuffled(""),
@@ -1024,8 +1025,11 @@ pub(super) async fn start_in_music_folder(dialog: &gtk::FileDialog) {
     }
 }
 
-// The queue and the playlist that playing dropped tracks replaced
+// The queue and the playlist that playing dropped tracks replaced, which
+// the Undo of the toast that says so puts back. While the toast is up, it's
+// kept in the window, see `Window::add_replaced_toast()`
 pub(super) struct ReplacedQueue {
+    pub(super) toast: glib::WeakRef<adw::Toast>,
     // The name of the playlist that was selected, empty for the queue
     selected: String,
     queue: Vec<gio::File>,
@@ -1044,6 +1048,24 @@ impl ReplacedQueue {
     // tracks
     pub(super) fn loses_tracks(&self, files: &[gio::File]) -> bool {
         loses_tracks(&self.queue, files)
+    }
+
+    // A smart playlist was renamed: the following and the tracks it put
+    // in come back under its new name, as the queue's would have been
+    // renamed, see `Window::following_renamed()`. Otherwise the following
+    // would end at once, as no smart playlist has the old name, and the
+    // tracks would say it
+    pub(super) fn following_renamed(&mut self, name: &str, new_name: &str) {
+        if let Some(following) = self.following.as_mut()
+            && following.name == name
+        {
+            following.name = new_name.to_string();
+        }
+        for pick in &mut self.queue_picked {
+            if pick.by == name {
+                pick.by = new_name.to_string();
+            }
+        }
     }
 }
 
@@ -1079,6 +1101,7 @@ mod tests {
 
     fn replaced(queue: &[&str]) -> ReplacedQueue {
         ReplacedQueue {
+            toast: glib::WeakRef::new(),
             selected: String::new(),
             queue: files(queue),
             queue_unshuffled: None,
@@ -1086,6 +1109,38 @@ mod tests {
             queue_point: None,
             following: None,
         }
+    }
+
+    #[test]
+    fn a_replaced_queue_comes_back_under_the_new_name_of_its_smart_playlist() {
+        let following = |name: &str| Following {
+            name: name.to_string(),
+            rule: "genre:baroque".to_string(),
+            library_id: "0123".to_string(),
+            last_arrival: 7,
+            random_order: false,
+            offered: None,
+            others: Default::default(),
+        };
+        let pick = |by: &str, name: &str| playlists::Pick {
+            by: by.to_string(),
+            file: files(&[name]).remove(0),
+        };
+        let mut replaced = replaced(&["a", "b", "c"]);
+        replaced.following = Some(following("Bach"));
+        // One that the queue followed before, which it took over from
+        replaced.queue_picked = vec![pick("Bach", "a"), pick("Händel", "b")];
+
+        let picked_by = |replaced: &ReplacedQueue| -> Vec<String> {
+            replaced.queue_picked.iter().map(|p| p.by.clone()).collect()
+        };
+        replaced.following_renamed("Bach", "JS Bach");
+        assert_eq!(replaced.following, Some(following("JS Bach")));
+        assert_eq!(picked_by(&replaced), ["JS Bach", "Händel"]);
+
+        replaced.following_renamed("Händel", "Handel");
+        assert_eq!(replaced.following, Some(following("JS Bach")));
+        assert_eq!(picked_by(&replaced), ["JS Bach", "Handel"]);
     }
 
     #[test]

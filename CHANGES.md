@@ -86,11 +86,11 @@ All notable changes to this project will be documented in this file.
   tracks and the following
 - Adding all the tracks of a smart playlist with Keep Going to the
   queue while it's selected, with Add, Add to Queue or Play Next on its
-  tracks page, makes it the one that picks more tracks from then on, and
-  the toast says so,
-  when the queue keeps going with another one, or follows none, as with
-  tracks you put in by hand, which play first. The tracks of the other
-  one keep their sparkles, and say which smart playlist picked them
+  tracks page, makes it the one that picks more tracks from then on when
+  the queue keeps going with another one, or follows none, as with tracks
+  you put in by hand, which play first; the toast says so. The tracks of
+  the other one keep their sparkles, and say which smart playlist picked
+  them
 - Stop Adding New Tracks is also in the menu of the playlist pane's
   title, next to the tracks, while the playlist shown follows a smart
   playlist
@@ -129,7 +129,8 @@ All notable changes to this project will be documented in this file.
   than in the popover of the sleep timer, so the music can stop after any
   track, not only the one playing. The track shows a stop icon on its
   cover, next to the play or pause icon of the track playing, and keeps it
-  as tracks are moved, sorted or shuffled, until the music stops there.
+  as tracks are moved, sorted or shuffled, until the music stops there. If
+  its file goes missing, the music stops where it would have played.
   Stop After This Work, in the menu of a movement, marks the last movement
   of its work. While a track is marked, the sleep timer's button is
   highlighted, its tooltip and popover say which track, and Turn Off takes

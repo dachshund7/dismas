@@ -624,13 +624,10 @@ impl AudioPlayer {
     }
 
     // Marks the track that plays when the sleep timer runs out, as the
-    // queue goes on from where the current track is, as if it plays from
-    // now on, also while it's paused; see `Queue::track_playing_in()`.
-    // Once the timer ran out with Finish Last Track, it's the current
-    // track. Another track can be current in the queue before the state
-    // shows it, which still has the position of the one before, so the
-    // position only counts for the track it's of, as in
-    // `Window::show_queue_time()`. The track marked also says whether the
+    // queue goes on from where Play would go on from, as if it plays from
+    // now on, also while it's paused; see `plays_from()` and
+    // `Queue::track_playing_in()`. Once the timer ran out with Finish Last
+    // Track, it's the current track. The track marked also says whether the
     // music stops at its end, see `Track::timer_finishes`
     fn update_timer_track(&self) {
         let timer = &self.sleep_timer;
@@ -639,14 +636,10 @@ impl AudioPlayer {
         } else if timer.finishing() {
             self.queue.current()
         } else {
-            let current = self.queue.current();
-            let elapsed = if current.is_some() && self.state.track() == current {
-                self.state.position_time()
-            } else {
-                Duration::ZERO
-            };
-            self.queue
-                .track_playing_in(elapsed, Duration::from_secs(timer.remaining()))
+            self.plays_from().and_then(|(from, elapsed)| {
+                self.queue
+                    .track_playing_in(from, elapsed, Duration::from_secs(timer.remaining()))
+            })
         };
         let old = self.timer_track.replace(track.clone());
         if old != track
@@ -658,6 +651,38 @@ impl AudioPlayer {
         if let Some(track) = track {
             track.set_timer_finishes(timer.finishing() || timer.finish_track());
             track.set_timer_stops_in(true);
+        }
+    }
+
+    // Where the queue goes on from when Play is pressed, see `on_play()`,
+    // and how far into that track: where the current track is, or the start
+    // of the first track that can play when none is current; once the
+    // queue ended, the start of the track it starts over from, see
+    // `start_over()`; and nowhere that's known yet while Play would wait for
+    // more tracks of an endless smart playlist. Another track can be
+    // current in the queue before the state shows it, which still has the
+    // position of the one before, so the position only counts for the
+    // track it's of, as in `Window::show_queue_time()`
+    fn plays_from(&self) -> Option<(u32, Duration)> {
+        let queue = &self.queue;
+        let next = queue.peek_next_pos();
+        match on_play(self.ended.get(), self.tops_up.get(), next.is_some()) {
+            OnPlay::Play => {
+                let Some(current) = queue.current_track_index() else {
+                    return Some((queue.playable_from(0)?, Duration::ZERO));
+                };
+                let shown = queue
+                    .current()
+                    .is_some_and(|track| self.state.track().as_ref() == Some(&track));
+                let elapsed = if shown {
+                    self.state.position_time()
+                } else {
+                    Duration::ZERO
+                };
+                Some((current, elapsed))
+            }
+            OnPlay::StartOver => Some((next.or_else(|| queue.playable_from(0))?, Duration::ZERO)),
+            OnPlay::AskForTracks | OnPlay::Wait => None,
         }
     }
 
@@ -854,7 +879,7 @@ impl AudioPlayer {
 
     // Goes on after the queue finished: to the track after the last one,
     // if tracks were added or it repeats since, or else to the first one
-    // that can play
+    // that can play, as the sleep timer expects, see `plays_from()`
     fn start_over(&self) {
         let first = self.queue.playable_from(0);
         if self.queue.peek_next_track().is_some() {

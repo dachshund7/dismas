@@ -180,7 +180,10 @@ impl Window {
     // track, and takes the mark off then, as there's only one. When one is
     // chosen, the queue is looked at again, as it can have changed while
     // the menu was open. They're for the track clicked, even when it's
-    // selected, and off for one that can't play
+    // selected, and off for one that can't play, unless it's marked, so
+    // that its mark can come off: one whose file went missing since, or
+    // the last movement of a work, stops the music where it would have
+    // played (see `Queue::stops_between()`), and a scan can find it again
     fn append_stop_after_items(
         &self,
         section: &gio::Menu,
@@ -191,7 +194,7 @@ impl Window {
         let add_item =
             |name: &str, label: &str, checked: bool, end: fn(&Self, &Track) -> Option<Track>| {
                 let action = gio::SimpleAction::new_stateful(name, None, &checked.to_variant());
-                action.set_enabled(can_play);
+                action.set_enabled(can_play || checked);
                 action.connect_activate(clone!(
                     #[weak(rename_to = win)]
                     self,

@@ -358,6 +358,9 @@ mod imp {
         // What the Undo of the toast about removed tracks puts back, while
         // that toast is up
         pub(super) queue_undo: RefCell<Option<QueueUndo>>,
+        // What the Undo of the toast about a queue that dropped tracks
+        // replaced puts back, while that toast is up
+        pub(super) replaced_undo: RefCell<Option<ReplacedQueue>>,
         // The toast whose Undo puts back the order from before a sort,
         // which goes when the order changes otherwise, see `sort_queue()`
         pub(crate) sort_toast: glib::WeakRef<adw::Toast>,
@@ -907,6 +910,7 @@ mod imp {
                 failed_toast: glib::WeakRef::new(),
                 undo_toast: glib::WeakRef::new(),
                 queue_undo: RefCell::default(),
+                replaced_undo: RefCell::default(),
                 sort_toast: glib::WeakRef::new(),
                 taking_arrivals: utils::Rerun::default(),
                 topping_up: Cell::new(false),
