@@ -117,9 +117,6 @@ struct LoadOptions {
     replaced: Option<ReplacedQueue>,
     // Where they go in the queue
     place: Place,
-    // What the toast of tracks that replaced those of the queue says,
-    // rather than how many there are
-    announce: Option<String>,
     // The smart playlist the queue follows once they're in it, in place of
     // its tracks, see `following`; for tracks added, only once they take
     // over from the one it follows, see `Window::taking_over()`

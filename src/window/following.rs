@@ -22,9 +22,10 @@
 // takes in no new files, but picks more tracks as the queue is about to
 // end, see `top_up_queue()`. All the tracks of an endless one added to a
 // queue that follows another endless one, or none, make it the one the
-// queue follows from then on, see `Window::taking_over()`. The tracks that the smart playlists put in the
-// queue are marked with their names, those of the ones it took over from
-// too, until it follows none, see `Track::picked_by`.
+// queue follows from then on, see `Window::taking_over()`. The tracks that
+// the smart playlists put in the queue are marked with their names, those
+// of the ones it took over from too, until it follows none, see
+// `Track::picked_by`.
 //
 // A saved playlist follows a smart playlist too once it's saved from a
 // queue that follows one, which isn't endless, see
@@ -720,26 +721,31 @@ impl Window {
     // in, see `Track::picked_by`, before they're in it: all those of one
     // that plays in place of the queue, or takes over from the one it
     // follows, `played`, see `taking_over()`; and of the queue's own tracks
-    // `reloaded`, as at startup, or when it's switched back to, those its
-    // file of marked tracks keeps, as many copies of each as it has, each
-    // with its smart playlist's name, see `picked_among()`, or the one it
-    // follows, for a mark that has none. A queue that follows nothing has
-    // no such file
+    // reloaded, as at startup, see `mark_reloaded_picks()`
     pub(super) fn mark_loaded_picks(
         &self,
         tracks: &[Track],
         played: Option<&Following>,
         reloaded: bool,
     ) {
-        if let Some(played) = played {
-            mark_picked(tracks, &played.name);
-            return;
+        match played {
+            Some(played) => mark_picked(tracks, &played.name),
+            None if reloaded => self.mark_reloaded_picks(tracks),
+            None => {}
         }
-        if !reloaded || !self.selected_playlist().is_empty() {
+    }
+
+    // The queue's own tracks reloaded, as at startup, or when it's switched
+    // back to: those its file of marked tracks keeps, as many copies of
+    // each as it has, each with its smart playlist's name, see
+    // `picked_among()`, or the one it follows, for a mark that has none. A
+    // queue that follows nothing has no such file, see `stop_following()`
+    // and `setup_following()`
+    fn mark_reloaded_picks(&self, tracks: &[Track]) {
+        if !self.selected_playlist().is_empty() {
             return;
         }
         let Some(following) = self.following() else {
-            playlists::save_picked(&[]);
             return;
         };
         let picked: Vec<(String, String)> = playlists::load_picked()
@@ -1118,8 +1124,7 @@ impl Window {
             }
             return;
         }
-        // Its name is the queue's following's, as `same_as()` checked
-        let put = self.put_lacked(tracks, None, Some(&read.name));
+        let put = self.put_lacked(tracks, None);
         if put == 0 {
             match pick_again(settles, imp.library_settles.get(), self.library_settling()) {
                 Some(PickAgain::OnceSettled) => {
@@ -1264,7 +1269,7 @@ impl Window {
             return;
         }
         let added = if let Some(tracks) = tracks {
-            self.put_lacked(tracks, None, None)
+            self.put_lacked(tracks, None)
         } else {
             let had = playlists::load(playlist).unwrap_or_default();
             let files = files_of(lacked(paths, &had));
@@ -1422,7 +1427,7 @@ impl Window {
         }
         let mixes_in = following.mixes_in(playlists::is_shuffled(""));
         let added = match tracks {
-            Some(tracks) => self.put_lacked(tracks, mixes_in, Some(&following.name)),
+            Some(tracks) => self.put_lacked(tracks, mixes_in),
             // Mixing them in waits until the queue is loaded, see
             // `can_take_arrivals()`
             None if mixes_in.is_some() => return,
@@ -1464,15 +1469,10 @@ impl Window {
     // end, before the queue is saved, as a shuffle keeps it first: a crash in
     // between leaves paths there that the queue lacks, which Unshuffle
     // leaves out, and the queue's number not yet moved, so they come in
-    // again. They're marked as picked by the smart playlist `picked_by`,
-    // for the queue, see `Track::picked_by`, and not for a saved playlist,
+    // again. For the queue, they're marked as picked by the smart playlist
+    // it follows, see `Track::picked_by`, and not for a saved playlist,
     // which takes in its new tracks too. How many it lacked
-    fn put_lacked(
-        &self,
-        tracks: Vec<Track>,
-        mixes_in: Option<bool>,
-        picked_by: Option<&str>,
-    ) -> usize {
+    fn put_lacked(&self, tracks: Vec<Track>, mixes_in: Option<bool>) -> usize {
         let queue = self.player().queue();
         let mut had: HashSet<String> = queue.tracks().iter().map(Track::uri).collect();
         let tracks: Vec<Track> = tracks
@@ -1482,10 +1482,12 @@ impl Window {
         if tracks.is_empty() {
             return 0;
         }
-        if let Some(name) = picked_by {
-            mark_picked(&tracks, name);
-        }
         let playlist = self.selected_playlist();
+        if playlist.is_empty()
+            && let Some(following) = self.following()
+        {
+            mark_picked(&tracks, &following.name);
+        }
         let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
         if let Err(e) = playlists::append_missing_unshuffled(&playlist, &files) {
             log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");

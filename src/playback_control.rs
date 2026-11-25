@@ -44,9 +44,6 @@ mod imp {
         pub(crate) favorite_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(crate) more_button: TemplateChild<gtk::MenuButton>,
-
-        // What the music stops for, which the sleep timer's tooltip says
-        pub(crate) sleep_timer_status: std::cell::RefCell<Option<String>>,
     }
 
     #[glib::object_subclass]
@@ -89,9 +86,13 @@ mod imp {
                 #[upgrade_or]
                 false,
                 move |_, _, _, _, tooltip| {
-                    match imp.sleep_timer_status.borrow().as_deref() {
-                        Some(status) => tooltip.set_text(Some(status)),
-                        None => tooltip.set_text(Some(&i18n("Sleep Timer"))),
+                    // What the music stops for, which the popover's label
+                    // says while it shows, see `set_sleep_timer()`
+                    let label = &imp.sleep_timer_label;
+                    if label.get_visible() {
+                        tooltip.set_text(Some(&label.label()));
+                    } else {
+                        tooltip.set_text(Some(&i18n("Sleep Timer")));
                     }
                     true
                 }
@@ -174,8 +175,6 @@ impl PlaybackControl {
     // say it
     pub(crate) fn set_sleep_timer(&self, status: Option<&str>) {
         let imp = self.imp();
-        imp.sleep_timer_status
-            .replace(status.map(ToString::to_string));
         let button = imp.sleep_timer_button.get();
         if status.is_some() {
             button.add_css_class("sleep-timer-on");

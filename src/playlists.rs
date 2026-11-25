@@ -94,12 +94,16 @@ fn unshuffled_path(name: &str) -> Option<PathBuf> {
     path_in(&data_dir().join("unshuffled"), name)
 }
 
+fn queue_path_in(dir: &Path) -> PathBuf {
+    dir.join(format!("queue.{EXTENSION}"))
+}
+
 // The file of a playlist. The queue is outside the directory of the saved
 // playlists, so that it isn't listed with them, and can't have the name of
 // one
 fn path_in(dir: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty() {
-        Some(dir.join(format!("queue.{EXTENSION}")))
+        Some(queue_path_in(dir))
     } else {
         file_in(dir, name, Kind::Playlist)
     }
@@ -364,7 +368,7 @@ fn picked_dir(dir: &Path) -> PathBuf {
 }
 
 fn picked_path(dir: &Path) -> PathBuf {
-    picked_dir(dir).join(format!("queue.{EXTENSION}"))
+    queue_path_in(&picked_dir(dir))
 }
 
 const GROUP_LINE: &str = "#EXTGRP:";
@@ -377,7 +381,9 @@ pub(crate) struct Pick {
     pub(crate) file: gio::File,
 }
 
-// Keeps which tracks of the queue are marked; with none, the file goes
+// Keeps which tracks of the queue are marked; with none, the file goes.
+// It's saved with the queue, after most changes to it, which leave the
+// marks as they were, so a file that has them already isn't written again
 pub(crate) fn save_picked(picks: &[Pick]) {
     save_picked_in(&data_dir(), picks);
 }
@@ -387,7 +393,11 @@ fn save_picked_in(dir: &Path, picks: &[Pick]) {
     let saved = if picks.is_empty() {
         utils::remove_if_exists(&path).map_err(|e| e.to_string())
     } else {
-        write_bytes(&path, format_picked(picks).as_bytes()).map_err(|e| e.to_string())
+        let contents = format_picked(picks);
+        if std::fs::read(&path).is_ok_and(|old| old == contents.as_bytes()) {
+            return;
+        }
+        write_bytes(&path, contents.as_bytes()).map_err(|e| e.to_string())
     };
     if let Err(e) = saved {
         warn!("Unable to keep which tracks of the queue its smart playlists picked: {e}");
@@ -470,9 +480,7 @@ fn relocate_picked_in(dir: &Path, moved: &HashMap<String, gio::File>) {
         return;
     }
     for pick in &mut picks {
-        if let Some(file) = moved.get(pick.file.uri().as_str()) {
-            pick.file = file.clone();
-        }
+        pick.file = relocated_file(&pick.file, moved);
     }
     save_picked_in(dir, &picks);
 }
@@ -697,9 +705,14 @@ pub(crate) fn relocate_unshuffled(
 
 fn relocated(files: Vec<gio::File>, moved: &HashMap<String, gio::File>) -> Vec<gio::File> {
     files
-        .into_iter()
-        .map(|file| moved.get(file.uri().as_str()).cloned().unwrap_or(file))
+        .iter()
+        .map(|file| relocated_file(file, moved))
         .collect()
+}
+
+// Where a track is, once the tracks that `moved` moved
+fn relocated_file(file: &gio::File, moved: &HashMap<String, gio::File>) -> gio::File {
+    moved.get(file.uri().as_str()).unwrap_or(file).clone()
 }
 
 // The tracks of an M3U playlist anywhere. Playlists written on Windows

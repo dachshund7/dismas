@@ -187,64 +187,50 @@ impl Window {
         actions: &gio::SimpleActionGroup,
         track: &Track,
     ) {
-        let player = self.player();
-        let queue = player.queue();
-        let marked = queue.stop_after();
         let can_play = !track.missing();
+        let add_item =
+            |name: &str, label: &str, checked: bool, end: fn(&Self, &Track) -> Option<Track>| {
+                let action = gio::SimpleAction::new_stateful(name, None, &checked.to_variant());
+                action.set_enabled(can_play);
+                action.connect_activate(clone!(
+                    #[weak(rename_to = win)]
+                    self,
+                    #[strong]
+                    track,
+                    move |_, _| {
+                        if let Some(end) = end(&win, &track) {
+                            win.toggle_stop_after(&end);
+                        }
+                    }
+                ));
+                actions.add_action(&action);
+                section.append(Some(label), Some(&format!("track.{name}")));
+            };
 
-        let stop_after = gio::SimpleAction::new_stateful(
+        add_item(
             "stop-after",
-            None,
-            &(marked.as_ref() == Some(track)).to_variant(),
+            &i18n("Stop After This Track"),
+            track.stops_after(),
+            |_, track| Some(track.clone()),
         );
-        stop_after.set_enabled(can_play);
-        stop_after.connect_activate(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[strong]
-            track,
-            move |_, _| win.toggle_stop_after(&track)
-        ));
-        actions.add_action(&stop_after);
-        section.append(
-            Some(&i18n("Stop After This Track")),
-            Some("track.stop-after"),
-        );
-
-        let Some(work_end) = queue.work_end(track).filter(|end| end != track) else {
-            return;
-        };
-        let stop_after_work = gio::SimpleAction::new_stateful(
-            "stop-after-work",
-            None,
-            &(marked.as_ref() == Some(&work_end)).to_variant(),
-        );
-        stop_after_work.set_enabled(can_play);
-        stop_after_work.connect_activate(clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[strong]
-            track,
-            move |_, _| {
-                if let Some(work_end) = win.player().queue().work_end(&track) {
-                    win.toggle_stop_after(&work_end);
-                }
-            }
-        ));
-        actions.add_action(&stop_after_work);
-        section.append(
-            Some(&i18n("Stop After This Work")),
-            Some("track.stop-after-work"),
-        );
+        let work_end = self.player().queue().work_end(track);
+        if let Some(work_end) = work_end.filter(|end| end != track) {
+            add_item(
+                "stop-after-work",
+                &i18n("Stop After This Work"),
+                work_end.stops_after(),
+                |win, track| win.player().queue().work_end(track),
+            );
+        }
     }
 
     // Marks the track for the music to stop after it, or takes the mark
     // off if it has it
     fn toggle_stop_after(&self, track: &Track) {
-        let player = self.player();
-        let queue = player.queue();
-        let marked = queue.stop_after().as_ref() == Some(track);
-        queue.set_stop_after((!marked).then_some(track));
+        let marked = track.stops_after();
+        self.player()
+            .queue()
+            .set_stop_after((!marked).then_some(track));
     }
 
     // Appends to a section of a menu the items that every menu of a track

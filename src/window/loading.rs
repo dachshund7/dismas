@@ -232,7 +232,6 @@ impl Window {
             play: play_from_resume,
             replaced,
             place,
-            announce,
             following,
         } = options;
         let play = matches!(mode, QueueMode::Play(_));
@@ -302,7 +301,7 @@ impl Window {
                 // Replacing tells about it even without tracks, as the
                 // queue was emptied already
                 if let Some(replaced) = replaced {
-                    win.add_replaced_toast(tracks.len(), replaced, announce);
+                    win.add_replaced_toast(tracks.len(), replaced);
                 } else if tracks.is_empty() {
                     win.add_toast(i18n("No tracks found"));
                 }
@@ -542,23 +541,14 @@ impl Window {
     }
 
     // Plays the tracks in place of those of the queue, selecting it if a
-    // saved playlist was; the toast's Undo puts them back
+    // saved playlist was; the toast's Undo puts them back. Once no tracks
+    // are read, as the queue they take the place of, which the Undo puts
+    // back, would be missing those
     pub(super) fn play_in_place_of_queue(&self, files: Vec<gio::File>) {
-        self.play_announced_in_place_of_queue(files, None);
-    }
-
-    // The same, with a toast that says `announce`, if any, rather than how
-    // many tracks there are. Once no tracks are read, as the queue they take
-    // the place of, which the Undo puts back, would be missing those
-    pub(super) fn play_announced_in_place_of_queue(
-        &self,
-        files: Vec<gio::File>,
-        announce: Option<String>,
-    ) {
         self.request_play();
         self.after_loads(move |win| {
             let replaced = win.replaced_queue();
-            win.replace_queue_with(files, 0, Some(replaced), announce, None);
+            win.replace_queue_with(files, 0, Some(replaced), None);
         });
     }
 
@@ -573,7 +563,6 @@ impl Window {
         files: Vec<gio::File>,
         start: u32,
         replaced: Option<ReplacedQueue>,
-        announce: Option<String>,
         following: Option<Following>,
     ) {
         self.select_queue_to_play();
@@ -584,23 +573,15 @@ impl Window {
             QueueMode::Play(start),
             LoadOptions {
                 replaced,
-                announce,
                 following,
                 ..Default::default()
             },
         );
     }
 
-    fn add_replaced_toast(
-        &self,
-        n_tracks: usize,
-        replaced: ReplacedQueue,
-        announce: Option<String>,
-    ) {
+    fn add_replaced_toast(&self, n_tracks: usize, replaced: ReplacedQueue) {
         let msg = if n_tracks == 0 {
             i18n("No tracks found")
-        } else if let Some(announce) = announce {
-            announce
         } else {
             ni18n_f(
                 // Translators: the `{}` must be left unmodified; it will be

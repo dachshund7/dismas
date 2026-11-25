@@ -271,7 +271,7 @@ impl Window {
             let replaced = (!keeps_queue)
                 .then(|| win.replaced_queue())
                 .filter(|replaced| loses_following || replaced.loses_tracks(&files));
-            win.replace_queue_with(files, start, replaced, None, following);
+            win.replace_queue_with(files, start, replaced, following);
         });
     }
 

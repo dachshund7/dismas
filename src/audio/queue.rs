@@ -225,14 +225,12 @@ impl Queue {
         let Some(removed) = self.imp().removed_stop_after.upgrade() else {
             return;
         };
-        let removed = removed.upcast_ref::<glib::Object>();
-        if let Some(track) = tracks
+        if tracks
             .iter()
-            .find(|track| track.as_ref() == removed)
-            .and_then(|track| track.as_ref().downcast_ref::<Track>())
+            .any(|track| track.as_ref() == removed.upcast_ref::<glib::Object>())
         {
             self.imp().removed_stop_after.set(None);
-            self.mark_stop_after(Some(track.clone()));
+            self.mark_stop_after(Some(removed));
         }
     }
 
@@ -701,7 +699,6 @@ impl Queue {
         // A lap starts after the first track, which was partly heard
         let mut lap_start = None;
         let mut lap_length = Duration::ZERO;
-        let mut lapped = false;
         loop {
             let track = self.track_at(pos)?;
             let length = track.length();
@@ -716,17 +713,17 @@ impl Queue {
             }
             left -= length;
             let next = self.pos_after(pos, repeat_mode)?;
+            // Once it's cut short, the time left runs out within the lap
+            // that follows, which can't come round to its start again
             match lap_start {
                 None => lap_start = Some(next),
-                Some(start) if !lapped => {
+                Some(start) => {
                     lap_length += length;
                     if next == start {
-                        lapped = true;
                         let over = left.as_nanos() % lap_length.as_nanos();
                         left = Duration::from_nanos(u64::try_from(over).unwrap_or(u64::MAX));
                     }
                 }
-                Some(_) => (),
             }
             pos = next;
         }

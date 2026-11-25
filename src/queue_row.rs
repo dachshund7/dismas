@@ -814,13 +814,9 @@ impl QueueRow {
         let imp = self.imp();
         let line = picked_line(&imp.picked_by.borrow());
         imp.picked_image.set_visible(line.is_some());
-        match line {
-            Some(line) => imp
-                .picked_image
-                .update_property(&[gtk::accessible::Property::Label(&line)]),
-            None => imp
-                .picked_image
-                .reset_property(gtk::AccessibleProperty::Label),
+        if let Some(line) = &line {
+            imp.picked_image
+                .update_property(&[gtk::accessible::Property::Label(line)]);
         }
     }
 
