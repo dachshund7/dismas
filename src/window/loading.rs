@@ -421,24 +421,30 @@ impl Window {
                         // Nothing to announce
                     } else if replacing {
                         // Its toast is up already
-                    } else if let Some(following) = took_over {
-                        win.add_toast(took_over_message(&following.name, tracks.len()));
                     } else if tracks.len() == 1 {
                         // Allow jumping to the track we just added
                         // If we added a single track, and the queue was empty, we
                         // dispense with the pleasantries and we start playing
                         // immediately; otherwise, we let the user choose whether
-                        // to jump to the newly added track
+                        // to jump to the newly added track. A smart playlist
+                        // that took over says so either way
                         if was_empty || play {
                             player.play();
+                            if let Some(following) = took_over {
+                                win.add_toast(took_over_message(&following.name, 1));
+                            }
                         } else {
-                            let msg = if play_next {
+                            let msg = if let Some(following) = took_over {
+                                took_over_message(&following.name, 1)
+                            } else if play_next {
                                 i18n("The track will play next")
                             } else {
                                 i18n("Added a new track")
                             };
                             win.add_skip_to_toast(msg, i18n("Play"), &tracks[0]);
                         }
+                    } else if let Some(following) = took_over {
+                        win.add_toast(took_over_message(&following.name, tracks.len()));
                     } else if play_next && !was_empty {
                         let msg = ni18n_f(
                             // Translators: the `{}` must be left unmodified;

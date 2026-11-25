@@ -107,6 +107,10 @@ mod imp {
         // `Track::timer_stops_in`
         #[property(get, set = Self::set_timer_stops, explicit_notify)]
         pub(crate) timer_stops: Cell<bool>,
+        // Follows the track: the music stops at its end for the sleep
+        // timer, see `Track::timer_finishes`
+        #[property(get, set = Self::set_timer_finishes, explicit_notify)]
+        pub(crate) timer_finishes: Cell<bool>,
         // Whether the track can be dragged by its handle to another place
         // in the list
         #[property(get, set = Self::set_reorderable, explicit_notify)]
@@ -268,6 +272,14 @@ mod imp {
             }
         }
 
+        fn set_timer_finishes(&self, timer_finishes: bool) {
+            if timer_finishes != self.timer_finishes.replace(timer_finishes) {
+                let obj = self.obj();
+                obj.update_stop();
+                obj.notify_timer_finishes();
+            }
+        }
+
         fn set_track_title(&self, title: String) {
             self.track_title_label.set_label(&title);
         }
@@ -337,6 +349,11 @@ impl QueueRow {
             .bind(self, "stops-after", gtk::Widget::NONE);
         item.chain_property::<Track>("timer-stops-in")
             .bind(self, "timer-stops", gtk::Widget::NONE);
+        item.chain_property::<Track>("timer-finishes").bind(
+            self,
+            "timer-finishes",
+            gtk::Widget::NONE,
+        );
         utils::keep_selected_state(
             list_item,
             self,
@@ -789,7 +806,7 @@ impl QueueRow {
     // it's the current track
     fn update_stop(&self) {
         let imp = self.imp();
-        let line = stop_line(imp.stops_after.get(), imp.timer_stops.get());
+        let line = stop_line(imp);
         imp.stop_image.set_visible(line.is_some());
         if let Some(line) = &line {
             imp.stop_image
@@ -869,7 +886,7 @@ impl QueueRow {
             .map(|path| path.display().to_string());
         let work = track.as_ref().and_then(Track::movement_work);
         let picked = picked_line(&imp.picked_by.borrow());
-        let stop = stop_line(imp.stops_after.get(), imp.timer_stops.get());
+        let stop = stop_line(imp);
 
         let mut lines = vec![title.as_str(), artist.as_str()];
         if track.as_ref().is_some_and(Track::has_movement_levels) {
@@ -904,11 +921,14 @@ fn picked_line(name: &str) -> Option<String> {
 
 // What a row says of a track that the music stops after, which is marked
 // for it, or that the sleep timer runs out during, for the tooltip and the
-// name of the stop icon; nothing for any other
-fn stop_line(stops_after: bool, timer_stops: bool) -> Option<String> {
-    if stops_after {
+// name of the stop icon: during it, or after it with Finish Last Track,
+// also once the timer ran out and waits for its end; nothing for any other
+fn stop_line(imp: &imp::QueueRow) -> Option<String> {
+    if imp.stops_after.get() {
         Some(i18n("The music stops after this track"))
-    } else if timer_stops {
+    } else if imp.timer_stops.get() && imp.timer_finishes.get() {
+        Some(i18n("The sleep timer stops the music after this track"))
+    } else if imp.timer_stops.get() {
         Some(i18n("The sleep timer stops the music during this track"))
     } else {
         None

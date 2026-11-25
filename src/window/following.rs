@@ -803,13 +803,15 @@ impl Window {
     // A smart playlist was renamed in the editor: the queue and the saved
     // playlists follow it under its new name, and the tracks that wait for
     // it still do; the queue's tracks it put in say its new name, also
-    // when the queue follows another one, which took over from it
+    // when the queue follows another one, which took over from it, and so
+    // does the following that a removal's Undo puts back
     pub(super) fn following_renamed(&self, name: &str, new_name: &str) {
         if let Some(mut following) = self.following().filter(|following| following.name == name) {
             following.name = new_name.to_string();
             self.set_following(Some(&following));
         }
         self.rename_picks(name, new_name);
+        self.removal_following_renamed(name, new_name);
         self.change_followings(|followings| {
             for (playlist, mut following) in followings.of_playlists() {
                 if following.name == name {

@@ -601,7 +601,7 @@ impl AudioPlayer {
     // another track is current, the queue repeats otherwise, or another
     // track is marked to stop after
     fn setup_timer_track(self: &Rc<Self>) {
-        for property in ["active", "remaining", "finishing"] {
+        for property in ["active", "remaining", "finishing", "finish-track"] {
             self.sleep_timer.connect_notify_local(
                 Some(property),
                 clone!(
@@ -630,7 +630,8 @@ impl AudioPlayer {
     // track. Another track can be current in the queue before the state
     // shows it, which still has the position of the one before, so the
     // position only counts for the track it's of, as in
-    // `Window::show_queue_time()`
+    // `Window::show_queue_time()`. The track marked also says whether the
+    // music stops at its end, see `Track::timer_finishes`
     fn update_timer_track(&self) {
         let timer = &self.sleep_timer;
         let track = if !timer.active() {
@@ -648,13 +649,15 @@ impl AudioPlayer {
                 .track_playing_in(elapsed, Duration::from_secs(timer.remaining()))
         };
         let old = self.timer_track.replace(track.clone());
-        if old != track {
-            if let Some(old) = old {
-                old.set_timer_stops_in(false);
-            }
-            if let Some(track) = track {
-                track.set_timer_stops_in(true);
-            }
+        if old != track
+            && let Some(old) = old
+        {
+            old.set_timer_stops_in(false);
+            old.set_timer_finishes(false);
+        }
+        if let Some(track) = track {
+            track.set_timer_finishes(timer.finishing() || timer.finish_track());
+            track.set_timer_stops_in(true);
         }
     }
 

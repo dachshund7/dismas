@@ -951,6 +951,18 @@ impl Window {
         self.imp().queue_undo.replace(Some(undo));
     }
 
+    // A smart playlist was renamed: the Undo of the toast about removed
+    // tracks, if it's up, puts back the following under its new name, which
+    // would otherwise end at once, as no smart playlist has the old one
+    pub(super) fn removal_following_renamed(&self, name: &str, new_name: &str) {
+        if let Some(undo) = self.imp().queue_undo.borrow_mut().as_mut()
+            && let Some(following) = undo.following.as_mut()
+            && following.name == name
+        {
+            following.name = new_name.to_string();
+        }
+    }
+
     pub(super) fn dismiss_sort_toast(&self) {
         if let Some(toast) = self.imp().sort_toast.upgrade() {
             toast.dismiss();

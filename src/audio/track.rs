@@ -612,6 +612,10 @@ mod imp {
         // `AudioPlayer::update_timer_track()`
         #[property(get, set = Self::set_timer_stops_in, explicit_notify)]
         pub(crate) timer_stops_in: Cell<bool>,
+        // On that track, the music stops at its end rather than when the
+        // timer runs out, with Finish Last Track, or once it ran out with it
+        #[property(get, set = Self::set_timer_finishes, explicit_notify)]
+        pub(crate) timer_finishes: Cell<bool>,
         pub(crate) search_key: RefCell<Option<String>>,
     }
 
@@ -806,6 +810,12 @@ mod imp {
         fn set_timer_stops_in(&self, timer_stops_in: bool) {
             if self.timer_stops_in.replace(timer_stops_in) != timer_stops_in {
                 self.obj().notify_timer_stops_in();
+            }
+        }
+
+        fn set_timer_finishes(&self, timer_finishes: bool) {
+            if self.timer_finishes.replace(timer_finishes) != timer_finishes {
+                self.obj().notify_timer_finishes();
             }
         }
     }
