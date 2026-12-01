@@ -183,6 +183,11 @@ All notable changes to this project will be documented in this file.
   unmarked, until the search changed: in the queue and on the Albums page
   after a heart on an album, a work or a recording, and on the Works page
   after one on a track or an album
+- Clicking a button that opens a dialog a second time without moving the
+  mouse, such as Search Syntax under a search with a problem or the + by
+  the smart playlists, opened a second dialog over the first, as the
+  click went through the dialog to the button under it. Nothing under a
+  dialog takes clicks now
 
 ### Removed
 

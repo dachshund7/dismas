@@ -335,6 +335,10 @@ mod imp {
 
         // The application's player, see `Window::player()`
         pub(crate) player: std::cell::OnceCell<Rc<AudioPlayer>>,
+        // The open dialogs, kept for its `items-changed`: libadwaita makes
+        // the list when it's asked for, and it's gone with the last
+        // reference, see `Window::setup_dialog_click_guard()`
+        pub(super) dialogs: std::cell::OnceCell<gio::ListModel>,
         // Counts the menus asked for, so that one waiting for its lookups
         // doesn't open after a later one, see `albums::MenuLookups`
         pub(crate) menu_requests: Cell<u32>,
@@ -903,6 +907,7 @@ mod imp {
                 provider_css: RefCell::default(),
                 settings: utils::settings_manager(),
                 player: std::cell::OnceCell::new(),
+                dialogs: std::cell::OnceCell::new(),
                 menu_requests: Cell::new(0),
                 more_menu_adder: RefCell::default(),
                 more_menu_stale: Cell::new(false),
@@ -1373,6 +1378,7 @@ impl Window {
         win.setup_sidebar_handle();
         win.setup_zen_mode();
         win.setup_fullscreen();
+        win.setup_dialog_click_guard();
         win.setup_drop_target();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         win.setup_x11_drop_shape();
@@ -1420,6 +1426,54 @@ impl Window {
         let play = self.imp().playback_control.play_button();
         let no_dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(self).is_none();
         self.set_default_widget((no_dialog && play.is_mapped()).then_some(&play));
+    }
+
+    // GTK gives a click to the widget the pointer last moved over, so when
+    // a dialog opens under a pointer that keeps still, the next click goes
+    // through the dialog to what it covers: clicking Search Syntax twice
+    // opened it twice. Once the pointer moves, libadwaita keeps the clicks
+    // from what a dialog covers; until then, the window's content and each
+    // dialog under another drop them. Touches don't need it, as GTK gives
+    // each one to the widget where it lands
+    fn setup_dialog_click_guard(&self) {
+        fn guard(win: &Window) -> gtk::EventControllerLegacy {
+            let controller = gtk::EventControllerLegacy::new();
+            controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            controller.connect_event(clone!(
+                #[weak]
+                win,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |controller, event| {
+                    let covered = adw::prelude::AdwApplicationWindowExt::visible_dialog(&win)
+                        .is_some_and(|shown| {
+                            controller.widget().as_ref() != Some(shown.upcast_ref())
+                        });
+                    if covered && event.event_type() == gdk::EventType::ButtonPress {
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
+            ));
+            controller
+        }
+
+        self.imp().drag_overlay.add_controller(guard(self));
+        // Each dialog, as it's presented
+        let dialogs = adw::prelude::AdwApplicationWindowExt::dialogs(self);
+        dialogs.connect_items_changed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |dialogs, position, _, added| {
+                for dialog in (position..position + added).filter_map(|i| dialogs.item(i)) {
+                    if let Some(dialog) = dialog.downcast_ref::<gtk::Widget>() {
+                        dialog.add_controller(guard(&win));
+                    }
+                }
+            }
+        ));
+        self.imp().dialogs.set(dialogs).unwrap();
     }
 
     // Saves where playback is in the selected playlist, right away
