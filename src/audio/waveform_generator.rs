@@ -49,7 +49,12 @@ fn encode_peaks(peaks: &[(f64, f64)]) -> Vec<u8> {
     bytes
 }
 
+// A file of more peaks than are kept isn't read: one cached before there
+// was a limit is made again, see `MAX_PEAKS`
 fn decode_peaks(bytes: &[u8]) -> Option<Vec<(f64, f64)>> {
+    if bytes.len() > PEAKS_MAGIC.len() + 1 + 4 * MAX_PEAKS {
+        return None;
+    }
     let pairs = bytes
         .strip_prefix(PEAKS_MAGIC)?
         .strip_prefix(&[PEAKS_VERSION])?;
@@ -64,6 +69,52 @@ fn decode_peaks(bytes: &[u8]) -> Option<Vec<(f64, f64)>> {
             .map(|&[a, b, c, d]| (peak(a, b), peak(c, d)))
             .collect(),
     )
+}
+
+// The most peaks a waveform keeps. Past them, each two neighbours become
+// one, see `push_peak()`: the length of a track isn't that of its file, as
+// a crafted file of a few kilobytes can hold weeks of silence, and the view
+// draws a few hundred bars. At a peak for each quarter of a second, a track
+// of over an hour keeps them all
+const MAX_PEAKS: usize = 16 * 1024;
+
+// How much of the track each peak stands for, in levels of the pipeline,
+// and how many of them the last one has had, see `push_peak()`
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Envelope {
+    span: usize,
+    filled: usize,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self { span: 1, filled: 0 }
+    }
+}
+
+// Adds the peak of a level to the waveform: as a peak of its own, or into
+// the last one until it stands for as much of the track as the others.
+// Once there are `MAX_PEAKS`, each two neighbours become one, which keeps
+// the louder of them, so that the waveform keeps its shape
+fn push_peak(peaks: &mut Vec<(f64, f64)>, envelope: &mut Envelope, peak: (f64, f64)) {
+    let louder = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.max(b.1));
+    if envelope.filled > 0
+        && envelope.filled < envelope.span
+        && let Some(last) = peaks.last_mut()
+    {
+        *last = louder(*last, peak);
+        envelope.filled += 1;
+        return;
+    }
+    if peaks.len() >= MAX_PEAKS {
+        *peaks = peaks
+            .chunks(2)
+            .map(|pair| pair.iter().copied().fold((0.0, 0.0), louder))
+            .collect();
+        envelope.span *= 2;
+    }
+    peaks.push(peak);
+    envelope.filled = 1;
 }
 
 fn save_peaks(path: &std::path::Path, peaks: &[(f64, f64)]) {
@@ -93,6 +144,8 @@ mod imp {
         pub(crate) track: RefCell<Option<Track>>,
         #[property(name = "has-peaks", get = |imp: &Self| imp.peaks.borrow().is_some(), type = bool)]
         pub(crate) peaks: RefCell<Option<Vec<(f64, f64)>>>,
+        // How the pipeline's levels go into the peaks, see `push_peak()`
+        pub(super) envelope: Cell<Envelope>,
         pub(crate) pipeline: RefCell<Option<(gst::Element, gst::bus::BusWatchGuard)>>,
         // Changes with each load of the peaks, for another track or as the
         // waveform is turned off or on, so that a read of the cache that
@@ -110,6 +163,7 @@ mod imp {
             Self {
                 track: RefCell::default(),
                 peaks: RefCell::default(),
+                envelope: Cell::default(),
                 pipeline: RefCell::default(),
                 loads: Cell::new(0),
                 settings: utils::settings_manager(),
@@ -162,6 +216,16 @@ impl Controller for WaveformGenerator {
         }
         imp.track.replace(Some(track.clone()));
         self.load_peaks();
+    }
+
+    // The queue emptied: the pipeline stops, rather than read the last
+    // track to its end, and a read of the cache under way is left out
+    fn clear_track(&self) {
+        let imp = self.imp();
+        imp.track.replace(None);
+        imp.loads.set(imp.loads.get().wrapping_add(1));
+        self.stop_pipeline();
+        self.clear_peaks();
     }
 
     fn set_position(&self, _position: Duration, _notify: bool) {}
@@ -217,7 +281,8 @@ impl WaveformGenerator {
                 .await;
             let peaks = json
                 .ok()
-                .and_then(|(bytes, _)| serde_json::from_slice::<Vec<(f64, f64)>>(&bytes).ok());
+                .and_then(|(bytes, _)| serde_json::from_slice::<Vec<(f64, f64)>>(&bytes).ok())
+                .filter(|peaks| peaks.len() <= MAX_PEAKS);
             if let Some(peaks) = &peaks {
                 save_peaks(&path, peaks);
                 let json = json_cache_path(&uuid);
@@ -308,6 +373,7 @@ impl WaveformGenerator {
         // previous one directly
         let peaks: Vec<(f64, f64)> = Vec::new();
         self.imp().peaks.replace(Some(peaks));
+        self.imp().envelope.take();
         self.notify_has_peaks();
 
         let pipeline_str = "uridecodebin name=uridecodebin ! audioconvert ! audio/x-raw,channels=2 ! level name=level interval=250000000 ! fakesink name=faked";
@@ -421,8 +487,11 @@ impl WaveformGenerator {
                                 // Normalize peaks between 0 and 1
                                 let peak1 = f64::powf(10.0, v1 / 20.0);
                                 let peak2 = f64::powf(10.0, v2 / 20.0);
-                                if let Some(ref mut peaks) = *this.imp().peaks.borrow_mut() {
-                                    peaks.push((peak1, peak2));
+                                let imp = this.imp();
+                                if let Some(ref mut peaks) = *imp.peaks.borrow_mut() {
+                                    let mut envelope = imp.envelope.get();
+                                    push_peak(peaks, &mut envelope, (peak1, peak2));
+                                    imp.envelope.set(envelope);
                                 }
                             }
                         }
@@ -497,6 +566,46 @@ mod tests {
             decode_peaks(&encode_peaks(&[(1.5, -0.1)])),
             Some(vec![(1.0, 0.0)])
         );
+    }
+
+    // A track of any length keeps a waveform of its shape, of no more than
+    // `MAX_PEAKS`, each of which stands for as much of the track
+    #[test]
+    fn the_peaks_of_a_long_track_are_merged() {
+        let mut peaks = Vec::new();
+        let mut envelope = Envelope::default();
+        for _ in 0..MAX_PEAKS {
+            push_peak(&mut peaks, &mut envelope, (0.1, 0.1));
+        }
+        assert_eq!(peaks.len(), MAX_PEAKS);
+        assert_eq!(envelope, Envelope { span: 1, filled: 1 });
+
+        // One more makes each two one, with the louder of them, and takes
+        // the place of two
+        peaks[1] = (0.5, 0.2);
+        push_peak(&mut peaks, &mut envelope, (0.3, 0.4));
+        assert_eq!(peaks.len(), MAX_PEAKS / 2 + 1);
+        assert_eq!(peaks[0], (0.5, 0.2));
+        push_peak(&mut peaks, &mut envelope, (0.6, 0.1));
+        assert_eq!(peaks.len(), MAX_PEAKS / 2 + 1);
+        assert_eq!(peaks.last(), Some(&(0.6, 0.4)));
+        push_peak(&mut peaks, &mut envelope, (0.0, 0.0));
+        assert_eq!(peaks.len(), MAX_PEAKS / 2 + 2);
+
+        // Weeks of levels
+        for i in 0..20 * MAX_PEAKS {
+            let level = if i == 7 * MAX_PEAKS { 1.0 } else { 0.1 };
+            push_peak(&mut peaks, &mut envelope, (level, 0.1));
+        }
+        assert!(peaks.len() <= MAX_PEAKS);
+        assert!(peaks.len() > MAX_PEAKS / 2);
+        assert_eq!(peaks.iter().filter(|peak| peak.0 == 1.0).count(), 1);
+
+        // A cache of more isn't read
+        let more = vec![(0.1, 0.1); MAX_PEAKS + 1];
+        assert_eq!(decode_peaks(&encode_peaks(&more)), None);
+        let most = vec![(0.0, 1.0); MAX_PEAKS];
+        assert_eq!(decode_peaks(&encode_peaks(&most)), Some(most));
     }
 
     #[test]
