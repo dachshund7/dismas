@@ -26,7 +26,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -415,6 +415,20 @@ thread_local! {
     static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// A path relative to a folder, if it's in the folder, without its "."s,
+// so that it's the path the scan lists
+fn in_folder(dir: &Path, relative: &str) -> Option<PathBuf> {
+    let mut path = dir.to_path_buf();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(part) => path.push(part),
+            Component::CurDir => (),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (path != dir).then_some(path)
+}
+
 fn lowercase_stem(path: &Path) -> Option<String> {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().to_lowercase())
@@ -425,7 +439,9 @@ fn lowercase_stem(path: &Path) -> Option<String> {
 // e.g. "Album.wav" for "Album.flac", sometimes with the folder it was in on
 // Windows, and the files are renamed without the sheet. The files of its
 // folder are listed once, in `folders`, and only those of the stem looked
-// for are looked at
+// for are looked at. A name that leads out of the sheet's folder, through
+// ".." or from the root, is only looked for in it: it would split a file
+// of another album, or one outside the music folders
 fn resolve_file(
     sheet: &Path,
     name: &str,
@@ -433,8 +449,9 @@ fn resolve_file(
     folders: &FolderFiles,
 ) -> Option<PathBuf> {
     let dir = sheet.parent()?;
-    let exact = dir.join(name);
-    if is_audio_file(&exact) {
+    if let Some(exact) = in_folder(dir, name)
+        && is_audio_file(&exact)
+    {
         return Some(exact);
     }
     let base = name.rsplit(['\\', '/']).next()?;
@@ -634,6 +651,24 @@ pub(crate) struct Claims {
 
 impl Claims {
     pub(crate) fn new<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
+        Self::splitting(paths, |_| true)
+    }
+
+    // The same for the files that the scan lists, of which a sheet splits
+    // only those among them: a sheet can name a file in a subfolder, which
+    // can be hidden or left out, or a link that leads out of the music
+    // folders
+    pub(crate) fn listed(paths: &[PathBuf]) -> Self {
+        let listed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        Self::splitting(paths.iter().map(PathBuf::as_path), |audio| {
+            listed.contains(audio)
+        })
+    }
+
+    fn splitting<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+        splits: impl Fn(&Path) -> bool,
+    ) -> Self {
         let mut claims = Self::default();
         let folders = FolderFiles::default();
         for path in paths {
@@ -646,7 +681,11 @@ impl Claims {
             let Some(sheet) = utils::guarded(path.display(), read, || None) else {
                 continue;
             };
-            for audio in sheet.audio_files() {
+            for audio in sheet
+                .audio_files()
+                .into_iter()
+                .filter(|audio| splits(audio))
+            {
                 claims
                     .audio
                     .entry(audio.to_path_buf())
@@ -1061,6 +1100,50 @@ FILE "Elgar - Enigma Variations.wav" WAVE
             assert_eq!(claims.sheet_of(&flac), Some(sheet.as_path()));
             assert_eq!(claims.tracks_of(sheet).len(), 3);
         }
+    }
+
+    // A sheet in one album's folder split a file of another's, which the
+    // same file opened by itself didn't
+    #[test]
+    fn a_sheet_splits_no_file_out_of_its_folder() {
+        use itertools::Itertools;
+
+        let dir = std::env::temp_dir().join(format!("dismas-cue-reach-{}", std::process::id()));
+        let (a, b) = (dir.join("A"), dir.join("B"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(b.join("Disc 1")).unwrap();
+        let other = b.join("Other.wav");
+        let tracks = "TRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:02:00\n";
+        let sheet = |dir: &Path, name: &str, audio: &str| {
+            let sheet = dir.join(name);
+            std::fs::write(&sheet, format!("FILE \"{audio}\" WAVE\n{tracks}")).unwrap();
+            let claims = Claims::new([sheet.as_path()]);
+            claims
+                .tracks_of(&sheet)
+                .into_iter()
+                .map(|(_, audio)| audio.to_path_buf())
+                .dedup()
+                .collect::<Vec<_>>()
+        };
+        crate::utils::write_test_wav(&other, 4);
+        crate::utils::write_test_wav(&b.join("Disc 1/Album.wav"), 4);
+        let absolute = sheet(&a, "Absolute.cue", &other.display().to_string());
+        let relative = sheet(&a, "Relative.cue", "../B/Other.wav");
+        // With a file of the name in its own folder, it's that one
+        let own = a.join("Other.wav");
+        crate::utils::write_test_wav(&own, 4);
+        let in_own = sheet(&a, "Own.cue", "../B/Other.wav");
+        let in_disc = sheet(&b, "Album.cue", "./Disc 1/Album.wav");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(absolute, Vec::<PathBuf>::new());
+        assert_eq!(relative, Vec::<PathBuf>::new());
+        assert_eq!(in_own, [own]);
+        assert_eq!(in_disc, [b.join("Disc 1/Album.wav")]);
+        assert_eq!(
+            in_folder(&a, "Disc 1/./x.wav"),
+            Some(a.join("Disc 1/x.wav"))
+        );
+        assert_eq!(in_folder(&a, "."), None);
     }
 
     #[test]

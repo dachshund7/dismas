@@ -397,7 +397,7 @@ pub(super) fn scan_with(
 ) -> rusqlite::Result<(ScanResult, HashSet<String>)> {
     // The CUE sheets that split audio files have their tracks, in place
     // of the files
-    let claims = Claims::new(paths.iter().map(PathBuf::as_path));
+    let claims = Claims::listed(&paths);
     let state = seen::ScanState::read(conn, started)?;
 
     // When each file changed at the last scan, and when its tracks were

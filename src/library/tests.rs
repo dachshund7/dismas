@@ -1172,6 +1172,78 @@ fn a_folder_reached_through_a_link_is_read_once() {
     );
 }
 
+// A sheet's FILE lines split only the files the scan reads: not one in a
+// folder left out or hidden, one outside the music folders, or one of
+// another folder, through "..", which was both whole and split
+#[test]
+fn a_sheet_splits_only_the_files_the_scan_reads() {
+    use crate::utils::write_test_wav;
+
+    let base = test_dir("cue-reach");
+    let (music, outside) = (base.join("Music"), base.join("Outside"));
+    for file in [
+        music.join("Album/Private/memo.wav"),
+        music.join("Album/.Hidden/note.wav"),
+        music.join("Album/Disc 1/Album.wav"),
+        music.join("Other/disc.wav"),
+        outside.join("diary.wav"),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        write_test_wav(&file, 10);
+    }
+    let sheet = |name: &str, audio: &str| {
+        let text = format!(
+            "TITLE \"Album\"\nFILE \"{audio}\" WAVE\n\
+             TRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\n\
+             TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:05:00\n"
+        );
+        std::fs::write(music.join("Album").join(name), text).unwrap();
+    };
+    sheet("excluded.cue", "Private/memo.wav");
+    sheet("hidden.cue", ".Hidden/note.wav");
+    sheet("dotdot.cue", "../Other/disc.wav");
+    sheet(
+        "absolute.cue",
+        &outside.join("diary.wav").display().to_string(),
+    );
+    sheet("kept.cue", "./Disc 1/Album.wav");
+
+    let folders = [MusicFolder {
+        path: music.clone(),
+        host: None,
+        excluded: vec![PathBuf::from("Album/Private")],
+    }];
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &super::roots(&folders), &sender).unwrap();
+    let found: Vec<(String, String)> = tracks(&conn, &music)
+        .into_iter()
+        .map(|row| (row.path, row.file))
+        .collect();
+    let seen: Vec<PathBuf> = conn
+        .prepare("SELECT path FROM seen_files")
+        .unwrap()
+        .query_map([], |row| Ok(path_from_bytes(row.get(0)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+    let row = |path: &str, file: &str| (path.to_string(), file.to_string());
+    assert_eq!(
+        found,
+        [
+            row("Album/kept.cue/track01", "Album/kept.cue"),
+            row("Album/kept.cue/track02", "Album/kept.cue"),
+            row("Other/disc.wav", "Other/disc.wav"),
+        ]
+    );
+    for path in seen {
+        assert!(path.starts_with(&music), "{path:?}");
+        let text = path.to_string_lossy();
+        assert!(!text.contains("/../") && !text.contains("/./"), "{path:?}");
+    }
+}
+
 #[test]
 fn the_tracks_of_a_cue_sheet_take_the_place_of_its_file() {
     use crate::utils::write_test_wav;
