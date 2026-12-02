@@ -188,7 +188,7 @@ impl Window {
 
                         win.action_set_enabled("win.play", true);
                         win.action_set_enabled("win.previous", true);
-                        win.action_set_enabled("win.next", queue.n_tracks() > 1);
+                        win.update_next_action();
                         win.update_queue_actions();
                     }
                 }
@@ -231,6 +231,7 @@ impl Window {
                     win.imp()
                         .playback_control
                         .set_repeat_mode(queue.repeat_mode());
+                    win.update_next_action();
                 }
             ),
         );
@@ -241,20 +242,9 @@ impl Window {
             clone!(
                 #[weak(rename_to = win)]
                 self,
-                move |queue, _| {
+                move |_, _| {
                     win.update_queue_time();
-                    if queue.is_last_track() {
-                        match queue.repeat_mode() {
-                            RepeatMode::Consecutive => {
-                                win.action_set_enabled("win.next", false);
-                            }
-                            _ => {
-                                win.action_set_enabled("win.next", true);
-                            }
-                        }
-                    } else {
-                        win.action_set_enabled("win.next", true);
-                    }
+                    win.update_next_action();
                 }
             ),
         );
@@ -464,13 +454,25 @@ impl Window {
         );
     }
 
+    // Next is off where it would do nothing, see `AudioPlayer::skip_next()`:
+    // on the track that nothing follows in the repeat mode. It's updated
+    // whenever that can change: the current track, the number of tracks,
+    // and the repeat mode, as Repeat All turned on at the last track lets
+    // it go round
+    fn update_next_action(&self) {
+        let queue = self.player().queue();
+        let can_skip = !queue.is_empty()
+            && (queue.current_track_index().is_none() || queue.peek_next_pos().is_some());
+        self.action_set_enabled("win.next", can_skip);
+    }
+
     // The initial state of the playback actions
     pub(super) fn set_initial_state(&self) {
         let player = self.player();
         let queue = player.queue();
         self.action_set_enabled("win.play", !queue.is_empty());
         self.action_set_enabled("win.previous", !queue.is_empty());
-        self.action_set_enabled("win.next", !queue.is_last_track());
+        self.update_next_action();
 
         self.update_queue_actions();
         self.action_set_enabled("win.replaygain", player.replaygain_available());
