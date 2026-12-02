@@ -606,6 +606,35 @@ fn plain_words_search_the_text_of_the_tags() {
     assert!(finds("\"sebastian bach\"", &candidate));
 }
 
+// Pasted text: problems told once are told once among many others, and
+// a long name before a colon is no near name
+#[test]
+fn a_pasted_text_tells_each_problem_once() {
+    let n = 2_000;
+    let lone = "! ".repeat(n);
+    let count =
+        |query: &Query, kind: ProblemKind| kinds(query).into_iter().filter(|k| *k == kind).count();
+    let deep = search(&format!("{lone}{}", "(".repeat(MAX_DEPTH + n)));
+    assert_eq!(count(&deep, ProblemKind::LoneBang), n);
+    assert_eq!(count(&deep, ProblemKind::TooDeep), 1);
+    let directives = search(&format!("{lone}{}", "sort:-plays ".repeat(n)));
+    assert_eq!(count(&directives, ProblemKind::DirectiveInSearch), 1);
+    let name = "a".repeat(10 * n);
+    let query = search(&format!("{name}:x"));
+    assert_eq!(kinds(&query), []);
+    assert_eq!(query.root, word(&format!("{name}:x")));
+    // A near name still gets its hint at the most edits it allows
+    for typed in ["compoer", "compooser", "yeqr", "yeaar"] {
+        assert!(
+            matches!(
+                kinds(&search(&format!("{typed}:x")))[..],
+                [ProblemKind::DidYouMean { .. }]
+            ),
+            "{typed}"
+        );
+    }
+}
+
 #[test]
 fn deep_parentheses_are_capped() {
     let deep = format!("{}bach{}", "(".repeat(100), ")".repeat(100));

@@ -75,6 +75,8 @@ pub(super) fn parse(text: &str, mode: Mode) -> Query {
         depth: 0,
         mode,
         problems: Vec::new(),
+        too_deep: false,
+        directive_in_search: false,
         directives: Directives::default(),
     };
     let mut nodes = Vec::new();
@@ -106,6 +108,11 @@ struct Parser {
     depth: usize,
     mode: Mode,
     problems: Vec<Problem>,
+    // Whether these problems, which are only told once, were found, rather
+    // than going through the problems for each "(" or directive of a
+    // pasted text
+    too_deep: bool,
+    directive_in_search: bool,
     directives: Directives,
 }
 
@@ -216,7 +223,8 @@ impl Parser {
         let span = self.span();
         self.pos += 1;
         if self.depth >= MAX_DEPTH {
-            if !self.problems.iter().any(|p| p.kind == ProblemKind::TooDeep) {
+            if !self.too_deep {
+                self.too_deep = true;
                 self.problem(span, ProblemKind::TooDeep);
             }
             return Node::All;
@@ -465,11 +473,8 @@ impl Parser {
     // `sort:`, `pick:`, `limit:` and `by:`, which only rules take
     fn directive(&mut self, directive: Directive, value: &Word, span: Range<usize>) {
         if self.mode == Mode::Search {
-            if !self
-                .problems
-                .iter()
-                .any(|p| p.kind == ProblemKind::DirectiveInSearch)
-            {
+            if !self.directive_in_search {
+                self.directive_in_search = true;
                 self.problem(span, ProblemKind::DirectiveInSearch);
             }
             return;
@@ -639,15 +644,18 @@ fn not(node: Node) -> Node {
 }
 
 // The name of a field, a flag or a directive close to what was typed, as
-// "composer" is to "composr", for a hint
+// "composer" is to "composr", for a hint. Only the names whose length is
+// close enough are compared, as the edits are at least the difference,
+// and a pasted name can be any length
 fn near_name(typed: &str) -> Option<&'static str> {
-    let typed = typed.to_ascii_lowercase();
     let len = typed.chars().count();
     if len < 4 {
         return None;
     }
     let most = if len >= 7 { 2 } else { 1 };
+    let typed = typed.to_ascii_lowercase();
     Name::all()
+        .filter(|name| name.chars().count().abs_diff(len) <= most)
         .map(|name| (distance(&typed, name), name))
         .filter(|(distance, _)| *distance <= most)
         .min_by_key(|(distance, _)| *distance)
