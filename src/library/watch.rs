@@ -161,15 +161,62 @@ impl FolderWatch {
 // few seconds, and meanwhile tell nothing of the folder. Only the kernel's
 // list of the watches the process has tells, see `inotify_watches()`
 fn lacks_watches<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
     let Some(watches) = inotify_watches() else {
         return false;
     };
-    folders.into_iter().any(|folder| {
-        std::fs::metadata(folder)
-            .is_ok_and(|metadata| !watches.contains(&(metadata.dev(), metadata.ino())))
-    })
+    let devices = mount_devices();
+    folders
+        .into_iter()
+        .any(|folder| watched_as(folder, &devices).is_some_and(|watch| !watches.contains(&watch)))
+}
+
+// The device and the inode that a watch on `path` has in the kernel's
+// list. The device is the one of its filesystem, which `stat` gives, but
+// on btrfs, whose subvolumes each give one of their own: so it's the one
+// of the mount that `path` is on, see `mount_devices()`, if the kernel
+// tells which that is
+fn watched_as(path: &Path, devices: &HashMap<u64, u64>) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a statx only has integers, for which zero is a value
+    let mut info: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is a C string, and `info` outlives the call
+    let found = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            0,
+            libc::STATX_INO | libc::STATX_MNT_ID,
+            &raw mut info,
+        )
+    };
+    if found != 0 {
+        return None;
+    }
+    let device = (info.stx_mask & libc::STATX_MNT_ID != 0)
+        .then(|| devices.get(&info.stx_mnt_id).copied())
+        .flatten()
+        .unwrap_or_else(|| libc::makedev(info.stx_dev_major, info.stx_dev_minor));
+    Some((device, info.stx_ino))
+}
+
+// The devices of the filesystems the process has mounted, by the ids of
+// their mounts, as the watches give them
+fn mount_devices() -> HashMap<u64, u64> {
+    std::fs::read_to_string("/proc/self/mountinfo").map_or_else(
+        |_| HashMap::new(),
+        |info| info.lines().filter_map(mount_device).collect(),
+    )
+}
+
+// A line of `/proc/self/mountinfo`, as "36 35 0:42 / /home rw - btrfs
+// /dev/sda2 rw": the id of the mount, and the device of its filesystem
+fn mount_device(line: &str) -> Option<(u64, u64)> {
+    let mut fields = line.split(' ');
+    let id = fields.next()?.parse().ok()?;
+    let (major, minor) = fields.nth(1)?.split_once(':')?;
+    Some((id, libc::makedev(major.parse().ok()?, minor.parse().ok()?)))
 }
 
 // The files and folders that the inotify watches of the process are on,
@@ -308,6 +355,30 @@ mod tests {
             Some((libc::makedev(16, 0x301ab), 0x1f2e))
         );
         assert_eq!(inotify_watch("pos:\t0"), None);
+    }
+
+    // A btrfs subvolume's files give a device of their own, which isn't
+    // the filesystem's, which the watches and the mounts give
+    #[test]
+    fn a_mount_gives_the_device_of_its_filesystem() {
+        let line = "36 25 0:42 /@home /home rw,relatime shared:2 - btrfs /dev/sda2 rw";
+        assert_eq!(mount_device(line), Some((36, libc::makedev(0, 42))));
+        assert_eq!(mount_device("36 25 nodevice / /"), None);
+
+        // Here, whatever the filesystem, the same as the folder's mount's
+        let dir = std::env::temp_dir();
+        let mount = mount_devices();
+        let (device, inode) = watched_as(&dir, &mount).unwrap();
+        let mounted = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let line = mounted
+            .lines()
+            .filter_map(mount_device)
+            .find(|(_, mounted)| *mounted == device);
+        assert!(line.is_some(), "{device} isn't the device of a mount");
+        assert_eq!(
+            inode,
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&dir).unwrap())
+        );
     }
 
     #[test]
