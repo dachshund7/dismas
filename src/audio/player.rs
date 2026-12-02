@@ -433,8 +433,10 @@ impl AudioPlayer {
             app_sender.clone(),
         )));
 
-        let inhibit_controller = InhibitController::new();
-        controllers.push(Box::new(inhibit_controller));
+        // It needs a registered application, which a test's player lacks
+        if !cfg!(test) {
+            controllers.push(Box::new(InhibitController::new()));
+        }
 
         let waveform_generator = WaveformGenerator::new();
         controllers.push(Box::new(waveform_generator.clone()));
@@ -566,18 +568,32 @@ impl AudioPlayer {
     }
 
     // The music stops at the end of the track for the sleep timer or the
-    // track's mark, so the next one isn't handed over
+    // track's mark, so the next one isn't handed over. The backend gets the
+    // tracks after it too, while each goes on from the one before it in
+    // the same file, as the tracks of a CUE sheet do: it decides where the
+    // audio ends ahead of what's heard, see `GstBackend::set_upcoming()`
     fn update_next_track(&self) {
-        let next_track = self.queue.peek_next_track();
+        let next_pos = self.queue.peek_next_pos();
         for c in &self.controllers {
-            c.set_can_go_next(next_track.is_some());
+            c.set_can_go_next(next_pos.is_some());
         }
 
         self.update_can_go_previous();
 
-        let next_track = next_track.filter(|_| !self.stops_at_track_end());
-        self.backend
-            .set_next(next_track.map(|t| self.source_of(&t)));
+        let source_at = |pos| Some(self.source_at(pos, &self.queue.track_at(pos)?));
+        let next = next_pos
+            .filter(|_| !self.stops_at_track_end())
+            .and_then(source_at);
+        let mut then: Vec<TrackSource> = Vec::new();
+        if let Some(next) = &next {
+            for source in self.queue.positions_after_next().map_while(source_at) {
+                if !source.goes_on_from(then.last().unwrap_or(next)) {
+                    break;
+                }
+                then.push(source);
+            }
+        }
+        self.backend.set_upcoming(next, then);
     }
 
     // Tells the controllers whether Previous would do anything, which goes
@@ -1563,14 +1579,20 @@ impl AudioPlayer {
 
     // What the backend plays for a track of the queue
     fn source_of(&self, track: &Track) -> TrackSource {
-        let album_order = self.queue.position(track).is_some_and(|position| {
-            let at = |position| self.queue.playable_track(position);
-            plays_in_album_order(
-                position.checked_sub(1).and_then(at).as_ref(),
-                track,
-                at(position + 1).as_ref(),
-            )
-        });
+        match self.queue.position(track) {
+            Some(position) => self.source_at(position, track),
+            None => TrackSource::of(track, false),
+        }
+    }
+
+    // The same for the track at `position`, without looking for it
+    fn source_at(&self, position: u32, track: &Track) -> TrackSource {
+        let at = |position| self.queue.playable_track(position);
+        let album_order = plays_in_album_order(
+            position.checked_sub(1).and_then(at).as_ref(),
+            track,
+            at(position + 1).as_ref(),
+        );
         TrackSource::of(track, album_order)
     }
 
@@ -1597,7 +1619,149 @@ pub(super) fn plays_in_album_order(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
     use super::*;
+    use crate::audio::gst_backend::Heard;
+
+    // The tests that build a player play the tracks of a CUE sheet in real
+    // time, to a sink that lags behind as a sound server does. A player
+    // opens the settings and the play statistics, so they refuse to run
+    // unless both are kept out of the user's; each builds a player, so run
+    // each alone:
+    //
+    //   tmp=$(mktemp -d) && mkdir $tmp/schemas
+    //   glib-compile-schemas --targetdir=$tmp/schemas data
+    //   env HOME=$tmp XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config \
+    //       XDG_CACHE_HOME=$tmp/cache TMPDIR=$tmp \
+    //       GSETTINGS_SCHEMA_DIR=$tmp/schemas GSETTINGS_BACKEND=memory \
+    //       cargo test -- --ignored --exact audio::player::tests::<name>
+    fn isolated_player() -> (Rc<AudioPlayer>, Arc<Mutex<Heard>>, PathBuf) {
+        let isolated = glib::user_data_dir().starts_with(std::env::temp_dir())
+            && std::env::var("GSETTINGS_BACKEND").as_deref() == Ok("memory");
+        assert!(isolated, "run it as the comment above says");
+        crate::audio::init_gstreamer().unwrap();
+        let settings = utils::settings_manager();
+        settings.set_boolean("show-waveform", false).unwrap();
+        settings.set_boolean("keep-play-history", false).unwrap();
+        let (app_sender, app_receiver) = async_channel::unbounded();
+        std::mem::forget(app_receiver);
+        let player = AudioPlayer::new(app_sender);
+        let heard = player.backend.use_lagging_sink();
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cue-XXXXXX")).unwrap();
+        (player, heard, dir)
+    }
+
+    // The tracks of a CUE sheet over a silent WAV file of `seconds`
+    fn cue_tracks(dir: &Path, seconds: u32, starts: &[&str]) -> Vec<Track> {
+        utils::write_test_wav(&dir.join("Album.wav"), seconds);
+        let mut sheet = String::from("FILE \"Album.wav\" WAVE\n");
+        for (i, start) in starts.iter().enumerate() {
+            sheet += &format!("TRACK {:02} AUDIO\nINDEX 01 {start}\n", i + 1);
+        }
+        let cue = dir.join("Album.cue");
+        std::fs::write(&cue, sheet).unwrap();
+        let loaded = crate::audio::load_tracks(vec![gio::File::for_path(&cue)], true);
+        let tracks: Vec<Track> = loaded
+            .recv_blocking()
+            .unwrap()
+            .into_iter()
+            .map(Track::new)
+            .collect();
+        assert_eq!(tracks.len(), starts.len());
+        tracks
+    }
+
+    // Runs the main context until the player stops; and what it showed
+    // meanwhile, which of `tracks` and at which position
+    fn shown_until_stopped(player: &AudioPlayer, tracks: &[Track]) -> Vec<(usize, Duration)> {
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut shown = Vec::new();
+        let mut started = false;
+        while !(started && player.state.stopped()) {
+            assert!(Instant::now() < deadline, "it didn't stop");
+            while context.iteration(false) {}
+            started |= player.state.playing();
+            if let Some(track) = player.state.track()
+                && let Some(i) = tracks.iter().position(|t| *t == track)
+            {
+                shown.push((i, player.state.position_time()));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shown
+    }
+
+    // Whether the player showed the track no further than its length
+    fn kept_within(shown: &[(usize, Duration)], i: usize, track: &Track) -> bool {
+        let end = track.length() + Duration::from_millis(300);
+        shown
+            .iter()
+            .filter(|(shown, _)| *shown == i)
+            .all(|(_, position)| *position <= end)
+    }
+
+    // The last track queued is the next part of a CUE sheet's file, shorter
+    // than the sink's lag, and the file goes on after it: the player shows
+    // it once it's heard, and the music stops at its end
+    #[test]
+    #[ignore = "plays in real time, in an isolated folder: see above"]
+    fn a_short_last_part_of_a_file_is_shown_and_ends_the_music() {
+        let (player, heard, dir) = isolated_player();
+        // 0–3 s, 3–3.5 s, and the rest, which isn't queued
+        let tracks = cue_tracks(&dir, 8, &["00:00:00", "00:03:00", "00:03:38"]);
+        player.queue.add_tracks(&tracks[..2]);
+        player.skip_to(0);
+        player.play();
+        let shown = shown_until_stopped(&player, &tracks);
+
+        let heard = *heard.lock().unwrap();
+        let end = gst::ClockTime::try_from(tracks[1].segment().1.unwrap()).unwrap();
+        assert!(heard.reached <= end + gst::ClockTime::MSECOND, "{heard:?}");
+        // Once, not loaded again at the end of the stream
+        assert!(
+            heard.total < end + gst::ClockTime::from_mseconds(250),
+            "{heard:?}"
+        );
+        assert!(kept_within(&shown, 0, &tracks[0]), "{shown:?}");
+        assert!(shown.iter().any(|(i, _)| *i == 1), "{shown:?}");
+        assert_eq!(player.state.track().as_ref(), Some(&tracks[1]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // The next part of a CUE sheet's file is queued once the audio was cut
+    // at the end of the last track queued, which the sink still plays: the
+    // end of the stream loads it, and it plays
+    #[test]
+    #[ignore = "plays in real time, in an isolated folder: see above"]
+    fn the_next_part_of_a_file_queued_after_the_cut_plays() {
+        let (player, heard, dir) = isolated_player();
+        // 0–3 s, 3–8 s
+        let tracks = cue_tracks(&dir, 8, &["00:00:00", "00:03:00"]);
+        player.queue.add_tracks(&tracks[..1]);
+        player.skip_to(0);
+        player.play();
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while player.state.position_time() < Duration::from_millis(1800) {
+            assert!(Instant::now() < deadline, "it didn't play");
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        player.queue.add_tracks(&tracks[1..]);
+        let shown = shown_until_stopped(&player, &tracks);
+
+        let heard = *heard.lock().unwrap();
+        assert_eq!(heard.reached, gst::ClockTime::from_seconds(8), "{heard:?}");
+        assert!(heard.total.mseconds().abs_diff(8000) < 100, "{heard:?}");
+        assert!(kept_within(&shown, 0, &tracks[0]), "{shown:?}");
+        assert_eq!(player.state.track().as_ref(), Some(&tracks[1]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     // An ended endless queue is saved at its end, which is the end also of
     // a last track whose length isn't known, and comes back as saved

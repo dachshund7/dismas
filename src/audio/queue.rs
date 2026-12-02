@@ -757,6 +757,25 @@ impl Queue {
         self.next_pos(self.imp().repeat_mode.get())
     }
 
+    // The positions that play after the next track, in order, up to where
+    // the music stops for the mark, see `stops_between()`. Going round and
+    // round, as Repeat All and Repeat Track do, it takes as many as the
+    // queue has, which is as far as a caller goes: the backend takes them
+    // while they go on from each other in a file
+    pub(crate) fn positions_after_next(&self) -> impl Iterator<Item = u32> + '_ {
+        let repeat_mode = self.repeat_mode();
+        let mark = self.mark_pos();
+        let n_tracks = self.imp().store.n_items();
+        let mut pos = self.peek_next_pos();
+        std::iter::from_fn(move || {
+            let at = pos?;
+            let after = self.pos_after(at, repeat_mode);
+            pos = after.filter(|_| !self.stops_between(at, after, mark));
+            pos
+        })
+        .take(n_tracks as usize)
+    }
+
     fn advance(&self, repeat_mode: RepeatMode) -> Option<Track> {
         if self.is_empty() {
             return None;
@@ -1785,6 +1804,27 @@ mod tests {
         assert_eq!(queue.peek_next_track(), Some(t[2].clone()));
 
         assert_eq!(queue.current_track_index(), Some(2));
+    }
+
+    #[test]
+    fn the_tracks_after_the_next_go_up_to_where_the_music_stops() {
+        let (queue, t) = queue_of(5);
+        queue.set_current_track(Some(t[0].clone()));
+        let after = |queue: &Queue| queue.positions_after_next().collect::<Vec<_>>();
+        assert_eq!(after(&queue), [2, 3, 4]);
+
+        // The marked track is the last one
+        queue.set_stop_after(Some(&t[3]));
+        assert_eq!(after(&queue), [2, 3]);
+        queue.set_stop_after(Some(&t[1]));
+        assert_eq!(after(&queue), [0u32; 0]);
+        queue.set_stop_after(None);
+
+        // Round the queue, no further than its length
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        assert_eq!(after(&queue), [2, 3, 4, 0, 1]);
+        queue.set_repeat_mode(RepeatMode::RepeatOne);
+        assert_eq!(after(&queue), [0; 5]);
     }
 
     #[test]

@@ -75,12 +75,20 @@ impl TrackSource {
             album_order,
         }
     }
+
+    // Whether the track goes on from where `before` ends, in the same file
+    pub(crate) fn goes_on_from(&self, before: &TrackSource) -> bool {
+        before.end == Some(self.start) && self.uri == before.uri
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 struct Gapless {
     // The track after the one the player shows
     next: Option<TrackSource>,
+    // The queued tracks after `next`, each going on from the one before it
+    // in the same file, up to where the music stops
+    then: Vec<TrackSource>,
     // The track handed to playbin, until the player follows it or another
     // track is loaded; only one at a time
     handed: Option<TrackSource>,
@@ -95,12 +103,24 @@ struct Gapless {
     // The track after `current` in the same file, which the pipeline went
     // on to, until the player follows it
     advanced: Option<TrackSource>,
-    // Whether the audio after the end of the track was cut, as the next
-    // track doesn't go on from there; until a seek or another track
+    // Whether the audio after the end of the run was cut, as no queued
+    // track goes on from there; until a seek or another track
     cut: bool,
-    // Whether the last seek took the track to its start, which isn't
-    // reported as a seek
-    start_seek: bool,
+    // Where the audio that went through the audio filter ends in its file,
+    // since the stream started or was flushed. The filter runs ahead of
+    // the sink, by the sound server's buffer and about a second of
+    // playbin's own, so the end of a track is decided there, see
+    // `run_end()`
+    passed: Option<gst::ClockTime>,
+    // Whether the stream of the handed track reached the audio filter,
+    // which then has its audio
+    handed_at_filter: bool,
+    // Whether a seek was asked for that hasn't reached the audio filter:
+    // GstPlay keeps only the last seek it's asked for
+    seeking: bool,
+    // Whether the last seek isn't reported as one: one that took the track
+    // to where it starts, or that dropped the audio past the run
+    quiet_seek: bool,
     // Changes whenever the player loads a track itself, so it can tell
     // the tracks that started before
     generation: u64,
@@ -166,13 +186,75 @@ impl Gapless {
         Some((next.clone(), self.generation))
     }
 
-    // Whether the next track goes on from where `source` ends in its file
-    fn next_follows(&self, source: &TrackSource) -> bool {
-        source.end.is_some_and(|end| {
-            self.next
-                .as_ref()
-                .is_some_and(|next| next.uri == source.uri && next.start == end)
-        })
+    // The tracks the pipeline plays or is to play, in order: the one the
+    // player shows, the one it went on to or that was handed over, and
+    // the queued ones. Until the player follows a track, it's both there
+    // and in `next`, so a track with the id of the one before it is left
+    // out. Tracks are told apart by their id, as the player makes their
+    // sources again at each change to the queue, with other gains or
+    // `album_order`
+    fn chain(&self) -> Vec<&TrackSource> {
+        let mut chain: Vec<&TrackSource> = Vec::new();
+        let slots = [&self.current, &self.advanced, &self.handed, &self.next];
+        for track in slots.into_iter().flatten().chain(&self.then) {
+            if chain.last().is_none_or(|last| last.id != track.id) {
+                chain.push(track);
+            }
+        }
+        chain
+    }
+
+    // The track that `track` goes on to in its file, if it's queued
+    fn follower_of(&self, track: &TrackSource) -> Option<&TrackSource> {
+        let chain = self.chain();
+        let at = chain.iter().position(|t| t.id == track.id)?;
+        chain
+            .get(at + 1)
+            .copied()
+            .filter(|next| next.goes_on_from(chain[at]))
+    }
+
+    // The track whose audio is at `time` in the file, from `track` on
+    // through the tracks that go on from it, as a buffer can span short
+    // ones
+    fn reached_from(&self, track: &TrackSource, time: gst::ClockTime) -> Option<&TrackSource> {
+        let chain = self.chain();
+        let mut at = chain.iter().position(|t| t.id == track.id)?;
+        while chain[at].end.is_some_and(|end| time >= end)
+            && chain
+                .get(at + 1)
+                .is_some_and(|next| next.goes_on_from(chain[at]))
+        {
+            at += 1;
+        }
+        Some(chain[at])
+    }
+
+    // Where the run of tracks that go on from each other in their file
+    // ends, from the track whose audio reaches the audio filter: the one
+    // handed over once it's there, else the one playing. None if it plays
+    // to the end of the file
+    fn run_end(&self) -> Option<gst::ClockTime> {
+        let start = if self.handed_at_filter {
+            self.handed.as_ref()
+        } else {
+            self.playing()
+        }?;
+        self.reached_from(start, gst::ClockTime::MAX)?.end
+    }
+
+    // Whether audio past the end of the run went through the audio filter,
+    // as the run got shorter after it did: the queue changed, the track
+    // was marked to stop after, or the sleep timer ran out. Not while a
+    // seek or a load is under way, which drops it anyway, nor once a track
+    // was handed over, as the pipeline then seeks in the handed file
+    fn passed_past_the_run(&self) -> bool {
+        if self.seeking || self.handed.is_some() || self.pending_loads > 0 {
+            return false;
+        }
+        self.passed
+            .zip(self.run_end())
+            .is_some_and(|(passed, end)| passed > end)
     }
 }
 
@@ -228,7 +310,8 @@ pub(crate) struct GstReplayGain {
 
 // Reports the position from the start of the track playing, given the
 // one in its file; past the end of the track, the next one goes on from
-// there if it's the next part of the file
+// there if it's the next part of the file, and the stream wasn't cut at
+// the end of this one, when the end of the stream loads the next track
 fn update_position(
     sender: &Sender<PlaybackAction>,
     gapless: &Mutex<Gapless>,
@@ -240,17 +323,18 @@ fn update_position(
     if gapless.pending_loads > 0 {
         return;
     }
-    let notify = seek_done && !std::mem::take(&mut gapless.start_seek);
+    let notify = seek_done && !std::mem::take(&mut gapless.quiet_seek);
 
-    let ended = gapless
-        .current
-        .as_ref()
-        .and_then(|current| current.end)
-        .is_some_and(|end| position >= end);
-    if ended && gapless.advanced.is_none() {
+    let end = gapless.current.as_ref().and_then(|current| current.end);
+    let ended = end.is_some_and(|end| position >= end);
+    // The audio after the end went through the audio filter
+    let went_on = gapless
+        .passed
+        .zip(end)
+        .is_some_and(|(passed, end)| passed > end);
+    if ended && went_on && gapless.advanced.is_none() {
         let current = gapless.current.as_ref().unwrap();
-        if gapless.next_follows(current) {
-            let next = gapless.next.clone().unwrap();
+        if let Some(next) = gapless.follower_of(current).cloned() {
             let action = PlaybackAction::TrackAdvanced(gapless.generation, next.id.clone());
             gapless.advanced = Some(next);
             if let Err(e) = sender.try_send(action) {
@@ -364,9 +448,9 @@ fn gain_tags(gains: Gains) -> Option<gst::TagList> {
 // tags come before it, and at the start of the next part of a file, the
 // gain changes up to a buffer late, a fraction of a second. With the
 // automatic ReplayGain, rgvolume is switched to the album or the track
-// gain there too: the filter runs about 2 s ahead of the sink, so the
-// hand-over of a track, and the player's following it, would be too early
-// or too late
+// gain there too: the filter runs a second or more ahead of the sink (see
+// `Gapless::passed`), so the hand-over of a track, and the player's
+// following it, would be too early or too late
 fn add_gain_probe(pad: &gst::Pad, rg_volume: gst::Element, gapless: Arc<Mutex<Gapless>>) {
     // The track whose audio reaches the filter, ahead of the sink, and
     // whether rgvolume has its gains
@@ -401,12 +485,11 @@ fn add_gain_probe(pad: &gst::Pad, rg_volume: gst::Element, gapless: Arc<Mutex<Ga
                 let mut filtered = filtered.lock().unwrap();
                 // Past the end of the track, the next part of the file
                 if let Some(track) = &filtered.0
-                    && track
-                        .end
-                        .is_some_and(|end| stream_time(pad, buffer).is_some_and(|time| time >= end))
-                    && gapless.next_follows(track)
+                    && let Some(time) = stream_time(pad, buffer)
+                    && let Some(reached) = gapless.reached_from(track, time)
+                    && reached.id != track.id
                 {
-                    *filtered = (gapless.next.clone(), false);
+                    *filtered = (Some(reached.clone()), false);
                 }
                 if std::mem::replace(&mut filtered.1, true) {
                     return gst::PadProbeReturn::Ok;
@@ -460,16 +543,12 @@ fn end_cut(pad: &gst::Pad, buffer: &gst::BufferRef, gapless: &Mutex<Gapless>) ->
     if gapless.cut || gapless.pending_loads > 0 {
         return EndCut::Pass;
     }
-    let Some(playing) = gapless.playing() else {
+    let Some(end) = gapless.run_end().filter(|&end| stop > end) else {
+        gapless.passed = gapless.passed.max(Some(stop));
         return EndCut::Pass;
     };
-    let Some(end) = playing.end else {
-        return EndCut::Pass;
-    };
-    if stop <= end || gapless.next_follows(playing) {
-        return EndCut::Pass;
-    }
     if start < end {
+        gapless.passed = gapless.passed.max(Some(end));
         let mut clip = segment.clone();
         clip.set_stop(segment.position_from_stream_time(end));
         return EndCut::Clip(clip);
@@ -478,20 +557,47 @@ fn end_cut(pad: &gst::Pad, buffer: &gst::BufferRef, gapless: &Mutex<Gapless>) ->
     EndCut::End
 }
 
-// Cuts the audio after the end of a track at the src pad of the audio
-// filter, unless the next track goes on from there in the same file. The
-// end of the stream comes after the audio of the track, so the sink plays
-// it before GstPlay reports it, and the player goes on to the next track
+// The audio filter's stream started over, for a file loaded or handed
+// over, or for a seek
+fn filter_started(event: &gst::EventRef, gapless: &Mutex<Gapless>) {
+    let mut gapless = gapless.lock().unwrap();
+    match event.type_() {
+        // Of the file before the one being loaded, if a load is pending
+        gst::EventType::StreamStart if gapless.pending_loads == 0 => {
+            gapless.passed = None;
+            gapless.handed_at_filter = gapless.handed.is_some();
+        }
+        // A seek, which can go back before the end
+        gst::EventType::FlushStop => {
+            gapless.cut = false;
+            gapless.passed = None;
+            gapless.seeking = false;
+        }
+        _ => (),
+    }
+}
+
+// Cuts the audio after the end of a run of tracks at the src pad of the
+// audio filter: a track, or the tracks that go on from it in the same
+// file, as they're queued. The end of the stream comes after the audio of
+// the run, so the sink plays it before GstPlay reports it, and the player
+// goes on to the next track
 fn add_end_probe(pad: &gst::Pad, gapless: Arc<Mutex<Gapless>>) {
     pad.add_probe(
-        gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_FLUSH,
+        gst::PadProbeType::BUFFER
+            | gst::PadProbeType::EVENT_DOWNSTREAM
+            | gst::PadProbeType::EVENT_FLUSH,
         move |pad, info| {
             let cut = match info.data {
                 Some(gst::PadProbeData::Buffer(ref buffer)) => end_cut(pad, buffer, &gapless),
+                // This also runs for the end of the stream that it pushes
+                // below, so `gapless` isn't locked there
                 Some(gst::PadProbeData::Event(ref event)) => {
-                    // A seek, which can go back before the end
-                    if event.type_() == gst::EventType::FlushStop {
-                        gapless.lock().unwrap().cut = false;
+                    if matches!(
+                        event.type_(),
+                        gst::EventType::StreamStart | gst::EventType::FlushStop
+                    ) {
+                        filter_started(event, &gapless);
                     }
                     return gst::PadProbeReturn::Ok;
                 }
@@ -748,6 +854,7 @@ impl GstBackend {
                     gst_play::PlayMessage::UriLoaded(_) => {
                         let mut gapless = gapless.lock().unwrap();
                         gapless.handed = None;
+                        gapless.handed_at_filter = false;
                         gapless.started = false;
                         gapless.failed = false;
                         gapless.pending_loads = gapless.pending_loads.saturating_sub(1);
@@ -776,9 +883,14 @@ impl GstBackend {
                         }
                     }
                     gst_play::PlayMessage::EndOfStream(_) => {
-                        let generation = gapless.lock().unwrap().generation;
-                        if let Err(e) = sender.try_send(PlaybackAction::PlayNext(generation)) {
-                            error!("Failed to send PlayNext: {e}");
+                        let gapless = gapless.lock().unwrap();
+                        // Not of the file before the one being loaded
+                        if gapless.pending_loads == 0 {
+                            let generation = gapless.generation;
+                            drop(gapless);
+                            if let Err(e) = sender.try_send(PlaybackAction::PlayNext(generation)) {
+                                error!("Failed to send PlayNext: {e}");
+                            }
                         }
                     }
                     gst_play::PlayMessage::PositionUpdated(message) => {
@@ -821,8 +933,11 @@ impl GstBackend {
             gapless.started = false;
             gapless.current = source;
             gapless.advanced = None;
+            gapless.handed_at_filter = false;
             gapless.cut = false;
-            gapless.start_seek = false;
+            gapless.passed = None;
+            gapless.seeking = false;
+            gapless.quiet_seek = false;
             gapless.played = false;
             if uri.is_some() {
                 gapless.pending_loads += 1;
@@ -838,9 +953,43 @@ impl GstBackend {
         }
     }
 
-    // The track that playbin gets once this one is about to finish
-    pub(crate) fn set_next(&self, source: Option<TrackSource>) {
-        self.gapless().next = source;
+    // The track that playbin gets once this one is about to finish, and the
+    // queued tracks after it, each going on from the one before it in the
+    // same file, up to where the music stops
+    pub(crate) fn set_upcoming(&self, next: Option<TrackSource>, then: Vec<TrackSource>) {
+        let past_the_run = {
+            let mut gapless = self.gapless();
+            gapless.next = next;
+            gapless.then = then;
+            gapless.passed_past_the_run()
+        };
+        // Unless it wasn't asked to play since it was loaded, as GstPlay
+        // would keep the seek until it plays
+        if past_the_run && self.start_position.get().is_none() {
+            self.drop_audio_past_the_run();
+        }
+    }
+
+    // The audio past the end of the run went through the audio filter, and
+    // is on its way to the sink: a seek to where the sink is drops it, and
+    // from there the stream is cut at the end of the run. That's a short
+    // gap, only when the queue changes in the last seconds of a track that
+    // the next part of its file goes on from; without it, the audio past
+    // the end plays up to the filter's lead, see `end_cut()`
+    fn drop_audio_past_the_run(&self) {
+        // Not GstPlay's position, which is the last one it reported, kept
+        // while it loads another file
+        let pipeline = self.gst_player.pipeline();
+        let Some(position) = pipeline.query_position::<gst::ClockTime>() else {
+            return;
+        };
+        debug!("Dropping the audio past the end of the track, from {position}");
+        {
+            let mut gapless = self.gapless();
+            gapless.quiet_seek = true;
+            gapless.seeking = true;
+        }
+        self.gst_player.seek(position);
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -852,6 +1001,7 @@ impl GstBackend {
     pub(crate) fn confirm_switch(&self, source: TrackSource) {
         let mut gapless = self.gapless();
         gapless.handed = None;
+        gapless.handed_at_filter = false;
         gapless.started = false;
         gapless.current = Some(source);
         gapless.advanced = None;
@@ -912,7 +1062,8 @@ impl GstBackend {
         } else {
             let start = {
                 let mut gapless = self.gapless();
-                gapless.start_seek = false;
+                gapless.quiet_seek = false;
+                gapless.seeking = true;
                 if !gapless.played {
                     self.starting_at.set(destination);
                 }
@@ -959,7 +1110,11 @@ impl GstBackend {
         self.gst_player.play();
         // GstPlay seeks once the track is ready to play
         if let Some(position) = position {
-            self.gapless().start_seek = true;
+            {
+                let mut gapless = self.gapless();
+                gapless.quiet_seek = true;
+                gapless.seeking = true;
+            }
             self.gst_player.seek(position);
         }
     }
@@ -1054,6 +1209,59 @@ impl GstBackend {
 
     pub(crate) fn replaygain_available(&self) -> bool {
         self.replaygain.is_some()
+    }
+}
+
+// What reached a test sink: how far into the file, how much audio in
+// all, and whether a stream ended there
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Heard {
+    pub(crate) reached: gst::ClockTime,
+    pub(crate) total: gst::ClockTime,
+    pub(crate) ended: bool,
+}
+
+#[cfg(test)]
+impl GstBackend {
+    // A sink that keeps time behind a queue that holds 2 s of audio, as a
+    // sound server holds some, and that needs none. It counts the buffers
+    // it plays, not those it only gets ready with, which a seek can drop
+    pub(crate) fn use_lagging_sink(&self) -> Arc<Mutex<Heard>> {
+        let bin = gst::parse::bin_from_description(
+            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=2500000000 \
+             min-threshold-time=2000000000 ! fakesink name=sink sync=true signal-handoffs=true",
+            true,
+        )
+        .unwrap();
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let sink = bin.by_name("sink").unwrap();
+        let played = heard.clone();
+        sink.connect("handoff", false, move |args| {
+            let buffer = args[1].get::<gst::Buffer>().unwrap();
+            let pad = args[2].get::<gst::Pad>().unwrap();
+            let duration = buffer.duration().unwrap_or(gst::ClockTime::ZERO);
+            let mut heard = played.lock().unwrap();
+            heard.total += duration;
+            if let Some(start) = stream_time(&pad, &buffer) {
+                heard.reached = heard.reached.max(start + duration);
+            }
+            None
+        });
+        let ended = heard.clone();
+        sink.static_pad("sink").unwrap().add_probe(
+            gst::PadProbeType::EVENT_DOWNSTREAM,
+            move |_, info| {
+                if let Some(gst::PadProbeData::Event(event)) = &info.data
+                    && event.type_() == gst::EventType::Eos
+                {
+                    ended.lock().unwrap().ended = true;
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+        self.gst_player.pipeline().set_property("audio-sink", &bin);
+        heard
     }
 }
 
@@ -1333,6 +1541,144 @@ mod tests {
         assert!(!ended);
     }
 
+    // The next track is the last one queued, in a file that goes on: the
+    // audio after it isn't queued, even while the sink is in the track
+    // before it
+    #[test]
+    fn the_audio_is_cut_at_the_end_of_the_run() {
+        let run = |then| {
+            play_through_end_probe(Gapless {
+                current: Some(source("track01", 0, Some(300))),
+                next: Some(source("track02", 300, Some(600))),
+                then,
+                ..Default::default()
+            })
+        };
+        assert_eq!(run(vec![]), (vec![300, 300], true));
+        assert_eq!(
+            run(vec![source("track03", 600, Some(900))]),
+            (vec![300; 3], true)
+        );
+        // Shorter than a buffer
+        assert_eq!(
+            run(vec![source("track03", 600, Some(700))]),
+            (vec![300, 300, 100], true)
+        );
+        assert_eq!(
+            run(vec![source("track03", 600, None)]),
+            (vec![300; 5], false)
+        );
+    }
+
+    // Until the player follows the track the pipeline went on to, or the
+    // one handed over, `next` can still be that track, or already the one
+    // after it
+    #[test]
+    fn the_run_goes_on_while_the_player_catches_up() {
+        // Made again since by the player, as the queue changed
+        let mut again = source("track02", 300, Some(600));
+        again.album_order = true;
+        let (buffers, ended) = play_through_end_probe(Gapless {
+            current: Some(source("track01", 0, Some(300))),
+            advanced: Some(source("track02", 300, Some(600))),
+            next: Some(again),
+            then: vec![source("track03", 600, Some(900))],
+            ..Default::default()
+        });
+        assert_eq!(buffers, vec![300; 3]);
+        assert!(ended);
+
+        let mut other = source("other", 0, None);
+        other.uri = "file:///music/other.flac".to_string();
+        let (buffers, ended) = play_through_end_probe(Gapless {
+            current: Some(other),
+            handed: Some(source("track01", 0, Some(300))),
+            next: Some(source("track02", 300, Some(600))),
+            ..Default::default()
+        });
+        assert_eq!(buffers, vec![300, 300]);
+        assert!(ended);
+    }
+
+    // The audio filter passed into the next part of the file, which the
+    // sink is yet to play, and the run got shorter
+    #[test]
+    fn audio_past_a_run_that_got_shorter_is_dropped() {
+        let ms = gst::ClockTime::from_mseconds;
+        let run = Gapless {
+            current: Some(source("track01", 0, Some(3000))),
+            next: Some(source("track02", 3000, Some(3500))),
+            then: vec![source("track03", 3500, None)],
+            passed: Some(ms(4000)),
+            ..Default::default()
+        };
+        assert!(!run.passed_past_the_run());
+        // The same tracks, as the player makes them again
+        let mut again = source("track02", 3000, Some(3500));
+        again.album_order = true;
+        let again = Gapless {
+            next: Some(again),
+            ..run.clone()
+        };
+        assert!(!again.passed_past_the_run());
+
+        // The second track was taken out, so the third is next, which
+        // doesn't go on from the first
+        let taken_out = Gapless {
+            next: Some(source("track03", 3500, None)),
+            then: vec![],
+            ..run.clone()
+        };
+        assert!(taken_out.passed_past_the_run());
+        // The first one was marked to stop after
+        let stops = Gapless {
+            next: None,
+            then: vec![],
+            ..run
+        };
+        assert!(stops.passed_past_the_run());
+        // Even once cut, as that audio is on its way to the sink
+        assert!(
+            Gapless {
+                cut: true,
+                ..stops.clone()
+            }
+            .passed_past_the_run()
+        );
+
+        // Not when the audio is still within the run
+        assert!(
+            !Gapless {
+                passed: Some(ms(2900)),
+                ..stops.clone()
+            }
+            .passed_past_the_run()
+        );
+        // Nor while a seek or a load drops it anyway, or once another file
+        // was handed over, where a seek would go
+        assert!(
+            !Gapless {
+                seeking: true,
+                ..stops.clone()
+            }
+            .passed_past_the_run()
+        );
+        assert!(
+            !Gapless {
+                pending_loads: 1,
+                ..stops.clone()
+            }
+            .passed_past_the_run()
+        );
+        assert!(
+            !Gapless {
+                handed: Some(file_source("file:///music/other.flac")),
+                ..stops
+            }
+            .passed_past_the_run()
+        );
+    }
+
     #[test]
     fn seeks_stay_within_the_track() {
         use SeekDirection::{Backwards, Forward};
@@ -1469,6 +1815,8 @@ mod tests {
             current: Some(source("track02", 60_000, Some(120_000))),
             next: Some(source("track03", 120_000, None)),
             generation: 3,
+            // The audio filter is ahead of the sink
+            passed: Some(gst::ClockTime::from_seconds(127)),
             ..Default::default()
         });
 
@@ -1514,6 +1862,100 @@ mod tests {
         assert!(receiver.try_recv().is_err());
     }
 
+    // Cut at the end of the track, as the next part of the file was queued
+    // after, the end of the stream loads it. Cut later in the run, its
+    // audio went through, and the player follows it
+    #[test]
+    fn the_next_part_of_the_file_is_followed_if_its_audio_went_through() {
+        let ms = gst::ClockTime::from_mseconds;
+        let (sender, receiver) = async_channel::unbounded();
+        let gapless = Mutex::new(Gapless {
+            current: Some(source("track01", 0, Some(3000))),
+            next: Some(source("track02", 3000, Some(8000))),
+            passed: Some(ms(3000)),
+            cut: true,
+            ..Default::default()
+        });
+        update_position(&sender, &gapless, ms(3000), false);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(PlaybackAction::UpdatePosition(..))
+        ));
+        assert!(receiver.try_recv().is_err());
+
+        gapless.lock().unwrap().passed = Some(ms(3500));
+        update_position(&sender, &gapless, ms(3100), false);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(PlaybackAction::TrackAdvanced(_, ref id)) if id == "track02"
+        ));
+    }
+
+    // A file played with a sink behind a buffer: the audio filter passes
+    // into the next part of the file while the sink plays the first, then
+    // the first is marked to stop after. A seek to where the sink is drops
+    // the audio past it, without telling the player of a seek, and the
+    // track ends where it should
+    #[test]
+    fn audio_past_a_run_cut_short_is_not_heard() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("wavparse").is_none() {
+            return;
+        }
+        let ms = gst::ClockTime::from_mseconds;
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-run-XXXXXX")).unwrap();
+        let path = dir.join("album.wav");
+        crate::utils::write_test_wav(&path, 6);
+        let uri = gio::File::for_path(&path).uri().to_string();
+        let part = |id, start, end| TrackSource {
+            uri: uri.clone(),
+            ..source(id, start, end)
+        };
+
+        let (sender, receiver) = async_channel::unbounded();
+        let backend: &GstBackend = Box::leak(Box::new(GstBackend::new(sender)));
+        let heard = backend.use_lagging_sink();
+        backend.set_track(Some(part("track01", 0, Some(2000))));
+        backend.set_upcoming(Some(part("track02", 2000, None)), Vec::new());
+        backend.play();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let pipeline = backend.gst_player.pipeline();
+        while backend.gapless().passed <= Some(ms(2000))
+            || pipeline.query_position::<gst::ClockTime>().is_none()
+        {
+            assert!(Instant::now() < deadline, "the file didn't play");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reached = heard.lock().unwrap().reached;
+        assert!(reached < ms(2000), "the sink went past the end: {reached}");
+        backend.set_upcoming(None, Vec::new());
+
+        let mut actions = Vec::new();
+        let mut ended_at = None;
+        // A little after the end, for any second one
+        while ended_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_millis(300)) {
+            assert!(Instant::now() < deadline, "the track didn't end");
+            while let Ok(action) = receiver.try_recv() {
+                if matches!(action, PlaybackAction::PlayNext(_)) {
+                    ended_at.get_or_insert_with(Instant::now);
+                }
+                actions.push(action);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let heard = *heard.lock().unwrap();
+        assert!(heard.reached <= ms(2001), "{heard:?}");
+        let count = |is: fn(&PlaybackAction) -> bool| actions.iter().filter(|a| is(a)).count();
+        assert_eq!(count(|a| matches!(a, PlaybackAction::PlayNext(_))), 1);
+        assert_eq!(count(|a| matches!(a, PlaybackAction::TrackAdvanced(..))), 0);
+        assert_eq!(
+            count(|a| matches!(a, PlaybackAction::UpdatePosition(_, _, true))),
+            0
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_track_after_a_part_of_another_file_is_not_followed() {
         let (sender, receiver) = async_channel::unbounded();
@@ -1522,6 +1964,7 @@ mod tests {
         let gapless = Mutex::new(Gapless {
             current: Some(source("track02", 60_000, Some(120_000))),
             next: Some(other),
+            passed: Some(gst::ClockTime::from_seconds(123)),
             ..Default::default()
         });
 

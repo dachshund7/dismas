@@ -32,7 +32,7 @@ reuse lint                                  # SPDX headers on every source file;
 cargo deny check advisories
 ```
 
-Ignored tests are tools for checking a change on real data. Other tests never read the user's music or `plays.db`.
+Ignored tests are tools for checking a change on real data, or play in real time with a player of their own (`audio/player.rs`, run as its comment says). Other tests never read the user's music or `plays.db`.
 
 CI (`.github/workflows/`) builds and tests in `fedora:45`, as Ubuntu's GTK is too old; to try it locally, run its commands in `podman run fedora:45`. Keep the workflows' hardening: actions pinned to commits with the release in a comment, updated by hand (RELEASING.md), read-only tokens, `persist-credentials: false`, and only release.yml's `draft` job able to write, running none of the repository's code. zizmor must stay clean; a finding left on purpose gets an inline `# zizmor: ignore[<audit>]` with the reason.
 
@@ -44,6 +44,7 @@ The comments next to the code explain why it works as it does. This section is a
 
 - **Message passing** (header comment of `src/audio.rs`): GStreamer and the controllers (MPRIS, suspend inhibition, the tray) fire from other threads, so nothing touches the UI's state directly. `AudioPlayer` (`audio/player.rs`) is the hub; `GstBackend` reports over a channel, controllers send `PlaybackAction`s back, and `PlayerState`, which the UI binds to, only changes on the main context.
 - Gapless playback goes around GstPlay (`update_next_track`, `TrackAdvanced`), and skips the hand-over where it could hang GstPlay.
+- The audio filter runs a second or more ahead of the sink, so the end of a CUE track is decided there: the backend gets the run of queued parts of the file (`GstBackend::set_upcoming`) and cuts the audio at its end.
 - A track that hasn't played is never paused in GStreamer (`GstBackend::pause`): with PulseAudio its position would stay stuck.
 - Start GStreamer with `audio::init_gstreamer`, never `gst::init`, which keeps out the demuxers that reach the network.
 - Shuffling and sorting (`audio/shuffle.rs`, `audio/sort.rs`) reorder the queue (`audio/queue.rs`) for real, keeping a work's adjacent movements together.
