@@ -139,8 +139,8 @@ impl DragOverlay {
     // are relative to the overlay
     pub(crate) fn show_zones(&self, left: f32, right: f32, blurred: &gtk::Widget, x: f64, y: f64) {
         let imp = self.imp();
-        let margin_start = left.round() as i32;
-        let margin_end = (self.width() - right.round() as i32).max(0);
+        let rtl = imp.zones.direction() == gtk::TextDirection::Rtl;
+        let (margin_start, margin_end) = zone_margins(left, right, self.width(), rtl);
         if imp.zones.margin_start() != margin_start {
             imp.zones.set_margin_start(margin_start);
         }
@@ -167,5 +167,38 @@ impl DragOverlay {
             .play_status
             .compute_bounds(self)
             .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)))
+    }
+}
+
+// The zones' start and end margins, to span `left` to `right` across a
+// width: GTK lays out a widget's start on the right in right-to-left
+// languages, so the margins from each side are swapped then
+fn zone_margins(left: f32, right: f32, width: i32, rtl: bool) -> (i32, i32) {
+    let from_left = left.round() as i32;
+    let from_right = (width - right.round() as i32).max(0);
+    if rtl {
+        (from_right, from_left)
+    } else {
+        (from_left, from_right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zone_margins;
+
+    // The zones span the main area, from the left and the right: in a
+    // right-to-left language the queue pane is on the right, and the start
+    // margin, on the right too, is the one that leaves it uncovered
+    #[test]
+    fn the_zones_keep_to_their_side_whatever_the_direction() {
+        // (start, end)
+        assert_eq!(zone_margins(300.0, 1000.0, 1000, false), (300, 0));
+        assert_eq!(zone_margins(0.0, 700.0, 1000, true), (300, 0));
+        assert_eq!(zone_margins(0.0, 700.0, 1000, false), (0, 300));
+        assert_eq!(zone_margins(300.0, 1000.0, 1000, true), (0, 300));
+        assert_eq!(zone_margins(0.0, 1000.0, 1000, true), (0, 0));
+        // Not past the overlay, as when it's narrower than the pane's end
+        assert_eq!(zone_margins(0.0, 1200.0, 1000, false), (0, 0));
     }
 }
