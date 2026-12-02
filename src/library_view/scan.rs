@@ -320,14 +320,13 @@ impl LibraryView {
                 // by another scan. A scan that panicked doesn't say
                 if finished {
                     let imp = this.imp();
-                    imp.unwatched.set(result.watch.unwatched);
-                    if imp
-                        .watch
-                        .get()
-                        .is_some_and(|watch| watch.set_folders(result.watch))
-                    {
+                    let unwatched = result.watch.unwatched;
+                    let watch = imp.watch.get();
+                    if watch.is_some_and(|watch| watch.set_folders(result.watch)) {
                         imp.rescan_pending.set(true);
                     }
+                    imp.unwatched
+                        .set(unwatched || watch.is_some_and(|watch| watch.unwatched()));
                 }
 
                 // The next scan goes on without stopping the spinner

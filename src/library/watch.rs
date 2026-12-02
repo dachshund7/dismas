@@ -25,6 +25,8 @@ const SETTLE_TIME: Duration = Duration::from_secs(2);
 // look into the folders in a folder
 pub(crate) struct FolderWatch {
     monitors: RefCell<HashMap<PathBuf, gio::FileMonitor>>,
+    // Whether some of the folders aren't watched, see `lacks_watches()`
+    unwatched: Cell<bool>,
     // The music folders, see `WatchList`
     available: RefCell<Vec<PathBuf>>,
     unavailable: Cell<bool>,
@@ -38,6 +40,7 @@ impl FolderWatch {
     pub(crate) fn new(changed: impl Fn() + 'static) -> Rc<Self> {
         let watch = Rc::new(Self {
             monitors: RefCell::default(),
+            unwatched: Cell::new(false),
             available: RefCell::default(),
             unavailable: Cell::new(false),
             pending: RefCell::default(),
@@ -108,7 +111,20 @@ impl FolderWatch {
             }
         }
         debug!("Watching {} folders", monitors.len());
+        let unwatched = lacks_watches(monitors.keys());
+        if unwatched {
+            warn!(
+                "Some music folders can't be watched for changes: there are too few inotify watches"
+            );
+        }
+        self.unwatched.set(unwatched);
         watching && added
+    }
+
+    // Whether some of the folders can't be watched, as of `set_folders()`,
+    // so that they're read again from time to time
+    pub(crate) fn unwatched(&self) -> bool {
+        self.unwatched.get()
     }
 
     fn mount_changed(self: &Rc<Self>, mount: &gio::Mount) {
@@ -137,6 +153,59 @@ impl FolderWatch {
         });
         self.pending.replace(Some(source));
     }
+}
+
+// Whether some of `folders` aren't watched: GLib's monitors don't fail
+// when the process has as many inotify watches as it may have, as a large
+// library with an IDE or a sync client running can, but try again every
+// few seconds, and meanwhile tell nothing of the folder. Only the kernel's
+// list of the watches the process has tells, see `inotify_watches()`
+fn lacks_watches<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(watches) = inotify_watches() else {
+        return false;
+    };
+    folders.into_iter().any(|folder| {
+        std::fs::metadata(folder)
+            .is_ok_and(|metadata| !watches.contains(&(metadata.dev(), metadata.ino())))
+    })
+}
+
+// The files and folders that the inotify watches of the process are on,
+// as their devices and inodes, from the info of each inotify file
+// descriptor, which has a line for each watch. GLib's monitors share one
+fn inotify_watches() -> Option<HashSet<(u64, u64)>> {
+    let mut watches = HashSet::new();
+    for entry in std::fs::read_dir("/proc/self/fd").ok()?.flatten() {
+        if std::fs::read_link(entry.path()).is_ok_and(|target| target == Path::new(INOTIFY)) {
+            let info = Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let info = std::fs::read_to_string(info).ok()?;
+            watches.extend(info.lines().filter_map(inotify_watch));
+        }
+    }
+    Some(watches)
+}
+
+const INOTIFY: &str = "anon_inode:inotify";
+
+// A line of the info of an inotify file descriptor, as
+// "inotify wd:1 ino:2a sdev:800003 mask:fc6 ignored_mask:0", as the device
+// and the inode that `stat` gives. The kernel's device numbers keep the
+// minor number in their lowest 20 bits
+fn inotify_watch(line: &str) -> Option<(u64, u64)> {
+    let fields = line.strip_prefix("inotify ")?;
+    let field = |name: &str| {
+        fields
+            .split(' ')
+            .find_map(|field| field.strip_prefix(name))
+            .and_then(|value| u64::from_str_radix(value, 16).ok())
+    };
+    let inode = field("ino:")?;
+    let device = field("sdev:")?;
+    let major = u32::try_from(device >> 20).ok()?;
+    let minor = u32::try_from(device & 0xf_ffff).ok()?;
+    Some((libc::makedev(major, minor), inode))
 }
 
 // Whether a change in a watched folder can change the library: not one to
@@ -211,6 +280,35 @@ impl Drop for FolderWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folders_without_a_watch_are_found() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-watches-XXXXXX")).unwrap();
+        let folders: Vec<PathBuf> = ["Watched", "Not watched"]
+            .iter()
+            .map(|name| dir.join(name))
+            .collect();
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let monitor = gio::File::for_path(&folders[0])
+            .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+            .unwrap();
+        let watched = lacks_watches(&folders[..1]);
+        let all = lacks_watches(&folders);
+        monitor.cancel();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!watched);
+        assert!(all);
+
+        // On a disk whose minor number takes more than 8 bits
+        let line = "inotify wd:3 ino:1f2e sdev:10301ab mask:fc6 ignored_mask:0";
+        assert_eq!(
+            inotify_watch(line),
+            Some((libc::makedev(16, 0x301ab), 0x1f2e))
+        );
+        assert_eq!(inotify_watch("pos:\t0"), None);
+    }
 
     #[test]
     fn hidden_files_and_attributes_dont_change_the_library() {
