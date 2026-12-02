@@ -1138,12 +1138,7 @@ impl LibraryView {
         imp.search_entry.connect_search_changed(clone!(
             #[weak(rename_to = this)]
             self,
-            move |_| {
-                // The selection was made among the albums of the previous
-                // search, so it would be confusing to keep it
-                this.set_selection_mode(false);
-                this.update_search();
-            }
+            move |_| this.search_again()
         ));
         crate::search::setup_query_entry(
             &imp.search_entry,
@@ -1725,10 +1720,22 @@ impl LibraryView {
         let imp = self.imp();
         self.set_tracks_only(tracks_only);
         self.forget_picks();
-        // Which searches again with what's typed
         imp.favorites_button.set_active(false);
-        imp.search_entry.set_text(text);
+        // A new text searches again once typed, but the entry doesn't
+        // signal a change to the text it has, and the picks are gone
+        if imp.search_entry.text() == text {
+            self.search_again();
+        } else {
+            imp.search_entry.set_text(text);
+        }
         imp.search_entry.set_position(-1);
+    }
+
+    fn search_again(&self) {
+        // The selection was made among the albums of the previous search,
+        // so it would be confusing to keep it
+        self.set_selection_mode(false);
+        self.update_search();
     }
 
     // What the playlists that follow smart playlists still need, see
