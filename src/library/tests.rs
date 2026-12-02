@@ -3410,6 +3410,35 @@ fn the_settings_list_the_folders() {
     );
 }
 
+// A folder's path in exported playlists comes back with it, when it was
+// removed, or when it's listed at another path, unless it has one
+#[test]
+fn a_folder_back_keeps_its_path_in_exports() {
+    use super::{export_mappings, keep_export_mapping, set_export_mapping, store_music_folders};
+
+    let settings = crate::utils::test_settings();
+    let (a, b) = (PathBuf::from("/music/A"), PathBuf::from("/music/B"));
+    let both = [MusicFolder::new(a.clone()), MusicFolder::new(b.clone())];
+    store_music_folders(&settings, &both);
+    set_export_mapping(&settings, &a, "/srv/a");
+    // A removed, while B is given a path, which drops A's
+    store_music_folders(&settings, &both[1..]);
+    set_export_mapping(&settings, &b, "/srv/b");
+    assert_eq!(export_mappings(&settings).get(&a), None);
+    // A put back
+    store_music_folders(&settings, &both);
+    keep_export_mapping(&settings, &a, "/srv/a");
+    let mappings = export_mappings(&settings);
+    assert_eq!(mappings.get(&a).map(String::as_str), Some("/srv/a"));
+    assert_eq!(mappings.get(&b).map(String::as_str), Some("/srv/b"));
+    // Not over one given since
+    keep_export_mapping(&settings, &b, "/srv/old");
+    assert_eq!(
+        export_mappings(&settings).get(&b).map(String::as_str),
+        Some("/srv/b")
+    );
+}
+
 #[test]
 fn left_out_folders_are_not_read() {
     use crate::utils::write_test_wav;

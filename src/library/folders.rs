@@ -100,6 +100,30 @@ pub(crate) fn set_export_mapping(settings: &gio::Settings, folder: &Path, mapped
     }
 }
 
+// Gives a music folder a path in exported playlists, unless it has one:
+// the one it had at another path, or before it was removed. It's listed
+// in `music-folders` first, as the paths of the others are dropped
+pub(crate) fn keep_export_mapping(settings: &gio::Settings, folder: &Path, mapped: &str) {
+    if !export_mappings(settings).contains_key(folder) {
+        set_export_mapping(settings, folder, mapped);
+    }
+}
+
+// Leaves out of a music folder what the folder at `inner` in it left out,
+// or with an empty `inner`, what the folder itself left out at another
+// time: what's in a folder it leaves out already is left alone, and the
+// folders left out inside one that it now leaves out go, as it has them
+pub(crate) fn leave_out_as(folder: &mut MusicFolder, inner: &Path, excluded: &[PathBuf]) {
+    for relative in excluded {
+        let path = inner.join(relative);
+        if folder.excluded.iter().any(|other| path.starts_with(other)) {
+            continue;
+        }
+        folder.excluded.retain(|other| !other.starts_with(&path));
+        folder.excluded.push(path);
+    }
+}
+
 // The paths of the music folders, to look for tracks in
 pub(crate) fn music_folder_paths() -> Vec<PathBuf> {
     music_folders(&utils::settings_manager())

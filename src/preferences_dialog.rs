@@ -617,9 +617,19 @@ impl PreferencesDialog {
                     .excluded
                     .clone_from(&old.borrow::<MusicFolder>().excluded);
             }
+            let old_path = old
+                .as_ref()
+                .map(|old| old.borrow::<MusicFolder>().path.clone());
             let same = old.is_some_and(|old| *old.borrow::<MusicFolder>() == folder);
+            let path = folder.path.clone();
             store.splice(pos as u32, 1, &[glib::BoxedAnyObject::new(folder)]);
             self.store_folders();
+            // At its new path, it keeps its path in exported playlists
+            if let Some(old_path) = old_path
+                && let Some(mapped) = library::export_mappings(self.settings()).get(&old_path)
+            {
+                library::keep_export_mapping(self.settings(), &path, mapped);
+            }
             self.imp().rescan.set(true);
             if same {
                 self.toast(&i18n("The folder is already included"));
@@ -759,12 +769,18 @@ impl PreferencesDialog {
         let Some(pos) = store.find(item) else {
             return;
         };
-        let (name, path) = item
-            .downcast_ref::<glib::BoxedAnyObject>()
-            .map_or_default(|item| {
-                let folder = item.borrow::<MusicFolder>();
-                (folder_name(folder.shown_path()), folder.path.clone())
-            });
+        let Some(item) = item.downcast_ref::<glib::BoxedAnyObject>() else {
+            return;
+        };
+        let (name, path) = {
+            let folder = item.borrow::<MusicFolder>();
+            (folder_name(folder.shown_path()), folder.path.clone())
+        };
+        // Giving another folder a path in exported playlists drops this
+        // one's, which its Undo gives back
+        let mapped = library::export_mappings(self.settings())
+            .get(&path)
+            .cloned();
         store.remove(pos);
         self.store_folders();
 
@@ -813,15 +829,119 @@ impl PreferencesDialog {
             #[strong]
             item,
             move |_| {
-                let store = dialog.folders();
-                if store.find(&item).is_none() {
-                    store.insert(pos.min(store.n_items()), &item);
-                    dialog.store_folders();
-                }
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    dialog,
+                    #[strong]
+                    item,
+                    #[strong]
+                    mapped,
+                    async move { dialog.put_back_folder(&item, pos, mapped).await }
+                ));
             }
         ));
         self.add_toast(toast);
     }
+
+    // Puts back a folder that was removed, as if it never had been, after
+    // the changes made since: with the folders it left out, and its path in
+    // exported playlists. If it's listed again, or in a folder added since,
+    // it leaves them out of that one; it takes the place of the folders
+    // added since inside it, as Add Folder… does
+    async fn put_back_folder(&self, item: &glib::BoxedAnyObject, pos: u32, mapped: Option<String>) {
+        let _change = FolderChange::start(self);
+        let store = self.folders();
+        if store.find(item).is_some() {
+            return;
+        }
+        // This blocks, as the files of the document portal can be slow
+        let folder = item.borrow::<MusicFolder>().clone();
+        let folders = self.folder_list();
+        let Ok((key, keys)) = gio::spawn_blocking(move || {
+            let keys: Vec<PathBuf> = folders.iter().map(library::folder_key).collect();
+            (library::folder_key(&folder), keys)
+        })
+        .await
+        else {
+            return;
+        };
+        // The list changed meanwhile
+        if keys.len() != store.n_items() as usize || store.find(item).is_some() {
+            return;
+        }
+
+        let mapped_path = match put_back_place(&keys, &key) {
+            PutBack::Into(at, inner) => {
+                let Some(listed) = store.item(at as u32).and_downcast::<glib::BoxedAnyObject>()
+                else {
+                    return;
+                };
+                let excluded = item.borrow::<MusicFolder>().excluded.clone();
+                library::leave_out_as(&mut listed.borrow_mut::<MusicFolder>(), &inner, &excluded);
+                // Its row shows what it leaves out
+                store.splice(at as u32, 1, std::slice::from_ref(&listed));
+                let path = listed.borrow::<MusicFolder>().path.clone();
+                inner.as_os_str().is_empty().then_some(path)
+            }
+            PutBack::Over(inside) => {
+                let mut pos = pos;
+                for (at, inner) in inside.into_iter().rev() {
+                    if let Some(listed) =
+                        store.item(at as u32).and_downcast::<glib::BoxedAnyObject>()
+                    {
+                        let excluded = listed.borrow::<MusicFolder>().excluded.clone();
+                        library::leave_out_as(
+                            &mut item.borrow_mut::<MusicFolder>(),
+                            &inner,
+                            &excluded,
+                        );
+                    }
+                    store.remove(at as u32);
+                    if (at as u32) < pos {
+                        pos -= 1;
+                    }
+                }
+                store.insert(pos.min(store.n_items()), item);
+                Some(item.borrow::<MusicFolder>().path.clone())
+            }
+        };
+        self.store_folders();
+        if let Some(path) = mapped_path
+            && let Some(mapped) = mapped
+        {
+            library::keep_export_mapping(self.settings(), &path, &mapped);
+        }
+    }
+}
+
+// Where a removed folder goes back among the folders listed, as if it had
+// never been removed, by the keys of the folders, see `library::folder_key()`
+#[derive(Debug, PartialEq)]
+enum PutBack {
+    // Into the folder listed at a position, which it's in, at a path in
+    // that one, or which it is, at an empty path, as Add Folder… finds
+    // a folder that's listed already
+    Into(usize, PathBuf),
+    // Back in the list, in place of the folders listed at these positions,
+    // which are in it, at these paths in it
+    Over(Vec<(usize, PathBuf)>),
+}
+
+fn put_back_place(keys: &[PathBuf], key: &Path) -> PutBack {
+    let inner = |outer: &Path, inner: &Path| inner.strip_prefix(outer).ok().map(Path::to_path_buf);
+    if let Some((at, path)) = keys
+        .iter()
+        .enumerate()
+        .find_map(|(at, listed)| Some((at, inner(listed, key)?)))
+    {
+        return PutBack::Into(at, path);
+    }
+    PutBack::Over(
+        keys.iter()
+            .enumerate()
+            .filter_map(|(at, listed)| Some((at, inner(key, listed)?)))
+            .collect(),
+    )
 }
 
 // The name of a folder, to show
@@ -833,9 +953,85 @@ fn folder_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
+        rc::Rc,
+    };
 
-    use super::Pending;
+    use super::{Pending, PutBack, put_back_place};
+    use crate::library::{self, MusicFolder};
+
+    fn paths(paths: &[&str]) -> Vec<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    // A folder removed, then a change, then the removal's Undo: the
+    // folders are as if the removal hadn't happened, then the change had
+    #[test]
+    fn a_folder_put_back_is_never_listed_twice_or_nested() {
+        let classical = Path::new("/m/Music/Classical");
+        // Its parent added since: it leaves out what the folder put back
+        // left out
+        let keys = paths(&["/m/Other", "/m/Music"]);
+        assert_eq!(
+            put_back_place(&keys, classical),
+            PutBack::Into(1, PathBuf::from("Classical"))
+        );
+        let mut music = MusicFolder::new("/m/Music".into());
+        library::leave_out_as(&mut music, Path::new("Classical"), &paths(&["Opera"]));
+        assert_eq!(music.excluded, paths(&["Classical/Opera"]));
+        assert!(
+            music
+                .excluded_paths()
+                .any(|path| path == classical.join("Opera"))
+        );
+
+        // The same folder added again
+        let keys = paths(&["/m/Other", "/m/Music/Classical"]);
+        assert_eq!(
+            put_back_place(&keys, classical),
+            PutBack::Into(1, PathBuf::new())
+        );
+
+        // Folders in it added since go, and it leaves out what they left
+        // out, as Add Folder… does
+        let keys = paths(&[
+            "/m/Music/Classical/Opera",
+            "/m/Other",
+            "/m/Music/Classical/Lieder",
+        ]);
+        assert_eq!(
+            put_back_place(&keys, Path::new("/m/Music")),
+            PutBack::Over(vec![
+                (0, PathBuf::from("Classical/Opera")),
+                (2, PathBuf::from("Classical/Lieder")),
+            ])
+        );
+
+        // Nothing to do with it
+        assert_eq!(
+            put_back_place(&paths(&["/m/Other", "/m/Musicals"]), Path::new("/m/Music")),
+            PutBack::Over(Vec::new())
+        );
+    }
+
+    // What's left out of a folder already, and what's in that, stays as it
+    // is; what's left out inside a folder now left out goes
+    #[test]
+    fn leaving_out_again_keeps_the_outermost() {
+        let mut music = MusicFolder::new("/m/Music".into());
+        music.excluded = paths(&["Classical", "Jazz/Live/1999"]);
+        library::leave_out_as(
+            &mut music,
+            Path::new(""),
+            &paths(&["Classical/Opera", "Jazz/Live", "Podcasts"]),
+        );
+        assert_eq!(
+            music.excluded,
+            paths(&["Classical", "Jazz/Live", "Podcasts"])
+        );
+    }
 
     // The window compares the folders once the last change to them ends,
     // or at once with none under way
