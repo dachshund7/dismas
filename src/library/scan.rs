@@ -214,17 +214,18 @@ fn uris(paths: &[PathBuf]) -> Vec<String> {
 }
 
 // What the scan reads in each music folder that's there, in their order,
-// see `scan_reads()`; this blocks
+// see `scan_reads()`, each folder once: one that a music folder holds, and
+// a link in another leads to, is read in the one that holds it, and a link
+// to a folder left out isn't followed; this blocks
 pub(super) fn read_roots(roots: &Roots) -> Vec<utils::FolderTree> {
-    roots
-        .available
-        .iter()
-        .map(|root| {
-            utils::read_folder_tree(&gio::File::for_path(root), true, &|path| {
-                scan_reads(path, roots)
-            })
-        })
-        .collect()
+    let files =
+        |paths: &[PathBuf]| -> Vec<gio::File> { paths.iter().map(gio::File::for_path).collect() };
+    utils::read_folder_trees(
+        &files(&roots.available),
+        true,
+        &|path| scan_reads(path, roots),
+        &files(&roots.excluded),
+    )
 }
 
 // The folders of the library to watch for files that come, go or change:

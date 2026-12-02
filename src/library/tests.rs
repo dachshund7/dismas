@@ -1113,6 +1113,65 @@ fn the_tracks_of_a_music_folder_that_goes_while_it_is_read_are_kept() {
     std::fs::remove_dir_all(&music).unwrap();
 }
 
+// A folder that one music folder holds and a link in another leads to was
+// read under both, and a folder left out was read through a link to it
+#[test]
+fn a_folder_reached_through_a_link_is_read_once() {
+    use gtk::gio::prelude::FileExt;
+
+    use crate::utils::write_test_wav;
+
+    let base = test_dir("links");
+    let (music, drive) = (base.join("Music"), base.join("Drive"));
+    for track in [
+        drive.join("Album/1.wav"),
+        drive.join("Album/2.wav"),
+        music.join("Archive/1.wav"),
+        music.join("Mine/1.wav"),
+        music.join("Albums/1.wav"),
+    ] {
+        std::fs::create_dir_all(track.parent().unwrap()).unwrap();
+        write_test_wav(&track, 1);
+    }
+    std::os::unix::fs::symlink(&drive, music.join("drive")).unwrap();
+    std::os::unix::fs::symlink(music.join("Archive"), music.join("Mine/old")).unwrap();
+    // A link left out leaves its folder to be read where it is
+    std::os::unix::fs::symlink(music.join("Albums"), music.join("Copy")).unwrap();
+
+    let folders = [
+        MusicFolder {
+            path: music,
+            host: None,
+            excluded: vec![PathBuf::from("Archive"), PathBuf::from("Copy")],
+        },
+        MusicFolder::new(drive),
+    ];
+    let trees = super::read_roots(&super::roots(&folders));
+    let files: Vec<Vec<PathBuf>> = trees
+        .iter()
+        .map(|tree| {
+            tree.files
+                .iter()
+                .filter_map(|file| Some(file.path()?.strip_prefix(&base).ok()?.to_path_buf()))
+                .collect()
+        })
+        .collect();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        files,
+        [
+            vec![
+                PathBuf::from("Music/Albums/1.wav"),
+                PathBuf::from("Music/Mine/1.wav")
+            ],
+            vec![
+                PathBuf::from("Drive/Album/1.wav"),
+                PathBuf::from("Drive/Album/2.wav")
+            ],
+        ]
+    );
+}
+
 #[test]
 fn the_tracks_of_a_cue_sheet_take_the_place_of_its_file() {
     use crate::utils::write_test_wav;

@@ -258,9 +258,12 @@ struct FolderWalk<'a> {
     // The device and inode of the folders and files read, which are the
     // same however they're reached
     read: std::collections::HashSet<(u32, u64)>,
-    // The links found, which are followed once the folders are read
-    links: Vec<(gio::File, gio::FileInfo)>,
-    tree: FolderTree,
+    // The links found, with the tree they were found in, which are
+    // followed once the folders are read
+    links: Vec<(usize, gio::File, gio::FileInfo)>,
+    // One for each folder walked, and the one being read
+    trees: Vec<FolderTree>,
+    current: usize,
 }
 
 impl FolderWalk<'_> {
@@ -268,8 +271,12 @@ impl FolderWalk<'_> {
     // any of them is read: a tree of a thousand levels would otherwise keep
     // as many folders open, and every other file the process opens would
     // fail meanwhile, once that's as many as it may have open
+    fn tree(&mut self) -> &mut FolderTree {
+        &mut self.trees[self.current]
+    }
+
     fn read_folder(&mut self, folder: &gio::File) {
-        self.tree.folders.push(folder.clone());
+        self.tree().folders.push(folder.clone());
         let mut enumerator = match folder.enumerate_children(
             WALK_ATTRIBUTES,
             gio::FileQueryInfoFlags::NONE,
@@ -303,7 +310,7 @@ impl FolderWalk<'_> {
                 continue;
             }
             if info.is_symlink() {
-                self.links.push((child, info));
+                self.links.push((self.current, child, info));
             } else {
                 self.add(child, &info, false);
             }
@@ -314,7 +321,7 @@ impl FolderWalk<'_> {
         if may_have_files(error)
             && let Some(path) = folder.path()
         {
-            self.tree.unread.push(path);
+            self.tree().unread.push(path);
         }
     }
 
@@ -326,18 +333,18 @@ impl FolderWalk<'_> {
             gio::FileType::Directory if self.recursive => {
                 if self.first_read(info) {
                     if linked {
-                        self.tree.links.push(file.clone());
+                        self.tree().links.push(file.clone());
                     }
                     self.read_folder(&file);
                 }
             }
             gio::FileType::Regular => {
                 if self.first_read(info) || !linked {
-                    self.tree.files.push(file);
+                    self.tree().files.push(file);
                 }
             }
             // A link that leads nowhere keeps its own type
-            gio::FileType::SymbolicLink => self.tree.broken_links = true,
+            gio::FileType::SymbolicLink => self.tree().broken_links = true,
             _ => (),
         }
     }
@@ -364,31 +371,62 @@ pub(super) fn may_have_files(error: &glib::Error) -> bool {
 // are read, so that one leading back into the folder adds nothing: each
 // round follows the links found the round before, in the order of their
 // paths, so that of two links to one folder, the same one is read at
-// each scan
+// each scan, and with several folders, in the order of the folders
 pub(crate) fn read_folder_tree(
     folder: &gio::File,
     recursive: bool,
     keep: &dyn Fn(&std::path::Path) -> bool,
 ) -> FolderTree {
+    read_folder_trees(std::slice::from_ref(folder), recursive, keep, &[])
+        .pop()
+        .unwrap_or_default()
+}
+
+// The same for several folders, a tree for each, in which no folder is
+// read twice: the folders without links of all of them are read before
+// any link is followed, so that a folder that one holds, and a link in
+// another leads to, is read in the one that holds it, by its own path.
+// The folders `left_out` aren't read through a link either, as they are
+// by their own paths, which `keep` turns down
+pub(crate) fn read_folder_trees(
+    folders: &[gio::File],
+    recursive: bool,
+    keep: &dyn Fn(&std::path::Path) -> bool,
+    left_out: &[gio::File],
+) -> Vec<FolderTree> {
     let mut walk = FolderWalk {
         recursive,
         keep,
         read: std::collections::HashSet::new(),
         links: Vec::new(),
-        tree: FolderTree::default(),
+        trees: folders.iter().map(|_| FolderTree::default()).collect(),
+        current: 0,
     };
-    if let Ok(info) = folder.query_info(
-        WALK_ATTRIBUTES,
-        gio::FileQueryInfoFlags::NONE,
-        None::<&gio::Cancellable>,
-    ) {
-        walk.first_read(&info);
+    let info = |folder: &gio::File, flags| {
+        folder
+            .query_info(WALK_ATTRIBUTES, flags, None::<&gio::Cancellable>)
+            .ok()
+    };
+    // A folder left out that is itself a link leaves its folder to be read
+    // where it is
+    for folder in left_out {
+        if let Some(info) = info(folder, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS)
+            && info.file_type() == gio::FileType::Directory
+        {
+            walk.first_read(&info);
+        }
     }
-    walk.read_folder(folder);
+    for (i, folder) in folders.iter().enumerate() {
+        walk.current = i;
+        if info(folder, gio::FileQueryInfoFlags::NONE).is_none_or(|info| walk.first_read(&info)) {
+            walk.read_folder(folder);
+        }
+    }
     while !walk.links.is_empty() {
         let mut links = std::mem::take(&mut walk.links);
-        links.sort_by_cached_key(|(file, _)| file.path());
-        for (file, info) in links {
+        links.sort_by_cached_key(|(tree, file, _)| (*tree, file.path()));
+        for (tree, file, info) in links {
+            walk.current = tree;
             walk.add(file, &info, true);
         }
     }
@@ -396,10 +434,11 @@ pub(crate) fn read_folder_tree(
     // once, with the keys made once for each file: a library of thousands
     // of files was sorted again at each level of its folders, with the keys
     // made again at each comparison
-    walk.tree
-        .files
-        .sort_by_cached_key(|file| file_sort_key(Some(folder), file));
-    walk.tree
+    for (folder, tree) in folders.iter().zip(&mut walk.trees) {
+        tree.files
+            .sort_by_cached_key(|file| file_sort_key(Some(folder), file));
+    }
+    walk.trees
 }
 
 // What files are sorted by, in the order a file manager shows them: the
