@@ -190,12 +190,12 @@ impl Window {
                         look_up_album_and_work(path, &hidden, false, true)
                     })
                     .await;
-                    let Ok((album, Some(key))) = looked_up else {
+                    let Ok((album, Some(work))) = looked_up else {
                         return;
                     };
-                    let item = win.favorite_work_item(&actions, "work", &key);
+                    let item = win.favorite_work_item(&actions, "work", &work.key, work.keys);
                     adder.insert_item(&section, position, &item);
-                    go_to_work.set((key, album));
+                    go_to_work.set((work.key, album));
                 }
             ));
         }
@@ -243,7 +243,12 @@ impl Window {
             i18n("Show Recordings")
         };
         section.append(Some(&label), Some("works-row.show"));
-        section.append_item(&self.favorite_work_item(&actions, "works-row", &work.key));
+        section.append_item(&self.favorite_work_item(
+            &actions,
+            "works-row",
+            &work.key,
+            work.keys(),
+        ));
         popup_menu(self, &section, "works-row", &actions, widget, x, y);
     }
 
@@ -874,15 +879,15 @@ pub(super) fn popup_menu(
 // The work's key and the album's id, which Go to Work goes to
 pub(super) type FoundWork = (String, Option<String>);
 
-// Looks up in the library a track's album, if `album_wanted`, and the key
-// of its work, if `work_wanted`, with its album too, on which Go to Work
-// points out the recording. It blocks, so it runs in a separate thread
+// Looks up in the library a track's album, if `album_wanted`, and its
+// work, if `work_wanted`, with its album too, on which Go to Work points
+// out the recording. It blocks, so it runs in a separate thread
 pub(super) fn look_up_album_and_work(
     path: PathBuf,
     hidden: &[PathBuf],
     album_wanted: bool,
     work_wanted: bool,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<library::TrackWork>) {
     let work = work_wanted
         .then(|| library::track_work(&path, hidden))
         .flatten();

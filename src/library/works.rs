@@ -647,16 +647,41 @@ pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
         .collect()
 }
 
-// The key of the work of a track, if it's part of one in the library,
-// without the tracks in the `hidden` folders; the Works page lists an
-// arrangement under the work it arranges, see `listed_under()`
-pub(crate) fn track_work(path: &Path, hidden: &[PathBuf]) -> Option<String> {
+// The work of a track, see `track_work()`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrackWork {
+    // The key of the track's own work, which Go to Work goes to and marking
+    // it as a favorite marks
+    pub(crate) key: String,
+    // The keys of the works that are one with it on the Works page, the
+    // work it's listed under first, see `WorkListings::one_with()`: its
+    // heart shows if any of them is a favorite, so unmarking it unmarks
+    // them all, as the page's menu does with `WorkInfo::keys()`
+    pub(crate) keys: Vec<String>,
+}
+
+// The work of a track, if it's part of one in the library, without the
+// tracks in the `hidden` folders; the Works page lists an arrangement
+// under the work it arranges, see `listed_under()`
+pub(crate) fn track_work(path: &Path, hidden: &[PathBuf]) -> Option<TrackWork> {
     query_or_default("look up the work of a track", |conn| {
         query_track_work(conn, path, hidden)
     })
 }
 
 pub(super) fn query_track_work(
+    conn: &Connection,
+    path: &Path,
+    hidden: &[PathBuf],
+) -> rusqlite::Result<Option<TrackWork>> {
+    let Some(key) = query_track_work_key(conn, path, hidden)? else {
+        return Ok(None);
+    };
+    let keys = query_work_listings(conn, hidden)?.one_with(&key);
+    Ok(Some(TrackWork { key, keys }))
+}
+
+fn query_track_work_key(
     conn: &Connection,
     path: &Path,
     hidden: &[PathBuf],

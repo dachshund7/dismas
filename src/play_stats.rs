@@ -671,13 +671,21 @@ pub(crate) struct FavoriteRecording {
 
 // The favorite works and recordings are read and written on the main
 // thread too, like the favorite tracks
-pub(crate) fn is_favorite_work(key: &str) -> bool {
+
+// Whether any of the works of `keys` is marked as a favorite. Not by its
+// favorite recordings, which only their own menus unmark
+pub(crate) fn is_any_favorite_work(keys: &[String]) -> bool {
     with_connection(|conn| {
-        conn.prepare_cached("SELECT 1 FROM favorite_works WHERE key = ?1")?
-            .exists([key])
+        let mut stmt = conn.prepare_cached("SELECT 1 FROM favorite_works WHERE key = ?1")?;
+        for key in keys {
+            if stmt.exists([key])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     })
     .unwrap_or_else(|e| {
-        warn!("Unable to find whether work {key} is a favorite: {e}");
+        warn!("Unable to find whether works {keys:?} are favorites: {e}");
         false
     })
 }
@@ -686,6 +694,23 @@ pub(crate) fn set_favorite_work(key: &str, favorite: bool) {
     let result = with_connection(|conn| set_work(conn, key, favorite, now()));
     if let Err(e) = result {
         warn!("Unable to change whether work {key} is a favorite: {e}");
+    }
+}
+
+// Unmarks the works of `keys`, together
+pub(crate) fn unset_favorite_works(keys: &[String]) {
+    let result = with_connection(|conn| {
+        let tx = conn.transaction()?;
+        {
+            let mut delete = tx.prepare("DELETE FROM favorite_works WHERE key = ?1")?;
+            for key in keys {
+                delete.execute([key])?;
+            }
+        }
+        tx.commit()
+    });
+    if let Err(e) = result {
+        warn!("Unable to unmark works {keys:?} as favorites: {e}");
     }
 }
 

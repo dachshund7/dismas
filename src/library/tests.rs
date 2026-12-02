@@ -6020,7 +6020,11 @@ fn works_are_listed_with_their_recordings() {
     assert_eq!(albums(&nothing), []);
 
     // The work of a track
-    let work = |path: &str| super::query_track_work(&conn, Path::new(path), &hidden).unwrap();
+    let work = |path: &str| {
+        super::query_track_work(&conn, Path::new(path), &hidden)
+            .unwrap()
+            .map(|work| work.key)
+    };
     assert_eq!(work("/m/B/04").as_deref(), Some("gold"));
     assert_eq!(work("/m/A/01").as_deref(), Some("req"));
     assert_eq!(work("/m/A/03"), None);
@@ -6033,6 +6037,73 @@ fn works_are_listed_with_their_recordings() {
             String::new()
         )]
     );
+}
+
+// The menus of a work go by the works the Works page lists as one. The
+// queue's header on an arrangement marks the arrangement; the page's row,
+// whose heart then shows, offers to unmark it, which unmarks every work
+// that's one with it. A heart that only a favorite recording gives is
+// offered to be marked, as unmarking the works wouldn't clear it
+#[test]
+fn a_work_marked_from_the_queue_is_unmarked_from_the_works_page() {
+    use crate::play_stats::{self, FavoriteRecording};
+
+    let conn = test_db();
+    let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
+    for (path, album, key, of_id) in [
+        ("/m/violin/01", "violin", "partita", None),
+        ("/m/lute/01", "lute", "lute", Some("partita")),
+    ] {
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, track,
+                                 search, composers, work_key, work, work_composers,
+                                 work_arrangement_of, work_arrangement, work_arrangement_of_id)
+             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, '', ?3, ?4, ?4, ?3, ?5, '', ?6)",
+            rusqlite::params![
+                path.as_bytes(),
+                album,
+                bach,
+                key,
+                of_id.map(|_| "Partita"),
+                of_id
+            ],
+        )
+        .unwrap();
+    }
+    let works = super::query_works(&conn, &super::TrackFilter::default(), &[]).unwrap();
+    assert_eq!(works.len(), 1);
+    let row = &works[0];
+    assert_eq!(row.keys(), ["partita", "lute"]);
+    let header = |path: &str| {
+        super::query_track_work(&conn, Path::new(path), &[])
+            .unwrap()
+            .unwrap()
+    };
+    let lute = header("/m/lute/01");
+    assert_eq!(lute.key, "lute");
+    assert_eq!(lute.keys, row.keys());
+    let violin = header("/m/violin/01");
+    assert_eq!(violin.key, "partita");
+    assert_eq!(violin.keys, row.keys());
+
+    play_stats::use_test_plays();
+    play_stats::set_favorite_work(&lute.key, true);
+    assert!(row.is_among(&play_stats::favorite_work_keys()));
+    assert!(play_stats::is_any_favorite_work(&row.keys()));
+    assert!(play_stats::is_any_favorite_work(&violin.keys));
+    play_stats::unset_favorite_works(&row.keys());
+    assert!(!row.is_among(&play_stats::favorite_work_keys()));
+
+    play_stats::set_favorite_recording(
+        &FavoriteRecording {
+            work_key: "lute".to_string(),
+            album_id: "lute".to_string(),
+            uri: "file:///m/lute/01".to_string(),
+        },
+        true,
+    );
+    assert!(row.is_among(&play_stats::favorite_work_keys()));
+    assert!(!play_stats::is_any_favorite_work(&row.keys()));
 }
 
 #[test]

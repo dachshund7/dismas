@@ -38,9 +38,15 @@ impl Window {
         self.imp().queue_filter.favorites_changed();
     }
 
-    // Marks a work as a favorite, or unmarks it; the Works page shows it
-    pub(super) fn mark_favorite_work(&self, key: &str, favorite: bool) {
-        play_stats::set_favorite_work(key, favorite);
+    // Marks a work as a favorite; the Works page shows it
+    pub(super) fn mark_favorite_work(&self, key: &str) {
+        play_stats::set_favorite_work(key, true);
+        self.favorite_works_changed();
+    }
+
+    // Unmarks the works of `keys`, see `favorite_work_item()`
+    pub(super) fn unmark_favorite_works(&self, keys: &[String]) {
+        play_stats::unset_favorite_works(keys);
         self.favorite_works_changed();
     }
 
@@ -83,22 +89,32 @@ impl Window {
         imp.queue_filter.favorites_changed();
     }
 
-    // The item of a menu that marks a work as a favorite or unmarks it,
-    // with its action in `actions`, under `prefix`
+    // The item of a menu that marks the work of `key` as a favorite or
+    // unmarks it, with its action in `actions`, under `prefix`. The work is
+    // one with those of `keys` on the Works page, whose heart shows if any
+    // of them is marked, see `WorkInfo::is_among()`; so the item unmarks
+    // them all, or else marks the work of `key`, the one acted on
     pub(super) fn favorite_work_item(
         &self,
         actions: &gio::SimpleActionGroup,
         prefix: &str,
         key: &str,
+        keys: Vec<String>,
     ) -> gio::MenuItem {
-        let favorite = play_stats::is_favorite_work(key);
+        let favorite = play_stats::is_any_favorite_work(&keys);
         let action = gio::SimpleAction::new("favorite-work", None);
         action.connect_activate(clone!(
             #[weak(rename_to = win)]
             self,
             #[to_owned]
             key,
-            move |_, _| win.mark_favorite_work(&key, !favorite)
+            move |_, _| {
+                if favorite {
+                    win.unmark_favorite_works(&keys);
+                } else {
+                    win.mark_favorite_work(&key);
+                }
+            }
         ));
         actions.add_action(&action);
         let label = if favorite {

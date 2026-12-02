@@ -293,9 +293,9 @@ impl Window {
                     return;
                 };
                 if let Some(go_to_work) = go_to_work
-                    && let Some(key) = work
+                    && let Some(work) = work
                 {
-                    go_to_work.set((key, album.clone()));
+                    go_to_work.set((work.key, album.clone()));
                 }
                 if let Some(go_to_album) = go_to_album
                     && let Some(album) = album
