@@ -140,6 +140,26 @@ pub(crate) fn settings_manager() -> gio::Settings {
     gio::Settings::new(app_id)
 }
 
+// The texture types, registered as the tests' binary loads, before any
+// test runs. GLib runs a class's init holding one lock for all classes,
+// and `Track`'s registers `gdk::Texture` as it makes a property of that
+// type; a test making the first texture on another thread at the same time
+// would hold the type's registration, waiting for that lock to add the
+// type's interfaces, and both, and every test making an object of a new
+// class after them, would wait forever. In the app, `PlayerState` and the
+// window's `CoverPicture` register it on the main thread, before any cover
+// is loaded
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static REGISTER_TEXTURE_TYPES: extern "C" fn() = {
+    extern "C" fn register() {
+        // Its parent class too
+        gdk::MemoryTexture::static_type();
+    }
+    register
+};
+
 // Settings for a test, kept in memory, never the user's: the schema in
 // `data/` is compiled, once a run, into a folder of the tests' own
 #[cfg(test)]
@@ -161,7 +181,14 @@ pub(crate) fn test_settings() -> gio::Settings {
         .lookup(APPLICATION_ID.trim_end_matches(".Devel"), false)
         .unwrap();
     let backend = gio::memory_settings_backend_new();
-    gio::Settings::new_full(&schema, Some(&backend), None)
+    // With a main context of their own: GSettings tells of a change on the
+    // context it was made in, taking it for a moment from the thread that
+    // wrote the setting, and on the default one, a test adding a source to
+    // it on another thread at that moment would panic. The tests read the
+    // settings back rather than waiting to be told
+    glib::MainContext::new()
+        .with_thread_default(|| gio::Settings::new_full(&schema, Some(&backend), None))
+        .unwrap()
 }
 
 // Formats seconds as m:ss, or h:mm:ss from an hour

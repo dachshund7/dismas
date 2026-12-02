@@ -1407,6 +1407,13 @@ mod tests {
     fn a_seek_after_the_hand_over_loads_the_track_again() {
         let backend = backend();
         backend.set_track(Some(file_source("file:///music/a.flac")));
+        // GstPlay loads it on its own thread, then forgets any track handed
+        // over (`UriLoaded`), so the one below is handed over after that
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while backend.gapless().pending_loads > 0 {
+            assert!(Instant::now() < deadline, "the track wasn't loaded");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         // Asked to play, then paused, as `play()` and `pause()` leave it
         backend.start_position.take();
         backend.playing.set(false);

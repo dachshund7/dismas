@@ -174,8 +174,25 @@ impl SleepTimer {
 mod tests {
     use super::*;
 
+    // The countdown's source goes on the default main context, and adding
+    // it takes the context for a moment, which panics if another thread has
+    // it, as the other test of the timer can at the same time: each test
+    // holds it while it runs, once it's free
+    fn hold(context: &glib::MainContext) -> glib::MainContextAcquireGuard<'_> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(guard) = context.acquire() {
+                return guard;
+            }
+            assert!(Instant::now() < deadline, "the main context stayed taken");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn finishing_the_last_track_and_turning_off() {
+        let context = glib::MainContext::default();
+        let _held = hold(&context);
         let (sender, _receiver) = async_channel::unbounded();
         let timer = SleepTimer::new(sender);
 
@@ -202,6 +219,8 @@ mod tests {
 
     #[test]
     fn waiting_for_the_end_stops_once_the_track_is_gone() {
+        let context = glib::MainContext::default();
+        let _held = hold(&context);
         let (sender, _receiver) = async_channel::unbounded();
         let timer = SleepTimer::new(sender);
 
