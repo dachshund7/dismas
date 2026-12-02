@@ -582,13 +582,11 @@ impl TrackCredits {
     // composers it lists before them, as MusicBrainz Picard tags classical
     // releases, e.g. "Kammerchor Stuttgart & Frieder Bernius" for "Johannes
     // Brahms" and "Johannes Brahms; Kammerchor Stuttgart & Frieder Bernius".
-    // The performers are after the last semicolon, as composers can be
-    // separated by semicolons too, e.g. "František Ignác Tůma; Jan Dismas
-    // Zelenka; Collegium 1704, Václav Luks". Not when the artist is among
-    // the performers, as a composer playing their own music would be shown
+    // See `composers_and_performers()`. Not when the artist is among the
+    // performers, as a composer playing their own music would be shown
     // twice
     fn album_performers_of_composer(&self, artist: &str) -> Option<&str> {
-        let (composers, performers) = self.album_artist.as_deref()?.rsplit_once(';')?;
+        let (composers, performers) = composers_and_performers(self.album_artist.as_deref()?)?;
         let performers = performers.trim();
         (composers.contains(artist) && !performers.is_empty() && !performers.contains(artist))
             .then_some(performers)
@@ -680,7 +678,7 @@ impl TrackCredits {
             return None;
         }
         let album_artist = self.album_artist()?;
-        let performers = match album_artist.rsplit_once(';') {
+        let performers = match composers_and_performers(album_artist) {
             Some((_, performers)) => performers.trim(),
             None if self
                 .composers
@@ -1019,4 +1017,14 @@ fn tag_strs(tag: &Tag, key: ItemKey) -> impl Iterator<Item = &str> {
         .map(name_start)
         .unique()
         .take(MAX_CREDITS)
+}
+
+// The composers and the performers in an album artist as MusicBrainz
+// Picard writes it for classical releases, e.g. "Dieterich Buxtehude; Ton
+// Koopman, Amsterdam Baroque Choir": the performers are after the last
+// semicolon, as composers can be separated by semicolons too, e.g.
+// "František Ignác Tůma; Jan Dismas Zelenka; Collegium 1704, Václav Luks".
+// None without one
+pub(super) fn composers_and_performers(album_artist: &str) -> Option<(&str, &str)> {
+    album_artist.rsplit_once(';')
 }

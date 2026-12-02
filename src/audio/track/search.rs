@@ -315,7 +315,7 @@ fn search_words(s: &str) -> impl Iterator<Item = &str> {
 // doesn't have: the composers if it has no composer, and the performers if
 // it has no performer or conductor, as they might only be credited there
 fn album_artist_search_text(tag: &Tag, album_artist: &str) -> String {
-    let (composers, performers) = match album_artist.split_once(';') {
+    let (composers, performers) = match credits::composers_and_performers(album_artist) {
         Some((composers, performers)) => (composers, performers),
         // Without a separator, it's the artist of the whole release
         None => ("", album_artist),
@@ -604,6 +604,25 @@ mod tests {
         assert_eq!(
             album_title_search_text("Il giardino di rose", None),
             "Il giardino di rose"
+        );
+    }
+
+    // As the credits split it, after the last semicolon, as composers can
+    // be separated by semicolons too
+    #[test]
+    fn the_album_artist_names_its_performers_after_its_last_semicolon() {
+        let album_artist = "František Ignác Tůma; Jan Dismas Zelenka; Collegium 1704, Václav Luks";
+        let mut composed = Tag::new(TagType::VorbisComments);
+        composed.insert_text(ItemKey::Composer, "František Ignác Tůma".into());
+        assert_eq!(
+            album_artist_search_text(&composed, album_artist).trim(),
+            "Collegium 1704, Václav Luks"
+        );
+        let mut conducted = Tag::new(TagType::VorbisComments);
+        conducted.insert_text(ItemKey::Conductor, "Václav Luks".into());
+        assert_eq!(
+            album_artist_search_text(&conducted, album_artist).trim(),
+            "František Ignác Tůma; Jan Dismas Zelenka"
         );
     }
 
