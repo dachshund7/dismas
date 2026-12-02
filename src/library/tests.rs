@@ -1977,6 +1977,33 @@ fn the_rows_of_the_files_the_library_has_had() {
     std::fs::remove_dir_all(&music).unwrap();
 }
 
+// Some file systems give inodes with the highest bit set, which a file's
+// row kept, but which a rename lookup turned down, so that the file's
+// renames weren't followed
+#[test]
+fn an_inode_with_its_highest_bit_set_is_kept_as_its_bits() {
+    use super::seen::Identity;
+
+    let file = Identity {
+        inode: (1 << 63) | 7,
+        created: Some(1_000),
+        mtime: 2_000,
+        size: 3,
+    };
+    let kept = file.kept_inode();
+    assert!(kept < 0);
+    assert_eq!(kept.cast_unsigned(), file.inode);
+    assert_eq!(file.kept_identity(), Some((kept, 1_000)));
+    assert_eq!(
+        Identity {
+            created: None,
+            ..file
+        }
+        .kept_identity(),
+        None
+    );
+}
+
 #[test]
 fn what_tells_two_files_apart() {
     use super::seen::Identity;

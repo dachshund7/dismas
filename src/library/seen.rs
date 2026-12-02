@@ -61,6 +61,18 @@ impl Identity {
             }
     }
 
+    // The inode as the library keeps it: its bits, as SQLite's integers
+    // have a sign, so that one with the highest bit set, as some file
+    // systems give, is kept as a negative number
+    pub(super) fn kept_inode(&self) -> i64 {
+        self.inode.cast_signed()
+    }
+
+    // What a rename lookup compares, see `query_renamed_to()`
+    pub(super) fn kept_identity(&self) -> Option<(i64, i64)> {
+        Some((self.kept_inode(), self.created?))
+    }
+
     // When it was last modified, in seconds
     pub(super) fn mtime_seconds(&self) -> i64 {
         self.mtime.div_euclid(NANOSECONDS).max(0)
@@ -213,10 +225,7 @@ pub(crate) fn rename_lookups(
         let identity = |path: &Path| identities.get(path).copied();
         return query_renamed_to(conn, paths, &identity, &|_: &Path| true);
     }
-    let identity = |path: &Path| {
-        let identity = file_status(path).ok()?.identity;
-        Some((i64::try_from(identity.inode).ok()?, identity.created?))
-    };
+    let identity = |path: &Path| file_status(path).ok()?.identity.kept_identity();
     query_renamed_to(conn, paths, &identity, &inodes_last)
 }
 
@@ -586,8 +595,8 @@ impl SeenFile {
         let inode: Option<i64> = row.get(0)?;
         let identity = match (inode, row.get(2)?, row.get(3)?) {
             (Some(inode), Some(mtime), Some(size)) => Some(Identity {
-                // As it was kept, see `SeenFiles::write()`
-                inode: inode as u64,
+                // As it was kept, see `Identity::kept_inode()`
+                inode: inode.cast_unsigned(),
                 created: row.get(1)?,
                 mtime,
                 size,
@@ -662,7 +671,7 @@ impl<'conn> SeenFiles<'conn> {
         let mut found = Vec::new();
         let rows =
             self.moved_from
-                .query_map(params![identity.inode as i64, path_bytes(file)], |row| {
+                .query_map(params![identity.kept_inode(), path_bytes(file)], |row| {
                     let other = Identity {
                         inode: identity.inode,
                         created: row.get(2)?,
@@ -750,8 +759,7 @@ impl<'conn> SeenFiles<'conn> {
         for (path, identity) in files {
             self.write.execute(params![
                 path_bytes(path),
-                // Kept as its bits, as SQLite's integers have a sign
-                identity.inode as i64,
+                identity.kept_inode(),
                 identity.created,
                 identity.mtime,
                 identity.size,
@@ -776,7 +784,7 @@ impl<'conn> SeenFiles<'conn> {
         let mut same = Vec::new();
         for row in self
             .by_inode
-            .query_map([identity.inode as i64], SeenFile::of_row)?
+            .query_map([identity.kept_inode()], SeenFile::of_row)?
         {
             let row = row?;
             if row
