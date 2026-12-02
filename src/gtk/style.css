@@ -74,6 +74,23 @@ waveformview {
   padding-bottom: 6px;
 }
 
+/* The color of the played bars of the waveform, see waveform_view.rs: the
+ * accent color, like the filled part of the seek bar, white in fullscreen,
+ * like the text there, and the color of the text in high contrast */
+waveformview > played {
+  color: var(--accent-color);
+}
+
+coverbackdrop.fullscreen waveformview > played {
+  color: white;
+}
+
+@media (prefers-contrast: more) {
+  waveformview > played {
+    color: inherit;
+  }
+}
+
 /* The waveform takes the focus to seek with the keys, so it shows it with
  * the theme's focus ring, as a slider does */
 waveformview {
@@ -182,9 +199,24 @@ menubutton.playlist-title > button {
   padding: 2px 12px;
 }
 
-queuerow .currently-playing {
-  padding-left: 6px;
-  font-weight: 700;
+/* The row of the track playing, tinted with the accent color, more lightly
+ * than the line of the synced lyrics sung; a selected row keeps the color of
+ * the selection */
+queuerow.playing:not(.selected-item) {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
+}
+
+/* In high contrast, it also gets a bar at its start, like the line sung. It's
+ * a background image rather than a shadow, which would take the place of the
+ * line that shows where a dragged track would go */
+@media (prefers-contrast: more) {
+  queuerow.playing:not(.selected-item) {
+    background-image: linear-gradient(to right, var(--accent-color) 3px, transparent 3px);
+  }
+
+  queuerow.playing:not(.selected-item):dir(rtl) {
+    background-image: linear-gradient(to left, var(--accent-color) 3px, transparent 3px);
+  }
 }
 
 queuerow box.track-details {

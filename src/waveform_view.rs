@@ -7,7 +7,7 @@
 // Released under the terms of the LGPL 2.0 or later
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ops::DivAssign,
 };
 
@@ -55,6 +55,15 @@ mod imp {
         pub(crate) tick_id: RefCell<Option<gtk::TickCallbackId>>,
         pub(crate) first_frame_time: Cell<Option<i64>>,
         pub(crate) factor: Cell<Option<f64>>,
+        // The color of the played bars, which the stylesheet makes the
+        // accent color (`waveformview > played`). A custom property can't be
+        // read from Rust, but a widget's color can, so it's the color of
+        // this child, which takes no room and isn't presented to screen
+        // readers. It's snapshotted with the bars, though it draws nothing,
+        // so that a change of its color redraws them: GTK passes the redraw
+        // of a child on to its parent only if the child was drawn since its
+        // last one
+        pub(crate) played: OnceCell<gtk::Widget>,
     }
 
     #[glib::object_subclass]
@@ -90,6 +99,13 @@ mod imp {
 
             self.obj().set_focusable(true);
 
+            let played = glib::Object::builder::<gtk::Box>()
+                .property("css-name", "played")
+                .property("accessible-role", gtk::AccessibleRole::Presentation)
+                .build();
+            played.set_parent(&*self.obj());
+            self.played.set(played.upcast()).unwrap();
+
             self.obj().setup_gesture();
 
             self.obj()
@@ -104,6 +120,9 @@ mod imp {
         fn dispose(&self) {
             if let Some(tick_id) = self.tick_id.replace(None) {
                 tick_id.remove();
+            }
+            if let Some(played) = self.played.get() {
+                played.unparent();
             }
         }
     }
@@ -169,7 +188,18 @@ mod imp {
             }
         }
 
+        fn size_allocate(&self, _width: i32, _height: i32, _baseline: i32) {
+            if let Some(played) = self.played.get() {
+                // GTK warns of a child allocated without being measured
+                played.measure(gtk::Orientation::Horizontal, -1);
+                played.allocate(0, 0, -1, None);
+            }
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if let Some(played) = self.played.get() {
+                self.obj().snapshot_child(played, snapshot);
+            }
             let (x, w) = self.obj().bars_area();
             snapshot.save();
             snapshot.translate(&graphene::Point::new(x as f32, 0.0));
@@ -189,12 +219,16 @@ mod imp {
             // Our reference line
             let center_y = h as f32 / 2.0;
 
-            // Grab the colors
+            // The played bars are in the accent color, and the bars up to
+            // the pointer in a lighter one; the others are in the color of
+            // the text, faint. In high contrast, the played bars are in
+            // the color of the text too (`waveformview > played`)
             let hc = adw::StyleManager::default().is_high_contrast();
 
             let color = widget.color();
+            let played_color = self.played.get().map_or(color, WidgetExt::color);
             let empty_opacity = if hc { 0.4 } else { 0.2 };
-            let hover_opacity = if hc { 0.7 } else { 0.45 };
+            let hover_opacity = if hc { 0.75 } else { 0.55 };
 
             let empty_color = gdk::RGBA::new(
                 color.red(),
@@ -204,13 +238,13 @@ mod imp {
             );
 
             let hover_color = gdk::RGBA::new(
-                color.red(),
-                color.green(),
-                color.blue(),
-                color.alpha() * hover_opacity,
+                played_color.red(),
+                played_color.green(),
+                played_color.blue(),
+                played_color.alpha() * hover_opacity,
             );
             let bar_color = |state| match state {
-                BarState::Played => &color,
+                BarState::Played => &played_color,
                 BarState::Hovered => &hover_color,
                 BarState::Unplayed => &empty_color,
             };

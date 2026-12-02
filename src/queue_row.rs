@@ -793,9 +793,15 @@ impl QueueRow {
             .update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 
+    // The current track's row is also tinted with the accent color
     fn update_playing(&self) {
         let imp = self.imp();
         imp.track_playing_image.set_visible(imp.playing.get());
+        if imp.playing.get() {
+            self.add_css_class("playing");
+        } else {
+            self.remove_css_class("playing");
+        }
         self.update_playing_icon();
         self.update_cover_icons();
     }

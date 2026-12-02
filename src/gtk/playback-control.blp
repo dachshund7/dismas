@@ -54,9 +54,12 @@ template $DismasPlaybackControl: Widget {
         valign: center;
         tooltip-text: _("Toggle Play");
 
+        // In the accent color, the system's, or the cover's with "Match
+        // Cover Art", also in fullscreen, where its icon is on its own fill
         styles [
           "circular",
           "large",
+          "suggested-action",
         ]
 
         accessibility {
