@@ -22,7 +22,8 @@ use crate::{
 };
 
 // The path of a file outside the sandbox, for the files that came through
-// the document portal
+// the document portal. It only names the file: inside the sandbox it can't
+// be opened
 pub(crate) const ATTRIBUTE_HOST_PATH: &str = "xattr::document-portal.host-path";
 
 // Work on the main thread that runs one at a time, and once more after a

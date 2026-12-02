@@ -66,8 +66,8 @@ You remain responsible for what you submit:
    Co-Authored-By: Claude <noreply@anthropic.com>
    ```
 
-The repository has a [`CLAUDE.md`](./CLAUDE.md) file describing how the code
-is organized. It is written for Claude Code, but people will find it useful
+The repository has an [`AGENTS.md`](./AGENTS.md) file describing how the code
+is organized. It is written for coding agents, but people will find it useful
 too.
 
 ## Your first contribution

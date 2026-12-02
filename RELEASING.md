@@ -127,7 +127,7 @@ next one, so that the new versions are used for a month before they ship:
 - [ ] `cargo update --verbose` lists the crates with newer versions that
   `Cargo.toml` doesn't allow, as `Unchanged … (available: …)`; take the
   ones worth the changes they need. For lofty, `cargo test lofty_gaps`
-  says what to change (see CLAUDE.md)
+  says what to change (see AGENTS.md)
 - [ ] On a new release of lofty, rebase the fork's `chapter-depth-limit`
   commit onto it, push it, and pin the new hash in `Cargo.toml`'s
   `[patch.crates-io]`; or drop the patch once lofty limits how deep
