@@ -1452,25 +1452,41 @@ mod tests {
         let (sender, receiver) = async_channel::unbounded();
         let backend: &GstBackend = Box::leak(Box::new(GstBackend::new(sender)));
         let heard = backend.use_lagging_sink();
-        backend.set_track(Some(first.clone()));
-        // A file this small is read at once, before a hand-over is let be
-        // (`HAND_OVER_AFTER_LOAD`)
-        backend.gapless().loaded_at = Instant::now().checked_sub(Duration::from_secs(1));
-        backend.set_upcoming(Some(next), Vec::new());
-        backend.play();
-        // The player loads it once the backend says it's loaded
+        let start = || {
+            backend.set_track(Some(first.clone()));
+            // A file this small is read at once, before a hand-over is let
+            // be (`HAND_OVER_AFTER_LOAD`)
+            backend.gapless().loaded_at = Instant::now().checked_sub(Duration::from_secs(1));
+            backend.set_upcoming(Some(next.clone()), Vec::new());
+            backend.play();
+        };
+        // The player loads it once the backend says it's loaded. Whether
+        // the track ended, asking for the next one
         let pump = || {
+            let mut ended = false;
             while let Ok(action) = receiver.try_recv() {
-                if matches!(action, PlaybackAction::TrackLoaded) {
-                    backend.loaded();
+                match action {
+                    PlaybackAction::TrackLoaded => backend.loaded(),
+                    PlaybackAction::PlayNext(_) => ended = true,
+                    _ => {}
                 }
             }
+            ended
         };
 
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Being read at once, the file can be read while the pipeline
+        // starts to play, which doesn't hand over a track as it changes
+        // state: the file then plays to its end, and is loaded again
+        start();
+        let mut starts = 1;
+        let deadline = Instant::now() + Duration::from_secs(40);
         while !backend.gapless().handed_at_filter {
             assert!(Instant::now() < deadline, "nothing was handed over");
-            pump();
+            if pump() {
+                assert!(starts < 4, "nothing was handed over in {starts} starts");
+                starts += 1;
+                start();
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         *heard.lock().unwrap() = Heard::default();
