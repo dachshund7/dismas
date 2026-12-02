@@ -448,6 +448,21 @@ pub(crate) fn work_listings() -> Option<WorkListings> {
     })
 }
 
+// The keys of the favorite works, with those of the works that are one
+// with them on the Works page, without the tracks in the `hidden` folders,
+// see `WorkListings::widen()`: the works the page's heart shows. The
+// favorites alone when the library can't be read
+pub(crate) fn widened_favorite_work_keys(hidden: &[PathBuf]) -> Vec<String> {
+    let favorites = crate::play_stats::favorite_work_keys();
+    let listings = query_or_none("read the works listed under others", |conn| {
+        query_work_listings(conn, hidden)
+    });
+    match listings {
+        Some(listings) => listings.widen(&favorites).into_iter().collect(),
+        None => favorites.into_iter().collect(),
+    }
+}
+
 // The same, without the tracks in the `hidden` folders, as the Works page
 // lists them: over all the tracks of the works, whatever a search matches
 pub(super) fn query_work_listings(

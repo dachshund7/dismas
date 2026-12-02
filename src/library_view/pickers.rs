@@ -156,21 +156,34 @@ impl LibraryView {
                 search.set_text("");
                 search.grab_focus();
                 let hidden = this.imp().hidden_folders.borrow().clone();
-                let filter = others(this.wanted_filter());
+                let mut filter = others(this.wanted_filter());
                 let counted = if this.shows_works() {
                     Counted::Works
                 } else {
                     Counted::Albums
                 };
+                // The filter doesn't keep the Works page's heart, which
+                // `update_works()` applies to the works read: the lists
+                // only count the works it shows, so that picking someone
+                // listed always finds some
+                let favorite_works = this.heart_filters(LibraryItems::Works);
                 glib::spawn_future_local(clone!(
                     #[weak]
                     store,
                     #[weak]
                     list,
                     async move {
-                        let items = gio::spawn_blocking(move || read(&hidden, &filter, counted))
-                            .await
-                            .unwrap_or_default();
+                        let items = gio::spawn_blocking(move || {
+                            if favorite_works {
+                                filter.works = library::widened_favorite_work_keys(&hidden);
+                                if filter.works.is_empty() {
+                                    return Vec::new();
+                                }
+                            }
+                            read(&hidden, &filter, counted)
+                        })
+                        .await
+                        .unwrap_or_default();
                         let items: Vec<glib::BoxedAnyObject> = std::iter::once(None)
                             .chain(items.into_iter().map(Some))
                             .map(glib::BoxedAnyObject::new)

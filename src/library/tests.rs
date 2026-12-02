@@ -6106,6 +6106,59 @@ fn a_work_marked_from_the_queue_is_unmarked_from_the_works_page() {
     assert!(!play_stats::is_any_favorite_work(&row.keys()));
 }
 
+// With the Works page's heart on, the pickers count only the works it
+// shows: those that are one with a favorite
+#[test]
+fn the_pickers_of_the_favorite_works_count_only_those() {
+    use crate::play_stats;
+
+    super::use_test_library();
+    let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
+    let vivaldi = "\nantonio vivaldi\tAntonio Vivaldi\tVivaldi, Antonio\n";
+    super::with_test_library(|conn| {
+        for (path, key, composers, of_id) in [
+            ("/m/violin/01", "partita", bach, None),
+            ("/m/lute/01", "lute", bach, Some("partita")),
+            ("/m/organ/01", "toccata", bach, None),
+            ("/m/seasons/01", "seasons", vivaldi, None),
+        ] {
+            conn.execute(
+                "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album,
+                                     track, search, composers, work_key, work, work_composers,
+                                     work_arrangement_of, work_arrangement,
+                                     work_arrangement_of_id)
+                 VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, '', ?3, ?2, ?2, ?3, ?4, '', ?5)",
+                rusqlite::params![
+                    path.as_bytes(),
+                    key,
+                    composers,
+                    of_id.map(|_| "Partita"),
+                    of_id
+                ],
+            )?;
+        }
+        Ok(())
+    });
+    play_stats::use_test_plays();
+    assert!(super::widened_favorite_work_keys(&[]).is_empty());
+
+    play_stats::set_favorite_work("lute", true);
+    let mut keys = super::widened_favorite_work_keys(&[]);
+    keys.sort();
+    assert_eq!(keys, ["lute", "partita"]);
+    let filter = super::TrackFilter {
+        works: keys,
+        ..Default::default()
+    };
+    let composers: Vec<(String, u32)> = super::with_test_library(|conn| {
+        super::query_composers(conn, &[], &filter, super::Counted::Works)
+    })
+    .into_iter()
+    .map(|composer| (composer.key, composer.count))
+    .collect();
+    assert_eq!(composers, [("johann sebastian bach".to_string(), 1)]);
+}
+
 #[test]
 fn export_infos_read_title_artist_and_length() {
     let conn = test_db();
