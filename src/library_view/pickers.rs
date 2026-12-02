@@ -82,6 +82,9 @@ impl LibraryView {
             pick,
         } = picker;
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        // A read can end after a later one, which was asked for once the
+        // list was shown again after a change; only the latest is shown
+        let reads: Rc<utils::Latest> = Rc::default();
         // The words searched for, normalized once for all the items
         let words: Rc<RefCell<Vec<String>>> = Rc::default();
         let filter = gtk::CustomFilter::new(clone!(
@@ -153,6 +156,7 @@ impl LibraryView {
             #[weak]
             list,
             move |_| {
+                let number = reads.ask();
                 search.set_text("");
                 search.grab_focus();
                 let hidden = this.imp().hidden_folders.borrow().clone();
@@ -172,6 +176,8 @@ impl LibraryView {
                     store,
                     #[weak]
                     list,
+                    #[strong]
+                    reads,
                     async move {
                         let items = gio::spawn_blocking(move || {
                             if favorite_works {
@@ -184,6 +190,9 @@ impl LibraryView {
                         })
                         .await
                         .unwrap_or_default();
+                        if !reads.is_latest(number) {
+                            return;
+                        }
                         let items: Vec<glib::BoxedAnyObject> = std::iter::once(None)
                             .chain(items.into_iter().map(Some))
                             .map(glib::BoxedAnyObject::new)
