@@ -44,9 +44,15 @@ impl Window {
             } else {
                 album_tracks.selection_mode()
             };
+        // Taken now, as the selection can be left while the menu is open:
+        // each change of the playing track leaves it
+        let in_queue_tracks = if selection {
+            queue.selected_tracks()
+        } else {
+            vec![track.clone()]
+        };
         let tracks = match (in_queue, selection) {
-            (true, true) => Tracks::InQueue(queue.selected_tracks()),
-            (true, false) => Tracks::InQueue(vec![track.clone()]),
+            (true, _) => Tracks::InQueue(in_queue_tracks.clone()),
             // A selection, or one track, never takes over from what the
             // queue follows, see `Window::taking_over()`
             (false, true) => Tracks::Shown(album_tracks.files(), None),
@@ -126,26 +132,24 @@ impl Window {
         }
 
         // On a selected track, it removes all the selected ones, like the
-        // button of selection mode; on another, only that one. It comes
-        // last, away from the pointer, as the menu opens under it
+        // button of selection mode, which it leaves; on another, only that
+        // one. It comes last, away from the pointer, as the menu opens
+        // under it
         if in_queue {
+            let several = in_queue_tracks.len() > 1;
             let remove = gio::SimpleAction::new("remove", None);
             remove.connect_activate(clone!(
                 #[weak(rename_to = win)]
                 self,
-                #[strong]
-                track,
                 move |_, _| {
+                    win.remove_tracks(&in_queue_tracks);
                     if selection {
-                        win.remove_selected_tracks();
-                    } else {
-                        win.remove_tracks(std::slice::from_ref(&track));
+                        win.set_queue_selection(false);
                     }
                 }
             ));
             actions.add_action(&remove);
 
-            let several = selection && queue.n_selected_tracks() > 1;
             let label = if several {
                 i18n("Remove Selected Tracks")
             } else {
