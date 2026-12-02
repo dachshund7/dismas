@@ -269,6 +269,7 @@ impl CoverImage {
     // Saves the cover as PNG; the file is written under a temporary name,
     // and renamed once it's complete, so that an interrupted write doesn't
     // leave a partial cover behind
+    #[cfg(test)]
     pub(crate) fn save_png(&self, path: &Path) -> Result<(), String> {
         let data = self.png_bytes()?;
         glib::file_set_contents(path, &data).map_err(|e| e.to_string())
@@ -278,10 +279,17 @@ impl CoverImage {
         self.has_alpha
     }
 
-    // Saves the cover as JPEG, like `save_png`. A photo takes a fraction of
-    // the room it takes as PNG, and of the time to read; JPEG has no
-    // transparency, so a cover with some can't be saved this way
+    // Saves the cover as JPEG, like `save_png`
+    #[cfg(test)]
     pub(crate) fn save_jpeg(&self, path: &Path) -> Result<(), String> {
+        let data = self.jpeg_bytes()?;
+        glib::file_set_contents(path, &data).map_err(|e| e.to_string())
+    }
+
+    // The cover encoded as JPEG. A photo takes a fraction of the room it
+    // takes as PNG, and of the time to read; JPEG has no transparency, so a
+    // cover with some can't be encoded this way
+    pub(crate) fn jpeg_bytes(&self) -> Result<Vec<u8>, String> {
         if self.has_alpha {
             return Err("JPEG can't keep the transparency of the cover".to_string());
         }
@@ -295,7 +303,7 @@ impl CoverImage {
                 image::ExtendedColorType::Rgb8,
             )
             .map_err(|e| e.to_string())?;
-        glib::file_set_contents(path, &data).map_err(|e| e.to_string())
+        Ok(data)
     }
 
     fn from_image(image: image::DynamicImage) -> Self {

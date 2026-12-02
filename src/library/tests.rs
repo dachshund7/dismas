@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::tag_date::{DateKind, TagDate, TagDates};
 
 use super::{
-    MusicFolder, Roots, ThumbnailSizes, ThumbnailUpdate, is_mbid, path_bytes, path_from_bytes,
-    shrink_thumbnail, thumbnail_name, thumbnail_size,
+    Made, MusicFolder, Roots, ThumbnailSizes, ThumbnailUpdate, is_mbid, path_bytes,
+    path_from_bytes, shrink_thumbnail, thumbnail_name, thumbnail_size,
 };
 
 pub(super) fn roots_of(paths: &[&Path]) -> Roots {
@@ -746,11 +746,15 @@ fn thumbnails_are_made_smaller_from_larger_ones() {
         .save(&png)
         .unwrap();
 
-    let made = shrink_thumbnail(&jpeg, &dir, "album", 480).unwrap();
+    let shrunk = |thumbnail: &Path, id| match shrink_thumbnail(thumbnail, &dir, id, 480) {
+        Some(Made::Thumbnail(made)) => made,
+        made => panic!("{made:?}"),
+    };
+    let made = shrunk(&jpeg, "album");
     assert_eq!(made, dir.join("album-480.jpg"));
     assert_eq!(image::image_dimensions(&made).unwrap(), (480, 240));
 
-    let made = shrink_thumbnail(&png, &dir, "other", 480).unwrap();
+    let made = shrunk(&png, "other");
     assert_eq!(made, dir.join("other-480-alpha.png"));
     assert_eq!(image::image_dimensions(&made).unwrap(), (480, 480));
 
@@ -764,6 +768,75 @@ fn thumbnails_are_made_smaller_from_larger_ones() {
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();
+}
+
+// A thumbnail that couldn't be written, as on a full disk, was kept as a
+// cover that can't be decoded, and an album with its cover in its tags
+// was never tried again
+#[test]
+fn a_thumbnail_that_could_not_be_written_is_made_at_the_next_scan() {
+    use lofty::{
+        id3::v2::Id3v2Tag,
+        picture::{MimeType, Picture, PictureType},
+        tag::Accessor,
+    };
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    let music = test_dir("unwritten-cover");
+    let covers = test_dir("unwritten-cover-thumbnails");
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    for album in ["One", "Two"] {
+        let track = music.join(album).join("1.wav");
+        std::fs::create_dir_all(track.parent().unwrap()).unwrap();
+        write_test_wav(&track, 1);
+        let mut tag = Id3v2Tag::new();
+        tag.set_album(album.into());
+        tag.set_artist("Artist".into());
+        tag.insert_picture(
+            Picture::unchecked(png.clone())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
+        write_test_id3v2(&track, &tag, false);
+    }
+    let sizes = ThumbnailSizes {
+        wanted: 240,
+        scale_2: 480,
+    };
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let thumbnails = |conn: &rusqlite::Connection| -> Vec<Option<String>> {
+        let mut stmt = conn.prepare("SELECT path FROM covers").unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let mut conn = test_db();
+
+    // A file where the cache's folder would be
+    std::fs::remove_dir_all(&covers).unwrap();
+    std::fs::write(&covers, b"").unwrap();
+    let (_, stale) = scan_roots(&mut conn, &roots, &sender).unwrap();
+    let made = super::update_covers(&mut conn, &covers, &stale, &[], sizes, &sender).unwrap();
+    assert_eq!(made.count, 0);
+    assert_eq!(thumbnails(&conn), []);
+
+    std::fs::remove_file(&covers).unwrap();
+    std::fs::create_dir_all(&covers).unwrap();
+    let (_, stale) = scan_roots(&mut conn, &roots, &sender).unwrap();
+    let made = super::update_covers(&mut conn, &covers, &stale, &[], sizes, &sender).unwrap();
+    let after = thumbnails(&conn);
+    std::fs::remove_dir_all(&music).unwrap();
+    std::fs::remove_dir_all(&covers).unwrap();
+    assert_eq!(made.count, 2);
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(Option::is_some), "{after:?}");
 }
 
 // A cover file added next to the tracks of an album makes the scan list

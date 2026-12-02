@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026  John Hamilton
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{self, AtomicBool},
+};
 
 use super::*;
 use crate::audio::{FolderCovers, folder_covers};
@@ -188,36 +191,50 @@ pub(super) fn update_covers(
         // them again, as when the grid shows them larger, takes a while: a
         // few are made at a time, which goes faster, as for the loader.
         // Making them smaller takes a fraction of that. They're written in
-        // this thread, which has the transaction
+        // this thread, which has the transaction. Once a thumbnail can't be
+        // written, the others are left for the next scan, rather than
+        // decoding every cover to write none
+        let unwritable = AtomicBool::new(false);
         let make = |job: &CoverJob| {
-            utils::guarded(
+            if unwritable.load(atomic::Ordering::Relaxed) {
+                return Made::Unsaved;
+            }
+            let create = || create_thumbnail(&job.first_track, dir, &job.id, sizes.wanted);
+            let made = utils::guarded(
                 job.first_track.display(),
                 || match &job.larger {
-                    Some((thumbnail, size)) => shrink_thumbnail(thumbnail, dir, &job.id, *size)
-                        .or_else(|| create_thumbnail(&job.first_track, dir, &job.id, sizes.wanted)),
-                    None => create_thumbnail(&job.first_track, dir, &job.id, sizes.wanted),
+                    Some((thumbnail, size)) => {
+                        shrink_thumbnail(thumbnail, dir, &job.id, *size).unwrap_or_else(create)
+                    }
+                    None => create(),
                 },
-                || None,
-            )
+                || Made::NoCover,
+            );
+            if made == Made::Unsaved {
+                unwritable.store(true, atomic::Ordering::Relaxed);
+            }
+            made
         };
         let mut done = 0;
         utils::in_threads(&missing, utils::READING_THREADS, make, |i, made| {
             let job = &missing[i];
             done += 1;
             let _ = sender.try_send(ScanEvent::Covers(done, total));
-            made_covers.count += usize::from(made.is_some());
             if job.listed != Listed::No {
                 listed_albums.push((job.id.as_str(), job.listed));
             }
-            // A thumbnail that couldn't be made smaller is kept as it is
-            let cover = made
-                .as_deref()
-                .or_else(|| {
-                    job.larger
-                        .as_ref()
-                        .map(|(thumbnail, _)| thumbnail.as_path())
-                })
-                .map(|path| path.to_string_lossy().to_string());
+            let cover = match made {
+                Made::Thumbnail(path) => {
+                    made_covers.count += 1;
+                    Some(path)
+                }
+                // A thumbnail that couldn't be made smaller is kept as it is
+                Made::NoCover => job.larger.as_ref().map(|(thumbnail, _)| thumbnail.clone()),
+                // The album's row stays as it was, or missing, so that the
+                // next scan makes it again
+                Made::Unsaved => return Ok(()),
+            };
+            let cover = cover.map(|path| path.to_string_lossy().to_string());
             upsert.execute(params![job.id, cover, job.cover_files])?;
             Ok::<_, rusqlite::Error>(())
         })?;
@@ -538,42 +555,71 @@ fn cover_file_newer<'a>(mut files: impl Iterator<Item = &'a CoverFile>, thumbnai
 
 // Makes the thumbnail of an album in `dir`, from the cover of its first
 // track, and returns its path
-fn create_thumbnail(track: &Path, dir: &Path, album_id: &str, size: u32) -> Option<PathBuf> {
-    let track = cue_sheet::audio_path(track)?;
+fn create_thumbnail(track: &Path, dir: &Path, album_id: &str, size: u32) -> Made {
+    let Some(track) = cue_sheet::audio_path(track) else {
+        return Made::NoCover;
+    };
     let track = track.as_path();
-    let tags = read_file_tags(track, ReadOptions::ALL)?;
+    let Some(tags) = read_file_tags(track, ReadOptions::ALL) else {
+        return Made::NoCover;
+    };
     // A file without tags can still have a cover file next to it
-    let image = CoverCache::load_cover(&tags.tag, track.parent(), size)?;
-    save_thumbnail(&image, dir, album_id, size)
+    match CoverCache::load_cover(&tags.tag, track.parent(), size) {
+        Some(image) => save_thumbnail(&image, dir, album_id, size),
+        None => Made::NoCover,
+    }
+}
+
+// What making the thumbnail of an album gave
+#[derive(Debug, PartialEq)]
+pub(super) enum Made {
+    Thumbnail(PathBuf),
+    // No cover, or one that couldn't be decoded, which the album keeps a
+    // row without a path for, so that it's tried again only when it
+    // changes, see `update_covers()`
+    NoCover,
+    // A cover whose thumbnail couldn't be written, as on a full disk, which
+    // the next scan tries again
+    Unsaved,
 }
 
 // Makes a smaller thumbnail of an album from a larger one, made while the
 // covers were zoomed in, and returns its path. The larger one is read in the
 // process (`CoverImage::open_thumbnail`), which takes a fraction of the time
 // that decoding the cover again in the sandbox would
+// None if the larger one can't be read
 pub(super) fn shrink_thumbnail(
     thumbnail: &Path,
     dir: &Path,
     album_id: &str,
     size: u32,
-) -> Option<PathBuf> {
+) -> Option<Made> {
     let image = CoverImage::open_thumbnail(thumbnail)?.thumbnail(size)?;
-    save_thumbnail(&image, dir, album_id, size)
+    Some(save_thumbnail(&image, dir, album_id, size))
 }
 
-fn save_thumbnail(image: &CoverImage, dir: &Path, album_id: &str, size: u32) -> Option<PathBuf> {
+// The file is written under a temporary name, and renamed once it's
+// complete, so that an interrupted write doesn't leave a partial cover
+// behind
+fn save_thumbnail(image: &CoverImage, dir: &Path, album_id: &str, size: u32) -> Made {
     let dest = dir.join(thumbnail_name(album_id, size, image.has_alpha()));
-    let saved = if image.has_alpha() {
-        image.save_png(&dest)
+    let encoded = if image.has_alpha() {
+        image.png_bytes()
     } else {
-        image.save_jpeg(&dest)
+        image.jpeg_bytes()
     };
-
-    match saved {
-        Ok(_) => Some(dest),
+    let data = match encoded {
+        Ok(data) => data,
+        Err(e) => {
+            warn!("Unable to encode album cover {dest:?}: {e}");
+            return Made::NoCover;
+        }
+    };
+    match glib::file_set_contents(&dest, &data) {
+        Ok(()) => Made::Thumbnail(dest),
         Err(e) => {
             warn!("Unable to save album cover {dest:?}: {e}");
-            None
+            Made::Unsaved
         }
     }
 }
