@@ -48,6 +48,7 @@ use glib::variant::FromVariant;
 use super::*;
 use crate::{
     library::Arrivals,
+    rule_files::{LoadError, SmartRule},
     search_query::{Mode, Query, SortBy},
 };
 
@@ -269,6 +270,12 @@ impl Followings {
             .and_then(Following::from_entry)
     }
 
+    // Whether a playlist follows something, also when this version can't
+    // read what
+    fn has(&self, playlist: &str) -> bool {
+        self.0.contains_key(playlist)
+    }
+
     fn set(&mut self, playlist: &str, following: Option<&Following>) {
         match following {
             Some(following) => self.0.insert(playlist.to_string(), following.entry()),
@@ -402,8 +409,9 @@ impl Offer {
 impl Window {
     pub(super) fn setup_following(&self) {
         // Marks left by a crash, as between a following that ended and the
-        // removal of its file
-        if self.following().is_none() {
+        // removal of its file; but not those of a following this version
+        // can't read, as one a newer Dismas started, which it keeps
+        if !Followings::load(&self.imp().settings).has("") {
             playlists::save_picked(&[]);
         }
         self.show_following();
@@ -749,14 +757,18 @@ impl Window {
     // each as it has, each with its smart playlist's name, see
     // `picked_among()`, or the one it follows, for a mark that has none. A
     // queue that follows nothing has no such file, see `stop_following()`
-    // and `setup_following()`
+    // and `setup_following()`. One whose following this version can't
+    // read keeps the marks with a name, as the queue is saved with those
+    // its tracks have, see `save_queue_picks()`
     fn mark_reloaded_picks(&self, tracks: &[Track]) {
         if !self.selected_playlist().is_empty() {
             return;
         }
-        let Some(following) = self.following() else {
+        let following = self.following();
+        if following.is_none() && !Followings::load(&self.imp().settings).has("") {
             return;
-        };
+        }
+        let followed = following.as_ref().map(|following| following.name.as_str());
         let picked: Vec<(String, String)> = playlists::load_picked()
             .into_iter()
             .map(|pick| (pick.file.uri().to_string(), pick.by))
@@ -767,7 +779,11 @@ impl Window {
         let uris: Vec<String> = tracks.iter().map(Track::uri).collect();
         for (track, by) in tracks.iter().zip(picked_among(&uris, &picked)) {
             match by {
-                Some("") => track.set_picked_by(following.name.as_str()),
+                Some("") => {
+                    if let Some(followed) = followed {
+                        track.set_picked_by(followed);
+                    }
+                }
                 Some(by) => track.set_picked_by(by),
                 None => {}
             }
@@ -836,13 +852,18 @@ impl Window {
 
     // A smart playlist was changed or deleted: the saved playlists that
     // followed it stop, unless its rule is the same, as the queue does,
-    // see `check_following()`. The ones that still follow
+    // see `check_following()`. The ones that still follow, without those
+    // whose rule can't be read now, which still follow, but take in nothing
     pub(super) fn check_playlist_followings(&self) -> Vec<(String, Following)> {
         Followings::load(&self.imp().settings)
             .of_playlists()
             .into_iter()
             .filter(|(playlist, following)| {
-                let rule = rule_files::load_query(&following.name);
+                let rule = match rule_now(&following.name) {
+                    RuleNow::Rule(query, _) => Some(*query),
+                    RuleNow::Gone => None,
+                    RuleNow::Unknown => return false,
+                };
                 let holds = following.holds(rule.as_ref(), false);
                 if !holds {
                     debug!("'{playlist}' no longer follows '{}'", following.name);
@@ -855,12 +876,15 @@ impl Window {
 
     // What the queue follows, once its smart playlist is checked to be there
     // with the same rule, see `Following::holds()`; if it isn't, the queue
-    // stops following it
+    // stops following it. None, but still following, while the rule can't
+    // be read, see `RuleNow::Unknown`
     pub(super) fn check_following(&self) -> Option<Following> {
         let following = self.following()?;
-        let rule = rule_files::load(&following.name).ok();
-        let query = rule.as_ref().and_then(|rule| rule.query().ok());
-        let endless = rule.as_ref().is_some_and(rule_files::SmartRule::is_endless);
+        let (query, endless) = match rule_now(&following.name) {
+            RuleNow::Rule(query, endless) => (Some(*query), endless),
+            RuleNow::Gone => (None, false),
+            RuleNow::Unknown => return None,
+        };
         if following.holds(query.as_ref(), endless) {
             return Some(following);
         }
@@ -1841,6 +1865,36 @@ fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
     toast
 }
 
+// A followed smart playlist's rule, as its file has it now, see
+// `rule_now()`
+#[derive(Debug, PartialEq)]
+enum RuleNow {
+    // The rule, and whether it's endless, see `SmartRule::is_endless()`
+    Rule(Box<Query>, bool),
+    // Deleted, or with a rule that can't be carried out, as one changed by
+    // hand: what followed it stops
+    Gone,
+    // In a newer syntax, which this version leaves as it is, or a file that
+    // can't be read now, as on a read error: what follows it still does,
+    // but takes in nothing meanwhile
+    Unknown,
+}
+
+fn rule_now(name: &str) -> RuleNow {
+    rule_now_of(rule_files::load(name))
+}
+
+fn rule_now_of(loaded: Result<SmartRule, LoadError>) -> RuleNow {
+    match loaded {
+        Ok(rule) => match rule.query() {
+            Ok(query) => RuleNow::Rule(Box::new(query), rule.is_endless()),
+            Err(_) => RuleNow::Gone,
+        },
+        Err(LoadError::Missing) => RuleNow::Gone,
+        Err(LoadError::Newer | LoadError::Unreadable) => RuleNow::Unknown,
+    }
+}
+
 // Whether a queue can follow a rule: not one with a limit, as a track that
 // came in would have to push another out, unless it's `endless`, which
 // takes more of its tracks before the queue runs out, see
@@ -2209,6 +2263,30 @@ mod tests {
         assert!(endless.holds(Some(&rule("composer:bach  limit:10 by:track")), true));
         assert!(!endless.holds(Some(&rule("composer:bach limit:10 by:track")), false));
         assert!(!endless.holds(Some(&rule("composer:bach limit:20 by:track")), true));
+    }
+
+    // A rule that can't be read now isn't one that's gone: a following of
+    // it is left as it is, as a newer Dismas may have written it
+    #[test]
+    fn only_a_rule_that_is_gone_ends_its_followings() {
+        let rule = |text: &str| Query::parse(text, Mode::Rule);
+        let bach = SmartRule::new(&rule("composer:bach by:track")).unwrap();
+        assert_eq!(
+            rule_now_of(Ok(bach)),
+            RuleNow::Rule(Box::new(rule("composer:bach by:track")), false)
+        );
+        let endless = SmartRule::new(&rule("composer:bach limit:10 by:track")).unwrap();
+        assert_eq!(
+            rule_now_of(Ok(endless.with_endless(true))),
+            RuleNow::Rule(Box::new(rule("composer:bach limit:10 by:track")), true)
+        );
+        // Edited by hand into one that can't be carried out, or deleted
+        let typo = SmartRule::of_text("composr:bach by:track");
+        assert_eq!(rule_now_of(Ok(typo)), RuleNow::Gone);
+        assert_eq!(rule_now_of(Err(LoadError::Missing)), RuleNow::Gone);
+        // In a newer syntax, or not read
+        assert_eq!(rule_now_of(Err(LoadError::Newer)), RuleNow::Unknown);
+        assert_eq!(rule_now_of(Err(LoadError::Unreadable)), RuleNow::Unknown);
     }
 
     #[test]

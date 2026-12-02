@@ -273,10 +273,11 @@ fn a_file_that_is_not_a_rule_is_unreadable() {
         Err(LoadError::Unreadable)
     );
 
-    // Not there, and names that would reach other files
-    assert_eq!(load_in(&dir, "Gone"), Err(LoadError::Unreadable));
-    assert_eq!(load_in(&dir, "../Full"), Err(LoadError::Unreadable));
-    assert_eq!(load_in(&dir, ""), Err(LoadError::Unreadable));
+    // Not there, and names that would reach other files, which no smart
+    // playlist has
+    assert_eq!(load_in(&dir, "Gone"), Err(LoadError::Missing));
+    assert_eq!(load_in(&dir, "../Full"), Err(LoadError::Missing));
+    assert_eq!(load_in(&dir, ""), Err(LoadError::Missing));
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -489,7 +490,7 @@ fn renaming_moves_the_file() {
     save_in(&dir, "Bach", &saved).unwrap();
     rename_in(&dir, "Bach", "Cantatas").unwrap();
     assert_eq!(load_in(&dir, "Cantatas"), Ok(saved.clone()));
-    assert_eq!(load_in(&dir, "Bach"), Err(LoadError::Unreadable));
+    assert_eq!(load_in(&dir, "Bach"), Err(LoadError::Missing));
 
     for bad in ["", "../x", "a/b", ".hidden"] {
         assert!(rename_in(&dir, "Cantatas", bad).is_err(), "{bad:?}");

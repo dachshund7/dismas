@@ -85,8 +85,10 @@ pub(crate) enum RuleError {
 // Why a smart playlist's file can't be used
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoadError {
-    // Not there, not a regular file, too big, not JSON, or without a rule
-    // in a syntax that's known
+    // Not there, or with a name that can't be a smart playlist's: it's gone
+    Missing,
+    // Not a regular file, too big, not JSON, or without a rule in a syntax
+    // that's known, or a read that failed
     Unreadable,
     // Written by a newer Dismas, in a syntax this one doesn't know; it's
     // left as it is
@@ -163,6 +165,17 @@ impl SmartRule {
     // it can be carried out
     pub(crate) fn problem(&self) -> Option<String> {
         problem_of(&Query::parse(&self.text, Mode::Rule))
+    }
+
+    // One whose file has `text`, as one edited by hand
+    #[cfg(test)]
+    pub(crate) fn of_text(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            description: None,
+            endless: false,
+            others: Map::new(),
+        }
     }
 }
 
@@ -283,20 +296,23 @@ pub(crate) fn load_query(name: &str) -> Option<Query> {
 }
 
 fn load_in(dir: &Path, name: &str) -> Result<SmartRule, LoadError> {
-    let path = path_in(dir, name).ok_or(LoadError::Unreadable)?;
+    let path = path_in(dir, name).ok_or(LoadError::Missing)?;
     let contents = match utils::read_up_to(&path, MAX_FILE_SIZE as u64) {
         Ok(Some(contents)) => contents,
         Ok(None) => {
             warn!("The smart playlist {path:?} is larger than {MAX_FILE_SIZE} bytes");
             return Err(LoadError::Unreadable);
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LoadError::Missing),
         Err(e) => {
             warn!("Unable to read the smart playlist {path:?}: {e}");
             return Err(LoadError::Unreadable);
         }
     };
     from_file_text(&contents).inspect_err(|e| match e {
-        LoadError::Unreadable => warn!("The smart playlist {path:?} has no rule that can be read"),
+        LoadError::Missing | LoadError::Unreadable => {
+            warn!("The smart playlist {path:?} has no rule that can be read");
+        }
         LoadError::Newer => warn!("The smart playlist {path:?} is in a newer syntax"),
     })
 }

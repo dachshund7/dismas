@@ -407,7 +407,10 @@ fn user_smart_row(listed: &rule_files::Listed) -> adw::ActionRow {
             Some(problem) => (problem, false, true),
         },
         Err(LoadError::Newer) => (i18n("Made by a newer version of Dismas"), false, false),
-        Err(LoadError::Unreadable) => (i18n("Unable to read the file"), false, false),
+        // Missing when it went since it was listed
+        Err(LoadError::Missing | LoadError::Unreadable) => {
+            (i18n("Unable to read the file"), false, false)
+        }
     };
     let row = adw::ActionRow::builder()
         // Names and rules can have characters that mean something in
