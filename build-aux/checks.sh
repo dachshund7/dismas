@@ -48,8 +48,10 @@ verbose=0
 tap=0
 
 # Helper functions
-# Sort to_sort in natural order.
+# Sort to_sort by the bytes of its strings, which doesn't depend on the
+# locale, as the order of "_", "-" and "/" would
 sort() {
+    local LC_ALL=C
     local size=${#to_sort[@]}
     local swapped=0;
 
@@ -113,7 +115,7 @@ run_rustfmt() {
             echo "Please fix the above issues, either manually or by running: cargo fmt --all"
             exit 1
         else
-            echo "not ok - rustfmt"
+            echo "not ok 1 - rustfmt"
         fi
     else
         if [[ $tap -eq 0 ]]; then
@@ -177,10 +179,12 @@ check_potfiles() {
     [ $tap -eq 0 ] && echo -e "$Checking po/POTFILES.in…"
 
     local ret=0
+    local potfiles=() ui_potfiles=() rs_potfiles=()
 
     # Check that files in POTFILES exist.
     while read -r line; do
         if [[ -n $line &&  ${line::1} != '#' ]]; then
+            potfiles+=("$line")
             if [[ ! -f $line ]]; then
                 echo -e "$error File '$line' in POTFILES does not exist"
                 ret=1
@@ -265,6 +269,7 @@ check_potfiles() {
             exit 1
         else
             echo "not ok 3 - missing translatable files in POTFILES.in"
+            return
         fi
     fi
 
