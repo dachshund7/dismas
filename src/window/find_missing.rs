@@ -113,8 +113,7 @@ impl Window {
                 Some((track, file))
             })
             .collect();
-        let mut uris = self.update_moved_tracks(found_tracks).await;
-        let found = uris.len();
+        let (mut uris, found) = self.update_moved_tracks(found_tracks).await;
         // Those back where they were keep their places in the files
         uris.retain(|uri, file| file.uri().as_str() != uri.as_str());
         if !uris.is_empty() {
@@ -387,7 +386,7 @@ impl Window {
             })
             .collect();
         if !moved_tracks.is_empty() {
-            let uris = self.update_moved_tracks(moved_tracks).await;
+            let (uris, _) = self.update_moved_tracks(moved_tracks).await;
             if !uris.is_empty() {
                 self.store_queue();
                 points(&selected, &uris);
@@ -422,13 +421,16 @@ impl Window {
     // Reads the new files of tracks that moved, and gives each track the
     // tags of its file, if the file gives one track, as it did before:
     // a file that a CUE sheet splits now stays missing. Returns the URIs
-    // the tracks had, with their new files
+    // the tracks had, with their new files, and how many tracks were found
     async fn update_moved_tracks(
         &self,
         moved: Vec<(Track, gio::File)>,
-    ) -> HashMap<String, gio::File> {
+    ) -> (HashMap<String, gio::File>, usize) {
         let receiver = load_tracks(moved.iter().map(|(_, file)| file.clone()).collect(), true);
         let mut uris = HashMap::new();
+        // The tracks, as `missing` counts them: a file in the queue twice
+        // is one URI
+        let mut n_found = 0;
         for (track, file) in moved {
             let Ok(data) = receiver.recv().await else {
                 break;
@@ -442,8 +444,9 @@ impl Window {
             uris.insert(track.uri(), file);
             track.update(data);
             self.show_updated_track(&track);
+            n_found += 1;
         }
-        uris
+        (uris, n_found)
     }
 }
 
