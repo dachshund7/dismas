@@ -50,6 +50,9 @@ mod imp {
         // The marked track, while a removal took it out of the queue, so that
         // the removal's Undo puts it back marked, see `remove_tracks()`
         pub(crate) removed_stop_after: glib::WeakRef<Track>,
+        // The tracks in the order they had before the last shuffle, until the
+        // queue is emptied for other tracks, see `unshuffle()`
+        pub(crate) before_shuffle: RefCell<Option<Vec<glib::WeakRef<Track>>>>,
     }
 
     #[glib::object_subclass]
@@ -67,6 +70,7 @@ mod imp {
                 generation: Cell::new(0),
                 stop_after: RefCell::default(),
                 removed_stop_after: glib::WeakRef::new(),
+                before_shuffle: RefCell::default(),
             }
         }
     }
@@ -437,6 +441,8 @@ impl Queue {
         rng: &mut (impl Rng + ?Sized),
     ) {
         let tracks = self.tracks();
+        let before: Vec<glib::WeakRef<Track>> = tracks.iter().map(ObjectExt::downgrade).collect();
+        self.imp().before_shuffle.replace(Some(before));
         let entries = shuffle_entries(&tracks, stats);
         let keep = keep.and_then(|keep| tracks.iter().position(|t| t == keep));
         let shuffled: Vec<Track> = shuffled_order(&entries, keep, now, rng)
@@ -545,9 +551,25 @@ impl Queue {
         true
     }
 
+    // Puts the tracks back in the order they had before they were shuffled,
+    // in a single change: the tracks themselves, when they were shuffled
+    // since the queue last had other tracks, so that each copy of a file
+    // goes back to its own place, as a shuffle puts the playing one first;
+    // otherwise, as after a restart, the order of `saved`, the URIs kept
+    // with the playlist
+    pub(crate) fn unshuffle(&self, saved: &[String]) {
+        match self.imp().before_shuffle.take() {
+            Some(before) => {
+                let before: Vec<Track> = before.iter().filter_map(glib::WeakRef::upgrade).collect();
+                self.restore_tracks(&before);
+            }
+            None => self.restore_order(saved),
+        }
+    }
+
     // Puts the tracks back in the order of the URIs saved before they were
     // shuffled, in a single change; see `restored_order()`
-    pub(crate) fn restore_order(&self, saved: &[String]) {
+    fn restore_order(&self, saved: &[String]) {
         let tracks = self.tracks();
         let uris: Vec<String> = tracks.iter().map(Track::uri).collect();
         self.put_in_order(&tracks, &restored_order(&uris, saved));
@@ -667,6 +689,7 @@ impl Queue {
     // selected, its tracks are others
     pub(crate) fn clear(&self) {
         self.forget_played_next();
+        self.imp().before_shuffle.take();
         let had_current = self.imp().current_pos.replace(None).is_some();
         self.imp().store.remove_all();
         self.notify_n_tracks();
@@ -1565,6 +1588,39 @@ mod tests {
             assert!(queue.sort(SortKey::Date(DateKind::Released)));
             assert_eq!(order(&queue, &tracks), [3, 0, 1, 2], "work: {work:?}");
         }
+    }
+
+    // [A, B, A'], two copies of a file, the second one playing and marked:
+    // a shuffle puts it first, and unshuffling puts it back in its place
+    #[test]
+    fn unshuffling_puts_each_copy_of_a_file_back() {
+        let a = || dated_track("X", 1, None, None, None);
+        for seed in 0..20 {
+            let t = vec![a(), dated_track("X", 2, None, None, None), a()];
+            assert_eq!(t[0].uri(), t[2].uri());
+            let saved: Vec<String> = t.iter().map(Track::uri).collect();
+            let queue = Queue::default();
+            queue.add_tracks(&t);
+            queue.set_current_track(Some(t[2].clone()));
+            queue.set_stop_after(Some(&t[2]));
+            queue.shuffle(Some(&t[2]), &HashMap::new(), 0, &mut seeded(seed));
+            queue.unshuffle(&saved);
+            assert_eq!(order(&queue, &t), [0, 1, 2]);
+            assert_eq!(queue.current_track_index(), Some(2));
+            assert_eq!(queue.mark_pos(), Some(2));
+        }
+    }
+
+    // Once the queue had other tracks, it goes by the URIs
+    #[test]
+    fn unshuffling_after_other_tracks_goes_by_the_uris() {
+        let (queue, t) = queue_of(3);
+        queue.shuffle(None, &HashMap::new(), 0, &mut seeded(1));
+        queue.clear();
+        queue.add_tracks(&t);
+        queue.unshuffle(&[]);
+        assert!(queue.imp().before_shuffle.borrow().is_none());
+        assert!(is_permutation(&order(&queue, &t), 3));
     }
 
     #[test]

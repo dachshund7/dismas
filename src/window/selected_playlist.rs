@@ -270,7 +270,7 @@ impl Window {
         match playlists::load_unshuffled(&name) {
             Some(files) => {
                 let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
-                player.queue().restore_order(&uris);
+                player.queue().unshuffle(&uris);
                 self.store_queue();
             }
             // There but unreadable: it's kept, and the shuffle button stays
