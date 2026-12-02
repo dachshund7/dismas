@@ -28,7 +28,9 @@ pub(crate) struct TagDate {
 
 impl TagDate {
     // The start of the date that `text` begins with, or None when it doesn't
-    // begin with a year of four digits
+    // begin with a year of four digits. Not the year 0, as the "0000" that
+    // some rippers write for no date: it would sort before every date, and
+    // GLib has no time in it, so a search couldn't find it
     pub(crate) fn parse(text: &str) -> Option<Self> {
         // The start of an interval
         let text = text.trim().split('/').next().unwrap_or_default();
@@ -37,14 +39,15 @@ impl TagDate {
             return None;
         }
         let mut date = TagDate {
-            year: year.parse().ok()?,
+            year: year.parse().ok().filter(|&year: &u16| year > 0)?,
             month: None,
             day: None,
         };
         // A month and a day only after dashes, of one or two digits, which
         // only a time can follow ("12T20:00", or "12 20:00"): a part with
         // anything else after its digits, "3x", is garbage, and the date
-        // ends before it
+        // ends before it. The library's fields keep the dates folded, as
+        // "12t20:00", see `FieldParts`, so the "T" is either case
         let Some(rest) = text[4..].strip_prefix('-') else {
             return Some(date);
         };
@@ -56,7 +59,7 @@ impl TagDate {
                 .unwrap_or(part.len());
             let (digits, after) = part.split_at(end);
             let whole =
-                (1..=2).contains(&end) && (after.is_empty() || after.starts_with(['T', ' ']));
+                (1..=2).contains(&end) && (after.is_empty() || after.starts_with(['T', 't', ' ']));
             whole.then(|| digits.parse::<u8>().ok()).flatten()
         };
         let Some(month) = number().filter(|m| (1..=12).contains(m)) else {
@@ -324,8 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn year_zero_is_no_date() {
+        assert_eq!(read("0000"), None);
+        assert_eq!(read("0000-00-00"), None);
+        assert_eq!(read("0000-03-12"), None);
+        assert_eq!(read("0001").as_deref(), Some("0001"));
+        let earliest = TagDates::earliest(
+            &[
+                TagDates::parse("", "0000", "", ""),
+                TagDates::parse("", "1972", "", ""),
+            ],
+            DateKind::Released,
+        );
+        assert_eq!(earliest.map(|date| date.year), Some(1972));
+    }
+
+    #[test]
     fn times_and_intervals_give_their_start() {
         assert_eq!(read("1965-03-12T20:00:00").as_deref(), Some("1965-03-12"));
+        // As the library's fields keep it, folded
+        assert_eq!(read("1965-03-12t20:00:00").as_deref(), Some("1965-03-12"));
         assert_eq!(read("1965-03-12 20:00").as_deref(), Some("1965-03-12"));
         assert_eq!(read("1937-11-08/1938-03-08").as_deref(), Some("1937-11-08"));
         assert_eq!(read("1937-11/1938-03").as_deref(), Some("1937-11"));

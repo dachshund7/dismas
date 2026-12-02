@@ -324,10 +324,33 @@ fn years_find_months_and_days() {
     assert!(finds("year:1960", &sessions));
     assert!(!finds("year:1961", &sessions));
     // Dates written loosely in the tags are found by what they have
-    for loose in ["yr\t2005-00-00\n", "yr\t2005-3\n", "yr\t2005-03-12T20:00\n"] {
+    for loose in ["yr\t2005-00-00\n", "yr\t2005-3\n", "yr\t2005-03-12t20:00\n"] {
         assert!(finds("year:2005", &track("", loose)), "{loose}");
     }
     assert!(finds("year:2005-03", &track("", "yr\t2005-3\n")));
+}
+
+// A date with a time, as iTunes and ID3v2.4 write them, is its day: the
+// fields keep it folded, with a "t" before the time
+#[test]
+fn a_date_with_a_time_is_its_day() {
+    let tag = "1986-11-04T10:00:00";
+    // As `FieldParts::encode()` writes it
+    let fields = format!("rd\t{}\n", crate::audio::normalize_search_text(tag));
+    assert_eq!(fields, "rd\t1986-11-04t10:00:00\n");
+    let candidate = track("", &fields);
+    for (text, found) in [
+        ("recorded:1986-11-04", true),
+        ("recorded:1986-11", true),
+        ("recorded:1986-11-20", false),
+        ("recorded:<1986-11-04", false),
+        ("recorded:>1986-11-04", false),
+        ("-recorded:1986-11-20", true),
+    ] {
+        let query = rule(text);
+        assert!(query.problems().is_empty(), "{text}");
+        assert_eq!(query.matches(&candidate, &NOW), found, "{text}");
+    }
 }
 
 #[test]

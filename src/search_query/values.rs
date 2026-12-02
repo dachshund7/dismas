@@ -703,7 +703,8 @@ mod tests {
         let (start, end) = tagged_span("1937-11-08/1938-03-08").unwrap();
         assert_eq!(start, period("1937-11-08").unwrap().0);
         assert_eq!(end, period("1938-03-09").unwrap().0);
-        assert_eq!(tagged_span("1986-11-04T10:00:00"), period("1986-11-04"));
+        // As the library's fields keep it, folded
+        assert_eq!(tagged_span("1986-11-04t10:00:00"), period("1986-11-04"));
         assert_eq!(tagged_span("1986"), period("1986"));
         assert!(tagged_span("unknown").is_none());
     }
