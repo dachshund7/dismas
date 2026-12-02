@@ -567,7 +567,8 @@ impl LibraryView {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, modifiers| {
-                if !modifiers.is_empty() {
+                // Caps Lock is among the modifiers, and changes nothing here
+                if !(modifiers & gtk::accelerator_get_default_mod_mask()).is_empty() {
                     return glib::Propagation::Proceed;
                 }
                 let up = match key {
