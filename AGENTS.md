@@ -76,6 +76,7 @@ Files in the music folders can be crafted and are scanned at every start, so a r
 - **A read that failed isn't an empty one.** A read whose result is pruned by, replaces something or is written over something returns a `Result` (as `playlists::read_names`), and the tidy-up is skipped on an error, as what it would delete may not be rebuilt. `Window::replace_queue_with` refuses an empty list, so nothing empties the queue for files the library no longer has.
 - GtkApplication exports the window's actions on the session bus, so an action that opens files or deletes data is installed on the class instead.
 - Settings are GSettings, shown in Preferences; the main menu only has actions.
+- The `@media` queries of a stylesheet loaded from Rust (a `CssProvider` added to the display) follow GTK's settings, which can differ from libadwaita's color scheme, so rules that depend on the scheme go in `style.css`, as the cover's colors do (`cover_theme::stylesheet`).
 - All file drops go to the one drop target on the drag overlay (`drag_overlay.rs`): on X11 a second target breaks the next drag.
 - Sizes come from measuring the content, not constants, and every page fits in 360 pixels.
 - GTK runs the application's accels before the focused widget sees the key, so a key that a focused widget uses too (Space, Home, End, Ctrl+A/C/Z…) is a shortcut in the window's capture or bubble phase instead (`setup_key_shortcuts`).

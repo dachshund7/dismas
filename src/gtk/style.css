@@ -33,8 +33,15 @@ image.cover-placeholder.small {
   background-clip: padding-box;
 }
 
+/* With "Match Cover Art", a cover with transparency is on the colors of the
+ * glow, and the cover casts a shadow of its own hue, rather than a grey one
+ * that looks muddy under a warm or bright cover; the shadow just under it
+ * stays dark */
 .main-window trackcover picture.cover {
-  background: linear-gradient(to bottom, var(--background-color-0), var(--background-color-1));
+  background: linear-gradient(to bottom, var(--cover-backing-0), var(--cover-backing-1));
+  box-shadow: 0px 1px 6px rgba(0,0,0,0.3),
+              0px 2px 12px color-mix(in srgb, var(--cover-shadow) 55%, transparent),
+              0px 6px 32px color-mix(in srgb, var(--cover-shadow) 36%, transparent);
 }
 
 trackdetails {
@@ -75,8 +82,9 @@ waveformview {
 }
 
 /* The color of the played bars of the waveform, see waveform_view.rs: the
- * accent color, like the filled part of the seek bar, white in fullscreen,
- * like the text there, and the color of the text in high contrast */
+ * accent color of text, which has the contrast on the window that thin bars
+ * need, white in fullscreen, like the text there, and the color of the text
+ * in high contrast */
 waveformview > played {
   color: var(--accent-color);
 }
@@ -514,81 +522,107 @@ dragoverlay {
   background-color: color-mix(in srgb, currentColor 15%, transparent);
 }
 
-.main-window {
-  --sidebar-bg-color: rgb(0 0 0 / 6%);
-  --sidebar-backdrop-color: rgb(0 0 0 / 3%);
-  --sidebar-shade-color: rgb(0 0 0 / 10%);
-  --sidebar-border-color: rgb(0 0 0 / 10%);
-
-  --scrollbar-outline-color: rgb(255 255 255 / 25%);
-
-  background: var(--cover-gradient);
-  transition-property: background;
-  transition-duration: 250ms;
-  transition-timing-function: ease;
+/* With "Match Cover Art", the colors of the cover, which cover_theme.rs
+ * defines on :root for both color schemes, at lightnesses that keep the
+ * text's contrast. They're taken for the scheme here, as libadwaita sets
+ * the scheme that the media queries of this stylesheet follow; those of the
+ * stylesheet that defines them would follow GTK's settings, which can be
+ * another */
+:root {
+  --cover-base: var(--cover-light-base);
+  --cover-sidebar-bg: var(--cover-light-sidebar-bg);
+  --cover-sidebar-backdrop: var(--cover-light-sidebar-backdrop);
+  --cover-sidebar-border: var(--cover-light-sidebar-border);
+  --cover-card-bg: var(--cover-light-card-bg);
+  --cover-shadow: var(--cover-light-shadow);
+  --cover-backing-0: var(--cover-light-backing-0);
+  --cover-backing-1: var(--cover-light-backing-1);
+  --cover-dialog-glow: var(--cover-light-dialog-glow);
+  --cover-accent-bg: var(--cover-light-accent-bg);
+  --cover-accent-fg: var(--cover-light-accent-fg);
+  --cover-accent: var(--cover-light-accent);
 }
 
-/* With "Match Cover Art", the colors of the cover only give the hue, and a
- * little of their chroma: the lightness follows the color scheme, so the
- * text keeps its contrast whatever the cover. The tints are defined where
- * the colors of the cover are, which is only while recoloring */
-.main-window,
-dialog.track-info.recolored {
-  --cover-tint-0: oklch(from var(--background-color-0) 0.94 min(c, 0.05) h);
-  --cover-tint-1: oklch(from var(--background-color-1) 0.94 min(c, 0.05) h);
-  --cover-tint-2: oklch(from var(--background-color-2) 0.94 min(c, 0.05) h);
-  --cover-gradient:
-    linear-gradient(127deg, oklch(from var(--cover-tint-0) l c h / 75%), oklch(from var(--cover-tint-0) l c h / 0%) 70.71%),
-    linear-gradient(217deg, oklch(from var(--cover-tint-1) l c h / 75%), oklch(from var(--cover-tint-1) l c h / 0%) 70.71%),
-    linear-gradient(336deg, oklch(from var(--cover-tint-2) l c h / 75%), oklch(from var(--cover-tint-2) l c h / 0%) 70.71%);
-}
-
+/* The colors of "Match Cover Art" in the dark scheme */
 @media (prefers-color-scheme: dark) {
-  .main-window,
-  dialog.track-info.recolored {
-    --cover-tint-0: oklch(from var(--background-color-0) 0.27 min(c, 0.06) h);
-    --cover-tint-1: oklch(from var(--background-color-1) 0.27 min(c, 0.06) h);
-    --cover-tint-2: oklch(from var(--background-color-2) 0.27 min(c, 0.06) h);
+  :root {
+    --cover-base: var(--cover-dark-base);
+    --cover-sidebar-bg: var(--cover-dark-sidebar-bg);
+    --cover-sidebar-backdrop: var(--cover-dark-sidebar-backdrop);
+    --cover-sidebar-border: var(--cover-dark-sidebar-border);
+    --cover-card-bg: var(--cover-dark-card-bg);
+    --cover-shadow: var(--cover-dark-shadow);
+    --cover-backing-0: var(--cover-dark-backing-0);
+    --cover-backing-1: var(--cover-dark-backing-1);
+    --cover-dialog-glow: var(--cover-dark-dialog-glow);
+    --cover-accent-bg: var(--cover-dark-accent-bg);
+    --cover-accent-fg: var(--cover-dark-accent-fg);
+    --cover-accent: var(--cover-dark-accent);
   }
 }
 
-/* The accent color is made from the most chromatic color of the cover, at
- * a lightness that white text can be read on, in both color schemes, like
- * the system's accent colors; it's only replaced when the cover has one
- * that isn't grey. The accent color of text is made from it again, as the
- * one defined on :root follows the accent color there */
-.main-window.cover-accent {
-  --accent-bg-color: oklch(from var(--cover-accent) 0.5 clamp(0.08, c, 0.14) h);
-  --accent-fg-color: white;
-  --accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));
+/* With "Match Cover Art", the window is a calm tint of the cover's main
+ * color, and the sidebar a deeper one */
+.main-window {
+  --sidebar-bg-color: var(--cover-sidebar-bg);
+  --sidebar-backdrop-color: var(--cover-sidebar-backdrop);
+  --sidebar-shade-color: rgb(0 0 0 / 10%);
+  --sidebar-border-color: var(--cover-sidebar-border);
+
+  --scrollbar-outline-color: rgb(255 255 255 / 25%);
+
+  background-color: var(--cover-base);
+  transition: background-color 350ms ease;
+}
+
+/* libadwaita fades the sidebar's color only as the window loses the focus,
+ * and here it changes with the cover too, as does its border, an inset
+ * shadow */
+.main-window .sidebar-pane {
+  transition: background-color 350ms ease, box-shadow 350ms ease;
 }
 
 /* Over the content, the sidebar of the collapsed split view has the colors
- * of the window, which would show through it otherwise */
+ * of the window rather than those of a sidebar, so it's given the cover's
+ * sidebar colors, as when it's beside the content */
 .main-window overlay-split-view.collapsed .playlist-pane {
-  background: var(--cover-gradient), var(--window-bg-color);
-  transition-property: background;
-  transition-duration: 250ms;
-  transition-timing-function: ease;
+  background-color: var(--cover-sidebar-bg);
+  transition: background-color 350ms ease;
+}
+
+.main-window overlay-split-view.collapsed .playlist-pane:backdrop {
+  background-color: var(--cover-sidebar-backdrop);
+}
+
+/* The accent color is made from the most chromatic color of the cover, at
+ * a lightness that white text can be read on, in both color schemes, and
+ * the accent color of text from it, with the contrast of text on each
+ * surface; they're only replaced when the cover has one that isn't grey,
+ * which it can have without a main color, as a grey photo with a red title */
+.cover-accent {
+  --accent-bg-color: var(--cover-accent-bg);
+  --accent-fg-color: var(--cover-accent-fg);
+  --accent-color: var(--cover-accent);
 }
 
 /* With "Match Cover Art", the colors of the window show through the
  * rows of the playlists, like through the cards of the track information */
 .main-window playlistspage {
-  --card-bg-color: color-mix(in srgb, var(--window-bg-color) 60%, transparent);
+  --card-bg-color: var(--cover-card-bg);
 }
 
-/* The track information dialog follows the colors of the cover; the
- * colors of the cover are defined on :root, so they are available outside
- * of the main window as well, and the dialog has tints of its own */
+/* The track information dialog follows the colors of the cover, which are
+ * defined on :root, so they are available outside of the main window as
+ * well: the window's tint, with a glow of the cover's main color at the top */
 dialog.track-info.recolored {
-  --card-bg-color: color-mix(in srgb, var(--dialog-bg-color) 60%, transparent);
+  --card-bg-color: var(--cover-card-bg);
 }
 
 dialog.track-info.recolored sheet {
-  background: var(--cover-gradient), var(--dialog-bg-color);
+  background: radial-gradient(ellipse farthest-side at top, var(--cover-dialog-glow), transparent),
+              var(--cover-base);
   transition-property: background;
-  transition-duration: 250ms;
+  transition-duration: 350ms;
   transition-timing-function: ease;
 }
 
@@ -684,10 +718,7 @@ volume > scale trough slider { opacity: 0; }
 
 @media (prefers-color-scheme: dark) {
   .main-window {
-    --sidebar-bg-color: rgb(255 255 255 / 5.5%);
-    --sidebar-backdrop-color: rgb(255 255 255 / 2.75%);
     --sidebar-shade-color: rgb(0 0 0 / 20%);
-    --sidebar-border-color: rgb(0 0 0 / 28%);
 
     --scrollbar-outline-color: rgb(0 0 0 / 25%);
   }

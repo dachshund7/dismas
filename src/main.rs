@@ -11,6 +11,7 @@ mod config;
 mod cover_backdrop;
 mod cover_image;
 mod cover_picture;
+mod cover_theme;
 mod cue_sheet;
 mod drag_overlay;
 mod fit_bin;

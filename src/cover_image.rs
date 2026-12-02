@@ -17,12 +17,13 @@
 
 use std::{io::Cursor, path::Path, time::Duration};
 
-use color_thief::{ColorFormat, get_palette};
 use gtk::{gdk, gdk::prelude::TextureExt, glib};
 use image::{
     ImageBuffer, ImageFormat, Pixel, Rgb, Rgba, codecs::jpeg::JpegEncoder, imageops::FilterType,
 };
 use log::warn;
+
+use crate::cover_theme::CoverTheme;
 
 // Larger images are refused rather than decoded; covers are usually no
 // more than a few thousand pixels wide
@@ -32,6 +33,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 // The quality of the covers saved as JPEG, high enough that the grid's
 // covers show no artifacts
 const JPEG_QUALITY: u8 = 90;
+
+// The colors of a cover are found from at most this many of its pixels on
+// each side, so that the work stays the same whatever the cover
+const SAMPLE_GRID: u32 = 48;
 
 // The blurred copy of the cover behind the player in fullscreen is made
 // small, and scaled up to fill the screen, which smooths it further; how
@@ -186,62 +191,40 @@ impl CoverImage {
         })
     }
 
-    // The main colors of the cover, for styling the UI
-    pub(crate) fn palette(&self) -> Option<Vec<gdk::RGBA>> {
-        let format = if self.has_alpha {
-            ColorFormat::Rgba
-        } else {
-            ColorFormat::Rgb
-        };
-        let palette = get_palette(&self.pixels, format, 5, 4).ok()?;
-
-        Some(
-            palette
-                .iter()
-                .map(|c| {
-                    gdk::RGBA::new(
-                        f32::from(c.r) / 255.0,
-                        f32::from(c.g) / 255.0,
-                        f32::from(c.b) / 255.0,
-                        1.0,
-                    )
-                })
-                .collect(),
-        )
+    // The colors that "Match Cover Art" takes from the cover
+    pub(crate) fn theme(&self) -> CoverTheme {
+        CoverTheme::from_samples(&self.samples())
     }
 
-    // How much of the cover each color of the palette covers: the share of
-    // the pixels the palette was made from (the opaque ones that aren't
-    // white) that are nearest to it, in RGB, where the palette was found
-    pub(crate) fn shares(&self, palette: &[gdk::RGBA]) -> Vec<f32> {
-        let colors: Vec<[f32; 3]> = palette
-            .iter()
-            .map(|c| [c.red() * 255.0, c.green() * 255.0, c.blue() * 255.0])
-            .collect();
-        let mut counts = vec![0_u32; colors.len()];
-
+    // The colors of the pixels on an even grid over the cover, at most
+    // `SAMPLE_GRID` on each side, each read as it is: a filter, as in
+    // `thumbnail`, would make up colors at the edges between others, and in
+    // halftones. The transparent pixels are left out; the white ones are
+    // counted apart by `cover_theme::clusters_of`, and the black ones make
+    // grey groups that take no role
+    pub(crate) fn samples(&self) -> Vec<[u8; 3]> {
         let bytes_per_pixel = if self.has_alpha { 4 } else { 3 };
-        for pixel in self.pixels.chunks_exact(bytes_per_pixel) {
-            let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
-            if pixel.get(3).is_some_and(|&a| a < 125) || (r > 250 && g > 250 && b > 250) {
-                continue;
-            }
-            let distance = |color: &[f32; 3]| {
-                (f32::from(r) - color[0]).powi(2)
-                    + (f32::from(g) - color[1]).powi(2)
-                    + (f32::from(b) - color[2]).powi(2)
-            };
-            let nearest = colors
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
-            if let Some((i, _)) = nearest {
-                counts[i] += 1;
+        let (columns, rows) = (self.width.min(SAMPLE_GRID), self.height.min(SAMPLE_GRID));
+        // The middle of each cell of the grid
+        let middle = |i: u32, n: u32, size: u32| {
+            ((2 * u64::from(i) + 1) * u64::from(size) / (2 * u64::from(n))) as usize
+        };
+        let mut samples = Vec::with_capacity(columns as usize * rows as usize);
+        for row in 0..rows {
+            let y = middle(row, rows, self.height);
+            for column in 0..columns {
+                let x = middle(column, columns, self.width);
+                let start = (y * self.width as usize + x) * bytes_per_pixel;
+                let Some(pixel) = self.pixels.get(start..start + bytes_per_pixel) else {
+                    continue;
+                };
+                if pixel.get(3).is_some_and(|&a| a < 125) {
+                    continue;
+                }
+                samples.push([pixel[0], pixel[1], pixel[2]]);
             }
         }
-
-        let total = counts.iter().sum::<u32>().max(1) as f32;
-        counts.iter().map(|&count| count as f32 / total).collect()
+        samples
     }
 
     // The cover encoded as PNG
@@ -500,59 +483,6 @@ fn size_within(width: u32, height: u32, max_size: u32) -> Option<(u32, u32)> {
     })
 }
 
-// Colors less chromatic than this, in OKLCH, look grey; a cover with only
-// such colors keeps the system's accent color
-const MIN_ACCENT_CHROMA: f32 = 0.04;
-
-// How much the share of the cover counts against the chroma, in choosing
-// the accent color: a color that covers a sixteenth as much of the cover as
-// another has to be twice as chromatic to win over it. Tuned on the covers
-// of a library with `print_palettes` (`audio/cover_cache.rs`): above 0.25,
-// a main color that's nearly grey won over a vivid title
-const ACCENT_SHARE_WEIGHT: f32 = 0.25;
-
-// The color of the palette that the accent color is made from, if any isn't
-// grey: the most chromatic one, with the chroma of each color counting
-// less the less of the cover it covers (`shares`, from `CoverImage::shares`),
-// so that a small detail, like a red streak on a purple painting, only wins
-// when it's much more chromatic. The stylesheet only keeps its hue and some
-// of its chroma, at a lightness that white text can be read on
-pub(crate) fn accent_color(palette: &[gdk::RGBA], shares: &[f32]) -> Option<gdk::RGBA> {
-    palette
-        .iter()
-        .zip(shares)
-        .map(|(color, share)| (oklch_chroma(color), share, color))
-        .filter(|(chroma, _, _)| *chroma >= MIN_ACCENT_CHROMA)
-        .map(|(chroma, share, color)| (chroma * share.powf(ACCENT_SHARE_WEIGHT), color))
-        .max_by(|(a, _), (b, _)| a.total_cmp(b))
-        .map(|(_, color)| *color)
-}
-
-// The chroma of an sRGB color in OKLCH: its distance from grey in OKLab
-pub(crate) fn oklch_chroma(color: &gdk::RGBA) -> f32 {
-    fn linear(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    let (r, g, b) = (
-        linear(color.red()),
-        linear(color.green()),
-        linear(color.blue()),
-    );
-
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-
-    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
-    let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-    a.hypot(b)
-}
-
 // Decodes the first frame of the image in the sandbox, as 8-bit RGB, or
 // RGBA if it has transparency
 fn decode_frame(data: glib::Bytes) -> Result<glycin::Frame, glycin::Error> {
@@ -604,154 +534,62 @@ where
 mod tests {
     use gtk::{gdk, glib, prelude::*};
 
-    use super::{
-        CoverImage, accent_color, area_downscale, area_weights, oklch_chroma, read_thumbnail,
-    };
+    use super::{CoverImage, area_downscale, area_weights, read_thumbnail};
 
-    fn rgb(hex: u32) -> gdk::RGBA {
-        let [_, r, g, b] = hex.to_be_bytes();
-        gdk::RGBA::new(
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-            1.0,
-        )
-    }
-
-    // The color the accent color is made from, for a palette and the share
-    // of the cover of each of its colors
-    fn accent(colors: &[(u32, f32)]) -> Option<u32> {
-        let palette: Vec<gdk::RGBA> = colors.iter().map(|&(hex, _)| rgb(hex)).collect();
-        let shares: Vec<f32> = colors.iter().map(|&(_, share)| share).collect();
-        let accent = accent_color(&palette, &shares)?;
-        colors
-            .iter()
-            .find(|&&(hex, _)| rgb(hex) == accent)
-            .map(|&(hex, _)| hex)
-    }
-
+    // The pixels are read on a grid, without the white and the
+    // transparent ones
     #[test]
-    fn chroma_is_measured_in_oklch() {
-        assert!(oklch_chroma(&rgb(0xffffff)) < 0.001);
-        assert!(oklch_chroma(&rgb(0x000000)) < 0.001);
-        assert!(oklch_chroma(&rgb(0x777777)) < 0.001);
-        // oklch(0.628 0.2577 29.23)
-        assert!((oklch_chroma(&rgb(0xff0000)) - 0.2577).abs() < 0.001);
-        // oklch(0.452 0.3132 264.05)
-        assert!((oklch_chroma(&rgb(0x0000ff)) - 0.3132).abs() < 0.001);
-    }
-
-    #[test]
-    fn grey_covers_have_no_accent_color() {
-        assert_eq!(
-            accent(&[(0x202020, 0.6), (0xd8d8d8, 0.3), (0x777779, 0.1)]),
-            None
-        );
-        assert_eq!(accent(&[]), None);
-    }
-
-    // The palettes below are those of real covers, with their shares, as
-    // `print_palettes` (`audio/cover_cache.rs`) prints them
-
-    #[test]
-    fn vivid_colors_win_over_muted_ones() {
-        // Bortnyansky's Sacred Concertos, Vol. 1 (Polyansky): the main
-        // color is red
-        let palette = [
-            (0xc83d2c, 0.589),
-            (0x0f578f, 0.249),
-            (0xdac8a2, 0.122),
-            (0x958da4, 0.040),
-        ];
-        assert_eq!(accent(&palette), Some(0xc83d2c));
-
-        // Borodin's Requiem (Geoffrey Simon): red lettering on pale green
-        let palette = [
-            (0xd2e0b0, 0.935),
-            (0xa51736, 0.027),
-            (0x6d8680, 0.035),
-            (0x647464, 0.003),
-        ];
-        assert_eq!(accent(&palette), Some(0xa51736));
-    }
-
-    // Colors that cover little of the cover only win when they're much more
-    // chromatic than the main ones
-    #[test]
-    fn small_details_dont_make_the_accent_color() {
-        // Brahms's Requiem (Bernius): a purple painting with red streaks
-        let palette = [
-            (0x6e3163, 0.913),
-            (0xd5cfd0, 0.045),
-            (0xcf5c64, 0.006),
-            (0xac84ac, 0.036),
-        ];
-        assert_eq!(accent(&palette), Some(0x6e3163));
-
-        // The Krasiński Codex: teal, with a narrow strip of deep red on the
-        // side, more chromatic than the teal
-        let palette = [
-            (0x2fa686, 0.802),
-            (0xae302f, 0.101),
-            (0xd3ab60, 0.058),
-            (0x94d491, 0.039),
-        ];
-        assert_eq!(accent(&palette), Some(0x2fa686));
-
-        // Bach's Goldberg Variations (Pietro De Maria): a grey photo with a
-        // gold title, and a speck of red, which comes before the gold in
-        // the palette
-        let palette = [
-            (0xadadad, 0.737),
-            (0x1e2429, 0.095),
-            (0x923e41, 0.005),
-            (0x897443, 0.163),
-        ];
-        assert_eq!(accent(&palette), Some(0x897443));
-    }
-
-    // color-thief orders its palette by the pixels of each color times the
-    // range of colors it stands for, so a small patch of many colors can
-    // come before a flat background that covers most of the cover
-    #[test]
-    fn shares_follow_the_pixels_rather_than_the_palette() {
-        let (width, height) = (100, 100);
+    fn colors_are_read_on_a_grid() {
+        let (width, height) = (200, 100);
         let pixels = (0..width * height)
             .flat_map(|i| {
                 let (x, y) = (i % width, i / width);
-                if y < 85 {
-                    // A teal background, with a little noise
-                    let noise = ((x * 7 + y * 13) % 3) as u8;
-                    [40 + noise, 150 + noise, 125 + noise]
-                } else {
-                    // A strip of many oranges and browns
-                    [
-                        150 + (x % 80) as u8,
-                        80 + ((x * 3 + y * 5) % 70) as u8,
-                        50 + ((x * 5) % 60) as u8,
-                    ]
+                match (x < 100, y < 50) {
+                    (true, true) => [255, 255, 255, 255],
+                    (true, false) => [200, 0, 0, 100],
+                    _ => [x as u8, y as u8, 7, 255],
                 }
             })
             .collect();
         let image = CoverImage {
             width,
             height,
-            has_alpha: false,
+            has_alpha: true,
             pixels,
         };
 
-        // The strip comes first in the palette, and is about as chromatic
-        // as the teal
-        let palette = image.palette().unwrap();
-        assert!(palette[0].red() > palette[0].green());
+        // The white pixels are read, the transparent ones aren't
+        let samples = image.samples();
+        assert_eq!(samples.len(), 48 * 48 * 3 / 4);
+        assert!(
+            samples
+                .iter()
+                .all(|&[r, _, b]| b == 255 || (r >= 100 && b == 7))
+        );
+        // The middle of the first cell, and of the first one on the right,
+        // and of the last
+        assert_eq!(samples.first(), Some(&[255, 255, 255]));
+        assert_eq!(samples.get(24), Some(&[102, 1, 7]));
+        assert_eq!(samples.last(), Some(&[197, 98, 7]));
 
-        // The teal covers most of the cover, and makes the accent color
-        let shares = image.shares(&palette);
-        let accent = accent_color(&palette, &shares).unwrap();
-        assert!(accent.green() > accent.red());
-        let teal = palette.iter().position(|color| *color == accent).unwrap();
-        assert!(shares[teal] > 0.8);
-        assert!((shares.iter().sum::<f32>() - 1.0).abs() < 0.001);
+        // A small cover has all its pixels read
+        let small = CoverImage {
+            width: 3,
+            height: 2,
+            has_alpha: false,
+            pixels: (0..18).collect(),
+        };
+        assert_eq!(
+            small.samples(),
+            [
+                [0, 1, 2],
+                [3, 4, 5],
+                [6, 7, 8],
+                [9, 10, 11],
+                [12, 13, 14],
+                [15, 16, 17]
+            ]
+        );
     }
 
     // A PNG with transparency, saved by us, and decoded again by the
@@ -788,7 +626,7 @@ mod tests {
                 .iter()
                 .all(|&[_, g, b, a]| (g, b, a) == (0, 255, 128))
         );
-        assert!(cover.palette().is_some());
+        assert!(cover.theme().primary.is_some());
 
         let texture = cover.into_texture();
         assert_eq!((texture.width(), texture.height()), (384, 192));

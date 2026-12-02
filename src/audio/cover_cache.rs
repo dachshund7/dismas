@@ -13,10 +13,7 @@ use gtk::{gdk, gio, glib};
 use log::{debug, warn};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    cover_image::{CoverImage, accent_color},
-    utils,
-};
+use crate::{cover_image::CoverImage, cover_theme::CoverTheme, utils};
 
 // The base cover size is 192px, but we need to account for HiDPI;
 // better to scale down when rendering on displays with a scaling
@@ -51,8 +48,7 @@ const COVER_SEARCH_TIME: Duration = Duration::from_secs(10);
 pub(crate) struct CoverArt {
     texture: gdk::Texture,
     row_texture: gdk::Texture,
-    palette: Vec<gdk::RGBA>,
-    accent: Option<gdk::RGBA>,
+    theme: CoverTheme,
     cache: Option<PathBuf>,
 }
 
@@ -65,13 +61,10 @@ impl CoverArt {
         self.row_texture.as_ref()
     }
 
-    pub(crate) fn palette(&self) -> &Vec<gdk::RGBA> {
-        self.palette.as_ref()
-    }
-
-    // The color the accent color is made from, if the cover isn't grey
-    pub(crate) fn accent(&self) -> Option<gdk::RGBA> {
-        self.accent
+    // The colors that "Match Cover Art" takes, which are none for a cover
+    // that's only greys
+    pub(crate) fn theme(&self) -> CoverTheme {
+        self.theme
     }
 
     pub(crate) fn cache(&self) -> Option<&PathBuf> {
@@ -275,10 +268,9 @@ impl CoverCache {
         slot.get_or_init(|| {
             debug!("Loading cover art for UUID: {uuid}");
             Self::load_cover(tag, path.parent(), COVER_SIZE).and_then(|image| {
-                // The color palette we use for styling the UI; we want
-                // both the texture and the palette
-                let palette = image.palette()?;
-                let accent = accent_color(&palette, &image.shares(&palette));
+                // The colors we use for styling the UI, which every cover
+                // has, though they're none for a grey one
+                let theme = image.theme();
                 // Cache the cover, so that the MPRIS controller can
                 // reference it later
                 let cache = cache_cover_art(&uuid, &image);
@@ -286,8 +278,7 @@ impl CoverCache {
                 Some(CoverArt {
                     texture: image.into_texture(),
                     row_texture,
-                    palette,
-                    accent,
+                    theme,
                     cache,
                 })
             })
@@ -483,7 +474,6 @@ mod tests {
     use gtk::{gdk, gio, glib, prelude::*};
 
     use super::{COVER_SIZE, CoverCache, first_within, read_cover_file, write_cover_file};
-    use crate::cover_image::{accent_color, oklch_chroma};
 
     // A crafted file can have a hundred pictures, each taking the whole
     // timeout of the sandbox
@@ -671,14 +661,25 @@ mod tests {
         assert!(cache.entries.contains_key("second"));
     }
 
-    // Prints the palette of the cover of each folder under DISMAS_COVERS_DIR,
-    // loaded like the app does, with the chroma and share of each color, and
-    // a star on the one the accent color is made from, to tune accent_color
-    // on real covers rather than on palettes picked by eye:
+    // Prints the colors of the cover of each folder under DISMAS_COVERS_DIR,
+    // loaded like the app does, to tune `cover_theme.rs` on real covers
+    // rather than on palettes picked by eye:
     //   DISMAS_COVERS_DIR=~/Music cargo test print_palettes -- --ignored --nocapture
+    // Each album has a line with its folder, then lines with:
+    // - the share of the cover that isn't white, then the groups of those
+    //   pixels, merged, with their OKLCH and share of them
+    // - the roles: P, the main color, S, the second, and A, the accent
+    // - for each color scheme, the window, the glow behind the cover, the
+    //   accent and the accent color of text, with the contrast of the text
+    //   on the first two (plain / dimmed), of white on the accent, and of
+    //   the accent color of text on the glow
     #[test]
     #[ignore]
     fn print_palettes() {
+        use crate::cover_theme::{
+            Oklch, ResolvedTheme, adwaita_text, blend, clusters_of, contrast_ratio, rgb,
+        };
+
         fn hex(color: &gdk::RGBA) -> String {
             let byte = |c: f32| (c * 255.0).round() as u8;
             format!(
@@ -688,9 +689,23 @@ mod tests {
                 byte(color.blue())
             )
         }
+        fn lch_hex(color: Option<Oklch>) -> String {
+            color.map_or("-".to_string(), |color| hex(&color.rgba(1.0)))
+        }
+        // The contrast of Adwaita's text on a surface, and of the dimmed text
+        fn text(bg: &gdk::RGBA, dark: bool) -> String {
+            let (fg, alpha) = adwaita_text(dark);
+            let bg = rgb(bg);
+            format!(
+                "{:.2}/{:.2}",
+                contrast_ratio(blend(fg, alpha, bg), bg),
+                contrast_ratio(blend(fg, alpha * 0.55, bg), bg)
+            )
+        }
 
         let root = std::env::var_os("DISMAS_COVERS_DIR").expect("DISMAS_COVERS_DIR is not set");
         let mut dirs = vec![PathBuf::from(root)];
+        let mut albums = 0;
         while let Some(dir) = dirs.pop() {
             let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
                 .into_iter()
@@ -717,21 +732,68 @@ mod tests {
             let Some(image) = CoverCache::load_cover(&tags.tag, Some(&dir), COVER_SIZE) else {
                 continue;
             };
-            let Some(palette) = image.palette() else {
-                continue;
-            };
+            albums += 1;
+            println!("{}", dir.display());
 
-            let shares = image.shares(&palette);
-            let accent = accent_color(&palette, &shares);
-            let colors: Vec<String> = palette
+            let (mut clusters, coverage) = clusters_of(&image.samples());
+            clusters.sort_by(|a, b| b.share.total_cmp(&a.share));
+            let groups: Vec<String> = clusters
                 .iter()
-                .zip(&shares)
-                .map(|(color, share)| {
-                    let star = if accent == Some(*color) { " *" } else { "" };
-                    format!("{} {:.3} {share:.3}{star}", hex(color), oklch_chroma(color))
+                .map(|cluster| {
+                    let lch = cluster.color.lch();
+                    format!(
+                        "{} {:.2} {:.3} {:3.0} {:.3}",
+                        hex(&lch.rgba(1.0)),
+                        lch.l,
+                        lch.c,
+                        lch.h,
+                        cluster.share
+                    )
                 })
                 .collect();
-            println!("{}\t{}", dir.display(), colors.join("\t"));
+            println!("  groups\t{:.3}\t{}", coverage, groups.join("\t"));
+
+            let theme = image.theme();
+            println!(
+                "  roles\tP {}\tS {}\tA {}",
+                lch_hex(theme.primary),
+                lch_hex(theme.secondary),
+                lch_hex(theme.accent)
+            );
+            for dark in [false, true] {
+                let resolved = ResolvedTheme::for_scheme(&theme, dark);
+                let mut line = vec![if dark { "  dark" } else { "  light" }.to_string()];
+                if let Some(surfaces) = &resolved.surfaces {
+                    line.push(format!(
+                        "base {} {}",
+                        hex(&surfaces.base),
+                        text(&surfaces.base, dark)
+                    ));
+                    line.push(format!(
+                        "glow {} {}",
+                        hex(&surfaces.stage[0]),
+                        text(&surfaces.stage[0], dark)
+                    ));
+                }
+                if let Some(accent) = &resolved.accent {
+                    line.push(format!(
+                        "accent {} {:.2}",
+                        hex(&accent.bg),
+                        contrast_ratio(rgb(&accent.fg), rgb(&accent.bg))
+                    ));
+                    let against = resolved.surfaces.map_or_else(
+                        || if dark { [0.133; 3] } else { [0.98; 3] },
+                        |surfaces| rgb(&surfaces.stage[0]),
+                    );
+                    line.push(format!(
+                        "text {} {:.2}",
+                        hex(&accent.standalone),
+                        contrast_ratio(rgb(&accent.standalone), against)
+                    ));
+                }
+                println!("{}", line.join("\t"));
+            }
         }
+        println!("{albums} albums");
     }
 }

@@ -129,55 +129,45 @@ impl Window {
         }
     }
 
+    // The colors of "Match Cover Art", see cover_theme.rs; they're made
+    // again when the track, the setting or high contrast change, but not
+    // the color scheme, as the stylesheet has the colors of both
     pub(super) fn update_style(&self, track: Option<&Track>) {
         let imp = self.imp();
 
         // In high contrast, the colors of the cover would only take some of
         // the contrast away
-        let palette = if !imp.settings.boolean("enable-recoloring")
+        let theme = if !imp.settings.boolean("enable-recoloring")
             || adw::StyleManager::default().is_high_contrast()
         {
             None
         } else {
-            track.and_then(Track::cover_palette)
-        };
-
-        // The accent color is only replaced when the cover has a color to
-        // make it from; the stylesheet's rule for it would make the accent
-        // color invalid without one, rather than keep the system's
-        let accent = palette.as_ref().and(track).and_then(Track::cover_accent);
-
-        let mut css = String::new();
-        if let Some(palette) = &palette {
-            css.push_str(":root {");
-            for (i, color) in palette.iter().enumerate() {
-                css.push_str(&format!("--background-color-{i}: {color};"));
-            }
-            for i in palette.len()..5 {
-                css.push_str(&format!("--background-color-{i}: var(--window-bg-color);"));
-            }
-            if let Some(accent) = accent {
-                css.push_str(&format!("--cover-accent: {accent};"));
-            }
-            css.push('}');
+            track.and_then(Track::cover_theme)
         }
+        .unwrap_or_default();
+
         // Loading a stylesheet restyles the whole window, so the colors of
         // the next track of the same album, which are the same, aren't
         // loaded again
+        let css = cover_theme::stylesheet(&theme);
         if *imp.provider_css.borrow() != css {
             imp.provider.load_from_string(&css);
             imp.provider_css.replace(css);
         }
 
-        set_css_class(&*imp.toast_overlay, "main-window", palette.is_some());
-        set_css_class(&*imp.toast_overlay, "cover-accent", accent.is_some());
+        // The window is only tinted with a main color, and the accent color
+        // only replaced with one of the cover's, which a cover can have
+        // without the other; a grey cover keeps the system's colors
+        let recolored = theme.primary.is_some();
+        set_css_class(&*imp.toast_overlay, "main-window", recolored);
+        set_css_class(&*imp.toast_overlay, "cover-accent", theme.accent.is_some());
 
         // An open track information dialog uses the same colors, which are
         // gone without a cover
         if let Some(dialog) = adw::prelude::AdwApplicationWindowExt::visible_dialog(self)
             .and_downcast::<TrackInfoDialog>()
         {
-            set_css_class(&dialog, "recolored", palette.is_some());
+            set_css_class(&dialog, "recolored", recolored);
         }
     }
 

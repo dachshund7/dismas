@@ -39,6 +39,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     audio::cover_cache::{AlbumCover, CoverArt, CoverCache},
+    cover_theme::CoverTheme,
     cue_sheet::{self, Claims, CueTrack, SplitSheet},
     i18n::{i18n, i18n_f},
     library::{Disc, folder_album_title, is_mbid},
@@ -446,12 +447,8 @@ impl TrackData {
         self.cover_art().map(CoverArt::row_texture)
     }
 
-    pub(crate) fn cover_palette(&self) -> Option<&Vec<gdk::RGBA>> {
-        self.cover_art().map(CoverArt::palette)
-    }
-
-    pub(crate) fn cover_accent(&self) -> Option<gdk::RGBA> {
-        self.cover_art().and_then(CoverArt::accent)
+    pub(crate) fn cover_theme(&self) -> Option<CoverTheme> {
+        self.cover_art().map(CoverArt::theme)
     }
 
     pub(crate) fn cover_cache(&self) -> Option<&PathBuf> {
@@ -932,12 +929,9 @@ impl Track {
         self.imp().data.borrow().details().clone()
     }
 
-    pub(crate) fn cover_palette(&self) -> Option<Vec<gdk::RGBA>> {
-        self.imp().data.borrow().cover_palette().cloned()
-    }
-
-    pub(crate) fn cover_accent(&self) -> Option<gdk::RGBA> {
-        self.imp().data.borrow().cover_accent()
+    // The colors that "Match Cover Art" takes, if the track has a cover
+    pub(crate) fn cover_theme(&self) -> Option<CoverTheme> {
+        self.imp().data.borrow().cover_theme()
     }
 
     pub(crate) fn cover_uuid(&self) -> Option<String> {

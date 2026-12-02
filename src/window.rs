@@ -52,6 +52,7 @@ use crate::{
     },
     config::APPLICATION_ID,
     cover_backdrop::CoverBackdrop,
+    cover_theme,
     drag_overlay::DragOverlay,
     i18n::{i18n, i18n_k, ni18n_f, ni18n_k},
     library::{self, Album, TrackFilter},
