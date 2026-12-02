@@ -33,6 +33,13 @@ use crate::{
 // reports, which can be from a little before it
 const BACK_TOLERANCE: Duration = Duration::from_millis(300);
 
+// The longest wait for the next line: the player reports the position
+// four times a second, and each report sets the wait again, so a longer
+// one would never end. A line hours away, or past the track's end, as an
+// LRC file's offset can put it, isn't waited for: GLib would wrap a wait
+// past 49 days to a short one
+const MAX_LINE_WAIT: Duration = Duration::from_secs(60);
+
 // How long the lines stay where the user scrolled them, before they follow
 // the music again
 const FOLLOW_PAUSE: Duration = Duration::from_secs(4);
@@ -549,8 +556,11 @@ impl LyricsView {
         let Some(at) = lyrics::next_change(&imp.lines.borrow(), position) else {
             return;
         };
+        let Some(wait) = line_wait(position, at) else {
+            return;
+        };
         let source = glib::timeout_add_local_once(
-            at - position,
+            wait,
             clone!(
                 #[weak(rename_to = view)]
                 self,
@@ -991,5 +1001,37 @@ impl LyricsView {
         self.set_current(Place::Line(line));
         let millis = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         self.emit_by_name::<()>("seek", &[&millis]);
+    }
+}
+
+// How long to wait at a position for the next line, at `at`, if it's soon
+// enough to be waited for, see `MAX_LINE_WAIT`
+fn line_wait(position: Duration, at: Duration) -> Option<Duration> {
+    at.checked_sub(position)
+        .filter(|wait| *wait <= MAX_LINE_WAIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{MAX_LINE_WAIT, line_wait};
+
+    #[test]
+    fn a_line_far_ahead_is_not_waited_for() {
+        let second = Duration::from_secs(1);
+        assert_eq!(line_wait(second, 3 * second), Some(2 * second));
+        assert_eq!(
+            line_wait(second, second + MAX_LINE_WAIT),
+            Some(MAX_LINE_WAIT)
+        );
+        assert_eq!(line_wait(second, 2 * second + MAX_LINE_WAIT), None);
+        // Past what GLib's milliseconds hold, as an LRC file's offset or a
+        // time of 71582 minutes gives
+        assert_eq!(
+            line_wait(Duration::ZERO, Duration::from_millis(1 << 32)),
+            None
+        );
+        assert_eq!(line_wait(3 * second, second), None);
     }
 }
