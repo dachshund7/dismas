@@ -22,11 +22,12 @@
 
 use std::{
     borrow::Cow,
-    cell::OnceCell,
+    cell::RefCell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -376,28 +377,60 @@ fn is_audio_file(path: &Path) -> bool {
     utils::is_audio_path(path) && path.is_file()
 }
 
-// The audio files in a folder
-fn audio_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_audio_file(path))
-        .collect()
+// The files of the folders that sheets are in, by their stems, lowercased,
+// see `resolve_file()`: listed once for all the sheets read together, as
+// a folder of many disc images has a sheet for each, and listed by name
+// only, as telling whether a file is an audio file takes a look at it
+#[derive(Default)]
+struct FolderFiles(RefCell<HashMap<PathBuf, Rc<FilesByStem>>>);
+
+type FilesByStem = HashMap<String, Vec<PathBuf>>;
+
+impl FolderFiles {
+    fn of(&self, dir: &Path) -> Rc<FilesByStem> {
+        let mut folders = self.0.borrow_mut();
+        let files = folders.entry(dir.to_path_buf()).or_insert_with(|| {
+            #[cfg(test)]
+            LISTED.set(LISTED.get() + 1);
+            let mut files = FilesByStem::new();
+            for path in std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+            {
+                if let Some(stem) = lowercase_stem(&path) {
+                    files.entry(stem).or_default().push(path);
+                }
+            }
+            Rc::new(files)
+        });
+        Rc::clone(files)
+    }
+}
+
+// The folders listed in this thread, for the tests
+#[cfg(test)]
+thread_local! {
+    static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn lowercase_stem(path: &Path) -> Option<String> {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().to_lowercase())
 }
 
 // The audio file that a sheet names. It's often not quite the one next to
 // it: rippers name the WAV file they wrote, which was compressed after,
 // e.g. "Album.wav" for "Album.flac", sometimes with the folder it was in on
-// Windows, and the files are renamed without the sheet. The audio files in
-// its folder are listed once for all the files a sheet names, in `listing`
+// Windows, and the files are renamed without the sheet. The files of its
+// folder are listed once, in `folders`, and only those of the stem looked
+// for are looked at
 fn resolve_file(
     sheet: &Path,
     name: &str,
     single_file: bool,
-    listing: &OnceCell<Vec<PathBuf>>,
+    folders: &FolderFiles,
 ) -> Option<PathBuf> {
     let dir = sheet.parent()?;
     let exact = dir.join(name);
@@ -410,19 +443,17 @@ fn resolve_file(
         return Some(in_dir);
     }
 
-    let files = listing.get_or_init(|| audio_files(dir));
-    let stem = |path: &Path| path.file_stem().map(|s| s.to_string_lossy().to_lowercase());
-    let named = stem(Path::new(base));
-    let mut candidates: Vec<&PathBuf> = files
-        .iter()
-        .filter(|file| named.is_some() && stem(file) == named)
-        .collect();
+    let files = folders.of(dir);
+    let audio_of = |stem: Option<String>| -> Vec<&PathBuf> {
+        stem.and_then(|stem| files.get(&stem))
+            .into_iter()
+            .flatten()
+            .filter(|file| is_audio_file(file))
+            .collect()
+    };
+    let mut candidates = audio_of(lowercase_stem(Path::new(base)));
     if candidates.is_empty() && single_file {
-        let sheet_stem = stem(sheet);
-        candidates = files
-            .iter()
-            .filter(|file| stem(file) == sheet_stem)
-            .collect();
+        candidates = audio_of(lowercase_stem(sheet));
     }
     candidates.sort();
     candidates.first().map(|file| (*file).clone())
@@ -442,19 +473,23 @@ pub(crate) struct SplitSheet {
 impl SplitSheet {
     // A ".cue" file
     pub(crate) fn read(path: &Path) -> Option<Self> {
+        Self::read_in(path, &FolderFiles::default())
+    }
+
+    // A ".cue" file, among others whose folders are listed in `folders`
+    fn read_in(path: &Path, folders: &FolderFiles) -> Option<Self> {
         let sheet = read_sheet(path)?;
         let single_file = sheet.files.len() == 1;
         // Only the files that tracks are in: a crafted sheet can name a
         // hundred thousand, and the library reads each sheet at each scan
         let used: HashSet<usize> = sheet.tracks.iter().filter_map(|track| track.file).collect();
-        let listing = OnceCell::new();
         let audio: Vec<Option<PathBuf>> = sheet
             .files
             .iter()
             .enumerate()
             .map(|(i, name)| {
                 used.contains(&i)
-                    .then(|| resolve_file(path, name, single_file, &listing))
+                    .then(|| resolve_file(path, name, single_file, folders))
                     .flatten()
             })
             .collect();
@@ -555,8 +590,9 @@ pub(crate) fn folder_sheets(dir: &Path) -> Vec<Arc<SplitSheet>> {
         .filter(|path| is_cue_path(path) && path.is_file())
         .collect();
     cues.sort_by(|a, b| cmp_names(a, b));
+    let folders = FolderFiles::default();
     cues.iter()
-        .filter_map(|cue| SplitSheet::read(cue))
+        .filter_map(|cue| SplitSheet::read_in(cue, &folders))
         .map(Arc::new)
         .collect()
 }
@@ -599,14 +635,15 @@ pub(crate) struct Claims {
 impl Claims {
     pub(crate) fn new<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
         let mut claims = Self::default();
+        let folders = FolderFiles::default();
         for path in paths {
             if !is_cue_path(path) || claims.sheets.contains_key(path) {
                 continue;
             }
             // A sheet that makes the reader panic is left out, rather than
             // keeping the others from splitting their files
-            let Some(sheet) = utils::guarded(path.display(), || SplitSheet::read(path), || None)
-            else {
+            let read = || SplitSheet::read_in(path, &folders);
+            let Some(sheet) = utils::guarded(path.display(), read, || None) else {
                 continue;
             };
             for audio in sheet.audio_files() {
@@ -997,6 +1034,35 @@ FILE "Elgar - Enigma Variations.wav" WAVE
         assert!(split.splits(&flac));
     }
 
+    // A folder of many disc images, each sheet naming a ".wav" file that
+    // was compressed: the folder was listed again, and each file in it
+    // looked at, for each sheet
+    #[test]
+    fn the_sheets_read_together_list_their_folder_once() {
+        let dir = std::env::temp_dir().join(format!("dismas-cue-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for disc in 1..=20 {
+            let sheet = dir.join(format!("Disc {disc}.cue"));
+            let name = format!("Elgar - Enigma Variations {disc}");
+            std::fs::write(&sheet, SHEET.replace("Elgar - Enigma Variations", &name)).unwrap();
+            std::fs::write(dir.join(format!("{}.FLAC", name.to_uppercase())), b"").unwrap();
+            std::fs::write(dir.join(format!("{name}.log")), b"").unwrap();
+            paths.push(sheet);
+        }
+
+        LISTED.set(0);
+        let claims = Claims::new(paths.iter().map(PathBuf::as_path));
+        let listed = LISTED.get();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(listed, 1);
+        for (disc, sheet) in (1..=20).zip(&paths) {
+            let flac = dir.join(format!("ELGAR - ENIGMA VARIATIONS {disc}.FLAC"));
+            assert_eq!(claims.sheet_of(&flac), Some(sheet.as_path()));
+            assert_eq!(claims.tracks_of(sheet).len(), 3);
+        }
+    }
+
     #[test]
     fn the_file_named_is_found_with_another_extension() {
         let dir = std::env::temp_dir().join(format!("dismas-cue-resolve-{}", std::process::id()));
@@ -1006,7 +1072,8 @@ FILE "Elgar - Enigma Variations.wav" WAVE
         let flac = dir.join("Elgar - Enigma Variations.flac");
         std::fs::write(&flac, b"").unwrap();
 
-        let resolve = |name, single_file| resolve_file(&sheet, name, single_file, &OnceCell::new());
+        let resolve =
+            |name, single_file| resolve_file(&sheet, name, single_file, &FolderFiles::default());
         let name = "Elgar - Enigma Variations.wav";
         assert_eq!(resolve(name, true), Some(flac.clone()));
         let windows = r"C:\Rips\Elgar - Enigma Variations.wav";
