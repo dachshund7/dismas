@@ -441,6 +441,10 @@ fn first_occurrences(numbers: Vec<catalogue::CatalogueNumber>) -> Vec<catalogue:
         .collect()
 }
 
+// How long the lines of a track's fields get: a track that credits every
+// player of an orchestra has hundreds of short ones
+const MAX_FIELDS_LEN: usize = 16 * MAX_SEARCHED_TEXT;
+
 // The lines, each value folded and written once per field
 #[derive(Default)]
 struct Lines {
@@ -461,8 +465,14 @@ impl Lines {
         // Only the start of a long value, as for the search text: the
         // library reads the fields of every track for each search with a
         // field, and the queue keeps a copy for each of its entries, so a
-        // crafted tag of megabytes would be kept and read whole
-        let value = normalize_search_text(text_start(value, MAX_SEARCHED_TEXT));
+        // crafted tag of megabytes would be kept and read whole. Cut again
+        // once folded, as the fold makes some characters longer; and only
+        // as many as `MAX_FIELDS_LEN` holds
+        if self.text.len() >= MAX_FIELDS_LEN {
+            return;
+        }
+        let mut value = normalize_search_text(text_start(value, MAX_SEARCHED_TEXT));
+        value.truncate(value.floor_char_boundary(MAX_SEARCHED_TEXT));
         if value.is_empty() {
             return;
         }
@@ -522,6 +532,40 @@ mod tests {
             .unwrap();
         assert_eq!(title, "e".repeat(MAX_SEARCHED_TEXT / 2));
         assert!(fields.len() < 2 * MAX_SEARCHED_TEXT);
+    }
+
+    // And all of a track's lines together, as a crafted tag can have
+    // thousands of values, and each line once it's folded, as the fold
+    // makes some characters longer
+    #[test]
+    fn the_fields_keep_the_start_of_many_values() {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::TrackTitle, "\u{fdfa}".repeat(5000));
+        for i in 0..1000 {
+            let genre = ItemValue::Text(format!("{i} {}", "g".repeat(1000)));
+            tag.push_unchecked(TagItem::new(ItemKey::Genre, genre));
+        }
+        let credits = TrackCredits::from_tag(&tag, &ExtraComments::default());
+        let fields = FieldParts {
+            tag: &tag,
+            credits: &credits,
+            performers: &credits.listed_performers(),
+            title: tag.title().as_deref(),
+            album: None,
+            format: None,
+            properties: None,
+        }
+        .encode();
+        let title = fields
+            .lines()
+            .find_map(|line| line.strip_prefix("ti\t"))
+            .unwrap();
+        assert!(title.len() <= MAX_SEARCHED_TEXT, "{} bytes", title.len());
+        assert!(
+            fields.len() <= MAX_FIELDS_LEN + MAX_SEARCHED_TEXT + 8,
+            "{} bytes",
+            fields.len()
+        );
     }
 
     #[test]

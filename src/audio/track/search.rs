@@ -121,7 +121,10 @@ pub(crate) fn search_key(
         folder_album.unwrap_or_default(),
     ]
     .join(" ");
-    normalize_search_text(&text)
+    // Cut again once folded, as the fold writes some characters as several
+    let mut key = normalize_search_text(text_start(&text, MAX_SEARCH_KEY));
+    key.truncate(key.floor_char_boundary(MAX_SEARCH_KEY));
+    key
 }
 
 // The text of the tags of a track that searching looks into: the text of
@@ -210,6 +213,12 @@ fn tag_search_text(tag: &Tag) -> String {
                 _ => Cow::Borrowed(text),
             })
         })
+        // As much as is kept, see `MAX_TAG_TEXT`, without reading the rest
+        .scan(0, |kept, text| {
+            let more = *kept < MAX_TAG_TEXT;
+            *kept += text.len();
+            more.then_some(text)
+        })
         .collect();
     let mut text = texts
         .iter()
@@ -219,7 +228,9 @@ fn tag_search_text(tag: &Tag) -> String {
         .filter(|word| !is_link(word))
         .join(" ");
 
-    let album_artist = tag.get_string(ItemKey::AlbumArtist);
+    let album_artist = tag
+        .get_string(ItemKey::AlbumArtist)
+        .map(|album_artist| text_start(album_artist, MAX_SEARCHED_TEXT));
     if let Some(album_artist) = album_artist {
         text.push(' ');
         text.push_str(&album_artist_search_text(tag, album_artist));
@@ -227,6 +238,7 @@ fn tag_search_text(tag: &Tag) -> String {
 
     if let Some(album) = tag.get_string(ItemKey::AlbumTitle) {
         text.push(' ');
+        let album = text_start(album, MAX_SEARCHED_TEXT);
         text.push_str(&album_title_search_text(album, album_artist));
     }
 
@@ -237,6 +249,13 @@ fn tag_search_text(tag: &Tag) -> String {
 // a crafted comment of megabytes, which the tracks of a CUE sheet would
 // each copy, isn't kept for every track
 pub(super) const MAX_SEARCHED_TEXT: usize = 16 * 1024;
+// And of all of them together, as a crafted tag can have thousands of
+// items; the album, the album artist and the names of the works come after
+// them, each cut on its own, so that they're searched whatever the others
+const MAX_TAG_TEXT: usize = 4 * MAX_SEARCHED_TEXT;
+// And of the search key made of it, see `search_key()`, as the fold makes
+// some characters longer, up to eleven times as long for U+FDFA
+const MAX_SEARCH_KEY: usize = 2 * MAX_TAG_TEXT;
 
 // The text up to `max` bytes, cut between characters
 pub(super) fn text_start(text: &str, max: usize) -> &str {
@@ -469,6 +488,43 @@ mod tests {
         assert!(text.len() < 16 * 1024 + 100);
         assert_eq!(text_start("éa", 1), "");
         assert_eq!(text_start("éa", 3), "éa");
+    }
+
+    // A crafted track's search text and key take the room of a few tags,
+    // whatever its tags: the album and the album artist are cut as the
+    // others are, all of them together too, and the key made of them once
+    // it's folded, which writes U+FDFA as 18 characters
+    #[test]
+    fn search_text_keeps_the_start_of_many_tags() {
+        use lofty::tag::{ItemValue, TagItem};
+
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::AlbumTitle, "a ".repeat(100_000));
+        tag.insert_text(ItemKey::AlbumArtist, "b ".repeat(100_000));
+        let text = tag_search_text(&tag);
+        assert!(
+            text.len() < 2 * MAX_SEARCHED_TEXT + 100,
+            "{} bytes",
+            text.len()
+        );
+
+        let mut tag = Tag::new(TagType::VorbisComments);
+        for _ in 0..1000 {
+            let comment = ItemValue::Text("c ".repeat(8000));
+            tag.push_unchecked(TagItem::new(ItemKey::Comment, comment));
+        }
+        tag.insert_text(ItemKey::AlbumTitle, "Album".to_string());
+        let text = track_search_text(&tag, &TrackCredits::default());
+        assert!(text.ends_with(" Album"));
+        assert!(
+            text.len() <= MAX_TAG_TEXT + MAX_SEARCHED_TEXT,
+            "{} bytes",
+            text.len()
+        );
+
+        let key = search_key(None, None, &"\u{fdfa}".repeat(MAX_TAG_TEXT / 3), None);
+        assert!(key.starts_with("صلى الله عليه وسلم"), "{}", &key[..20]);
+        assert!(key.len() <= MAX_SEARCH_KEY, "{} bytes", key.len());
     }
 
     #[test]

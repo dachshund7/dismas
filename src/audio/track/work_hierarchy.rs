@@ -539,6 +539,7 @@ impl WorkHierarchy {
             })
             .flatten()
             .unique()
+            .take(credits::MAX_CREDITS)
             .map(ToString::to_string)
             .collect()
     }
@@ -553,6 +554,7 @@ impl WorkHierarchy {
             .filter_map(|work| work.work_type.as_deref())
             .filter(|form| !form.trim().is_empty())
             .unique()
+            .take(credits::MAX_CREDITS)
             .map(ToString::to_string)
             .collect()
     }
@@ -564,6 +566,7 @@ impl WorkHierarchy {
             .iter()
             .flat_map(|segment| &segment.attributes)
             .unique()
+            .take(credits::MAX_CREDITS)
             .cloned()
             .collect()
     }
