@@ -15,7 +15,10 @@
         "--socket=pulseaudio",
         "--talk-name=org.kde.StatusNotifierWatcher",
         "--filesystem=xdg-music:ro",
-        "--filesystem=~/Music:ro"
+        "--filesystem=~/Music:ro",
+        "--env=G_MESSAGES_DEBUG=none",
+        "--env=RUST_BACKTRACE=1",
+        "--env=RUST_LOG=dismas=debug,glib=debug"
     ],
     "build-options" : {
         "append-path" : "/usr/lib/sdk/rust-stable/bin",
@@ -24,10 +27,7 @@
         ],
         "env" : {
             "CARGO_INCREMENTAL" : "0",
-            "CARGO_PROFILE_DEV_DEBUG" : "line-tables-only",
-            "G_MESSAGES_DEBUG" : "none",
-            "RUST_BACKTRACE" : "1",
-            "RUST_LOG" : "dismas=debug,glib=debug"
+            "CARGO_PROFILE_DEV_DEBUG" : "line-tables-only"
         }
     },
     "cleanup" : [
