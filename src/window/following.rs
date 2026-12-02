@@ -635,6 +635,7 @@ impl Window {
         // The same track can be current again, with tracks to come
         self.imp().topped_up_for.take();
         self.set_following(Some(following));
+        self.release_waiting_helping();
         self.take_arrivals();
     }
 
@@ -669,6 +670,7 @@ impl Window {
         self.dismiss_arrivals_toast();
         self.unmark_picks();
         playlists::save_picked(&[]);
+        self.release_waiting_helping();
     }
 
     // The queue's tracks, and those the Undo of a removal would put back,
@@ -1011,7 +1013,7 @@ impl Window {
         }
         imp.topped_up_for.replace(Some(uri));
         if let Some(following) = self.endless_following() {
-            self.top_up_queue(following, player.state().playing());
+            self.top_up_queue(following, Asked::of(player, player.state().playing()));
         }
     }
 
@@ -1035,7 +1037,7 @@ impl Window {
         };
         imp.topped_up_for
             .replace(player.queue().current().as_ref().map(Track::uri));
-        self.top_up_queue(following, true);
+        self.top_up_queue(following, Asked::of(player, true));
     }
 
     // Whether the queue can take more tracks of an endless smart playlist,
@@ -1081,9 +1083,9 @@ impl Window {
     // among those the queue doesn't have, see `library::rule_tracks_lacking()`,
     // and puts them at its end, as arrivals are, see `add_arrivals()`, and
     // never mixed in, as they're the rule's own helping. They play on if
-    // the queue ran out meanwhile while `playing`, or if Play waits for
-    // them, see `AudioPlayer::play_on()`
-    fn top_up_queue(&self, following: Following, playing: bool) {
+    // the queue ran out meanwhile while it played, see `Asked`, or if Play
+    // waits for them, see `AudioPlayer::play_on()`
+    fn top_up_queue(&self, following: Following, asked: Asked) {
         let imp = self.imp();
         imp.topping_up.set(true);
         let had: HashSet<PathBuf> = self
@@ -1117,7 +1119,7 @@ impl Window {
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
                     win.after_loads(move |win| {
-                        win.put_helping(following, tracks, playing, settles);
+                        win.put_helping(following, tracks, asked, settles);
                     });
                 });
             }
@@ -1128,9 +1130,9 @@ impl Window {
     // the endless smart playlist they were picked for, and is selected; a
     // helping that can't be put in is asked for again, once the queue is
     // selected and plays again, or now if Play waits for it. The music goes
-    // on if it ran out meanwhile, when it was `playing` as they were asked
-    // for, and not if they were asked for long after it ended, as for a
-    // track moved to another file. They come in while the library is
+    // on if it ran out meanwhile, when it played as they were `asked` for,
+    // or ran out since, and not if they were asked for long after it ended,
+    // as for a track moved to another file. They come in while the library is
     // scanned, or the renames are followed, rather than once that's over,
     // as the music could run out meanwhile: they leave out the units with
     // the files the queue has under their old paths, those that the scan
@@ -1145,7 +1147,7 @@ impl Window {
     // the files it left out. Each time, the player hears that the looking
     // is over, which plays on or starts over if Play waits, see
     // `AudioPlayer::no_more_tracks()`
-    fn put_helping(&self, read: Following, tracks: Vec<Track>, playing: bool, settles: u64) {
+    fn put_helping(&self, read: Following, tracks: Vec<Track>, asked: Asked, settles: u64) {
         let imp = self.imp();
         imp.topping_up.set(false);
         let player = self.player();
@@ -1167,14 +1169,14 @@ impl Window {
                 Some(PickAgain::OnceSettled) => {
                     debug!("Picking more tracks again once the library settles");
                     imp.topping_up.set(true);
-                    let put = move |win: &Self| win.put_helping(read, Vec::new(), playing, settles);
+                    let put = move |win: &Self| win.put_helping(read, Vec::new(), asked, settles);
                     imp.waiting_helping.replace(Some(Box::new(put)));
                     return;
                 }
                 Some(PickAgain::Now) => {
                     if let Some(following) = self.endless_following() {
                         debug!("Picking more tracks again, as the library changed meanwhile");
-                        self.top_up_queue(following, playing);
+                        self.top_up_queue(following, asked);
                         return;
                     }
                 }
@@ -1182,7 +1184,7 @@ impl Window {
             }
         }
         if put > 0 {
-            player.play_on(playing);
+            player.play_on(asked.playing(player));
         }
         // Also when only tracks that can't play came, which aren't next
         player.no_more_tracks();
@@ -1194,6 +1196,23 @@ impl Window {
     pub(super) fn put_waiting_helping(&self) {
         if let Some(put) = self.imp().waiting_helping.take() {
             self.after_loads(put);
+        }
+    }
+
+    // The same once the queue follows another smart playlist, or none: a
+    // helping that waits for the library would keep any other from being
+    // picked till then, see `topping_up`, also those of the endless smart
+    // playlist played since. Put now, it's for a following that's over,
+    // which gives way to what the queue follows now, if Play waits for it;
+    // or picked again, if an Undo put back the one it was for. Once the
+    // change that ended the following is over, as when it clears the queue
+    fn release_waiting_helping(&self) {
+        if self.imp().waiting_helping.borrow().is_some() {
+            glib::idle_add_local_once(clone!(
+                #[weak(rename_to = win)]
+                self,
+                move || win.put_waiting_helping()
+            ));
         }
     }
 
@@ -1863,6 +1882,32 @@ fn arrivals_toast(message: &str, button: &str, action: &str) -> adw::Toast {
     toast.set_button_label(Some(button));
     toast.set_action_name(Some(action));
     toast
+}
+
+// How the music stood as more tracks of an endless smart playlist were
+// asked for, see `Window::put_helping()`
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    // Whether it played
+    playing: bool,
+    // How many times the queue had run out, see `AudioPlayer::runs_out()`
+    runs_out: u64,
+}
+
+impl Asked {
+    fn of(player: &AudioPlayer, playing: bool) -> Self {
+        Self {
+            playing,
+            runs_out: player.runs_out(),
+        }
+    }
+
+    // Whether it played, or ran out since, as when Play was pressed on a
+    // paused last track after they were asked for, while the library was
+    // scanned: they play on as if they'd come in time
+    fn playing(self, player: &AudioPlayer) -> bool {
+        self.playing || player.runs_out() != self.runs_out
+    }
 }
 
 // A followed smart playlist's rule, as its file has it now, see

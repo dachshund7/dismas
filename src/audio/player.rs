@@ -392,6 +392,9 @@ pub(crate) struct AudioPlayer {
     settings: gio::Settings,
     // Whether the last track of the queue played to its end, and how
     ended: Cell<Ended>,
+    // How many times the music ran out at the end of the queue, see
+    // `runs_out()`
+    runs_out: Cell<u64>,
     // Whether the queue is selected and plays an endless smart playlist,
     // which picks more tracks when Play is pressed after it ended; set by
     // the window, see `Window::show_following()`
@@ -475,6 +478,7 @@ impl AudioPlayer {
             waveform_generator,
             settings,
             ended: Cell::new(Ended::No),
+            runs_out: Cell::new(0),
             tops_up: Cell::new(false),
             timer_track: RefCell::default(),
             listens: RefCell::default(),
@@ -844,6 +848,9 @@ impl AudioPlayer {
     // Called at each seek and track change: the controllers and the state
     // are only told when whether Play waits for tracks changes
     fn set_ended(&self, ended: Ended) {
+        if ended == Ended::RanOut {
+            self.runs_out.set(self.runs_out.get().wrapping_add(1));
+        }
         let waits = ended == Ended::PlayWaits;
         if (self.ended.replace(ended) == Ended::PlayWaits) == waits {
             return;
@@ -856,6 +863,13 @@ impl AudioPlayer {
         }
         // Last, as the window can answer at once, see `set_playback_state()`
         self.state.set_wants_tracks(waits);
+    }
+
+    // How many times the music ran out at the end of the queue while it
+    // played, for the window to tell whether it did since it asked for more
+    // tracks, see `play_on()`
+    pub(crate) fn runs_out(&self) -> u64 {
+        self.runs_out.get()
     }
 
     // Whether the queue plays an endless smart playlist, see `tops_up`
