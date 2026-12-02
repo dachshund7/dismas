@@ -471,10 +471,16 @@ impl Queue {
         rng: &mut (impl Rng + ?Sized),
     ) {
         let queue = self.tracks();
-        let from = self
+        let mut from = self
             .play_next_before(&[])
             .and_then(|first| queue.iter().position(|track| *track == first))
             .unwrap_or(queue.len());
+        // Not inside a work: the last track played next can be the first
+        // movement of a work whose other movements were there already, and
+        // the tracks to come are mixed by the units they start
+        while from > 0 && from < queue.len() && continues_work(&queue[from - 1], &queue[from]) {
+            from += 1;
+        }
         let stats = match now {
             Some(_) => {
                 let uris: Vec<String> =
@@ -1621,6 +1627,37 @@ mod tests {
         queue.unshuffle(&[]);
         assert!(queue.imp().before_shuffle.borrow().is_none());
         assert!(is_permutation(&order(&queue, &t), 3));
+    }
+
+    // Movements 2 and 3 of a work follow the current track, and Play Next
+    // puts movement 1 before them: a track that arrives never goes between
+    // movements 1 and 2
+    #[test]
+    fn mix_in_never_goes_inside_a_work() {
+        let movement = |n| Track::new(TrackData::movement_of("Suite", "release", n));
+        for seed in 0..100 {
+            let current = dated_track("C", 1, None, None, None);
+            let (m1, m2, m3) = (movement(1), movement(2), movement(3));
+            let other = dated_track("O", 1, None, None, None);
+            let queue = Queue::default();
+            queue.add_tracks(&[current.clone(), m2.clone(), m3, other]);
+            queue.set_current_track(Some(current));
+            let before = queue.play_next_before(std::slice::from_ref(&m1));
+            queue.insert_tracks(std::slice::from_ref(&m1), before.as_ref());
+            queue.mark_played_next(std::slice::from_ref(&m1));
+            assert!(continues_work(&m1, &m2));
+
+            let arriving = tagged_track("N", TrackCredits::default());
+            queue.mix_in(
+                std::slice::from_ref(&arriving),
+                |_| HashMap::new(),
+                None,
+                &mut seeded(seed),
+            );
+            let tracks = queue.tracks();
+            let at = tracks.iter().position(|track| *track == arriving);
+            assert!(at.is_some_and(|at| at > 3), "seed {seed}: at {at:?}");
+        }
     }
 
     #[test]
