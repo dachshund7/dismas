@@ -384,6 +384,15 @@ impl Window {
         ));
         self.disconnect_on_close(&style_manager, notify_high_contrast_id);
 
+        // The stylesheet has the colors of both color schemes, so only the
+        // glow behind the player, which is drawn, changes with the scheme
+        let notify_dark_id = style_manager.connect_dark_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.imp().player_backdrop.queue_draw()
+        ));
+        self.disconnect_on_close(&style_manager, notify_dark_id);
+
         self.connect_close_request(move |window| {
             window.save_window_state();
 

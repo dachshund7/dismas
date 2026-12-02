@@ -28,8 +28,11 @@ template $DismasWindow: Adw.ApplicationWindow {
             StackPage {
               name: "player";
 
-              // The blurred cover behind the player in fullscreen
+              // The glow of the cover's colors behind the player, centered
+              // on the cover, and the blurred cover in fullscreen
               child: $DismasCoverBackdrop player_backdrop {
+                anchor: track_cover;
+
                 child: Adw.ToolbarView {
                   [top]
                   // Fades out with the controls in zen mode and in fullscreen,

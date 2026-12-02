@@ -161,6 +161,7 @@ impl Window {
         let recolored = theme.primary.is_some();
         set_css_class(&*imp.toast_overlay, "main-window", recolored);
         set_css_class(&*imp.toast_overlay, "cover-accent", theme.accent.is_some());
+        imp.player_backdrop.set_stage_colors(theme.stage_colors());
 
         // An open track information dialog uses the same colors, which are
         // gone without a cover

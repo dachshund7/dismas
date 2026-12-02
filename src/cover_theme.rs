@@ -563,6 +563,17 @@ impl CoverTheme {
             accent,
         }
     }
+
+    // The colors of the glow behind the cover on the player, in each color
+    // scheme, if the cover has a main color
+    pub(crate) fn stage_colors(&self) -> Option<StageColors> {
+        let light = ResolvedTheme::for_scheme(self, false).surfaces?;
+        let dark = ResolvedTheme::for_scheme(self, true).surfaces?;
+        Some(StageColors {
+            light: light.stage,
+            dark: dark.stage,
+        })
+    }
 }
 
 // The groups of colors of a cover's pixels but the white ones, merged, and
@@ -579,6 +590,14 @@ pub(crate) fn clusters_of(samples: &[[u8; 3]]) -> (Vec<Cluster>, f32) {
         lab.len() as f32 / samples.len() as f32
     };
     (merge(kmeans(&lab)), coverage)
+}
+
+// The glow behind the cover on the player: the main color, and the second
+// one, in each color scheme
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StageColors {
+    pub(crate) light: [gdk::RGBA; 2],
+    pub(crate) dark: [gdk::RGBA; 2],
 }
 
 // The lightness of a surface, and the most chroma it takes
@@ -1121,6 +1140,7 @@ mod tests {
         assert_eq!(theme.primary, None);
         assert_eq!(theme.secondary, None);
         assert_eq!(nearest(&palette, theme.accent), Some(0xc02020));
+        assert_eq!(theme.stage_colors(), None);
 
         let brown = 0x795c50;
         assert!(vibrancy(Oklch::from_srgb(hex(brown))) > MIN_VIBRANCY);
@@ -1139,6 +1159,7 @@ mod tests {
         let greys: Vec<[u8; 3]> = (0..500).map(|i| [(i % 250) as u8; 3]).collect();
         assert_eq!(CoverTheme::from_samples(&greys), CoverTheme::default());
         assert_eq!(stylesheet(&CoverTheme::default()), "");
+        assert_eq!(CoverTheme::default().stage_colors(), None);
     }
 
     // A black and white photo with a small red detail keeps the window's
@@ -1154,6 +1175,7 @@ mod tests {
         let css = stylesheet(&theme);
         assert!(css.contains("--cover-light-accent-bg"));
         assert!(!css.contains("-base"));
+        assert_eq!(theme.stage_colors(), None);
     }
 
     // On a white cover with black type, a red logo is a third of the pixels
@@ -1394,5 +1416,10 @@ mod tests {
             assert!(light.contains(&format!("--cover-{name}: var(--cover-light-{name});")));
             assert!(dark.contains(&format!("--cover-{name}: var(--cover-dark-{name});")));
         }
+        assert_eq!(theme.stage_colors().unwrap().light.len(), 2);
+        assert_ne!(
+            theme.stage_colors().unwrap().light,
+            theme.stage_colors().unwrap().dark
+        );
     }
 }

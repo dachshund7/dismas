@@ -562,7 +562,9 @@ dragoverlay {
 }
 
 /* With "Match Cover Art", the window is a calm tint of the cover's main
- * color, and the sidebar a deeper one */
+ * color, and the sidebar a deeper one; the player also has a glow of the
+ * cover's colors (cover_backdrop.rs), which fades from one cover's to the
+ * next's as long as these do */
 .main-window {
   --sidebar-bg-color: var(--cover-sidebar-bg);
   --sidebar-backdrop-color: var(--cover-sidebar-backdrop);
