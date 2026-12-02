@@ -299,6 +299,9 @@ pub(crate) struct GstBackend {
     starting_at: Cell<gst::ClockTime>,
     // Whether the track plays once it's loaded
     play_requested: Cell<bool>,
+    // Whether the player last asked the track to play, rather than to pause
+    // or stop, for loading it again as it was, see `seek_to()`
+    playing: Cell<bool>,
     gapless: Arc<Mutex<Gapless>>,
 }
 
@@ -721,6 +724,7 @@ impl GstBackend {
             start_position: Cell::default(),
             starting_at: Cell::new(gst::ClockTime::ZERO),
             play_requested: Cell::default(),
+            playing: Cell::default(),
             gapless: Arc::default(),
         };
 
@@ -1056,6 +1060,25 @@ impl GstBackend {
 
     // The destination is from the start of the track
     fn seek_to(&self, destination: gst::ClockTime) -> Option<Duration> {
+        // Once the next file was handed over, the pipeline seeks in that
+        // file as soon as its stream starts, however far the sink is from
+        // there. The track is loaded again instead, to start at the
+        // destination, and the next file is handed over again at its end
+        let handed = {
+            let gapless = self.gapless();
+            gapless.current.clone().filter(|_| gapless.handed.is_some())
+        };
+        if let Some(current) = handed
+            && self.start_position.get().is_none()
+        {
+            let playing = self.playing.get();
+            self.set_track(Some(current));
+            self.start_position.set(Some(destination));
+            if playing {
+                self.play();
+            }
+            return Some(destination.into());
+        }
         if self.start_position.get().is_some() {
             self.start_position.set(Some(destination));
             Some(destination.into())
@@ -1084,6 +1107,7 @@ impl GstBackend {
     }
 
     pub(crate) fn play(&self) {
+        self.playing.set(true);
         let (start, loading) = {
             let gapless = self.gapless();
             let start = gapless
@@ -1133,6 +1157,7 @@ impl GstBackend {
     // stops. Such a track stays unloaded instead, or is loaded again if it
     // was starting, and starts where it would have once it plays
     pub(crate) fn pause(&self) {
+        self.playing.set(false);
         self.play_requested.set(false);
         // Not asked to play since it was loaded
         if self.start_position.get().is_some() {
@@ -1158,6 +1183,7 @@ impl GstBackend {
     // Loading the track again stops it too, and replaces a track that was
     // handed over, which playbin would keep instead
     pub(crate) fn stop(&self) {
+        self.playing.set(false);
         let current = self.gapless().current.clone();
         if current.is_some() {
             self.set_track(current);
@@ -1372,6 +1398,100 @@ mod tests {
         assert_eq!(
             backend.gst_player.uri().as_deref(),
             Some("file:///music/b.flac")
+        );
+    }
+
+    // Once the next file is handed over, a seek would go into it: the track
+    // is loaded again to start where the seek goes, paused if it was
+    #[test]
+    fn a_seek_after_the_hand_over_loads_the_track_again() {
+        let backend = backend();
+        backend.set_track(Some(file_source("file:///music/a.flac")));
+        // Asked to play, then paused, as `play()` and `pause()` leave it
+        backend.start_position.take();
+        backend.playing.set(false);
+        backend.gapless().handed = Some(file_source("file:///music/b.flac"));
+        let generation = backend.generation();
+
+        let shown = backend.seek_position(Duration::from_secs(5));
+        assert_eq!(shown, Some(Duration::from_secs(5)));
+        assert_eq!(
+            backend.gst_player.uri().as_deref(),
+            Some("file:///music/a.flac")
+        );
+        assert_ne!(backend.generation(), generation);
+        assert!(backend.gapless().handed.is_none());
+        assert_eq!(
+            backend.start_position.get(),
+            Some(gst::ClockTime::from_seconds(5))
+        );
+        assert!(!backend.play_requested.get());
+
+        // Without one handed over, a track that plays seeks as it is
+        backend.start_position.take();
+        assert_eq!(backend.seek_position(Duration::from_secs(7)), None);
+    }
+
+    // The sink plays the end of a file whose next one was handed over, and
+    // a seek goes back into it: the file plays on from there, rather than
+    // the next one, which is shorter than where the seek goes
+    #[test]
+    fn a_seek_after_the_hand_over_stays_in_the_track() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("wavparse").is_none() {
+            return;
+        }
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-handed-XXXXXX")).unwrap();
+        let whole = |name: &str, seconds| {
+            let path = dir.join(name);
+            crate::utils::write_test_wav(&path, seconds);
+            file_source(gio::File::for_path(&path).uri().as_str())
+        };
+        let (first, next) = (whole("first.wav", 5), whole("next.wav", 1));
+
+        let (sender, receiver) = async_channel::unbounded();
+        let backend: &GstBackend = Box::leak(Box::new(GstBackend::new(sender)));
+        let heard = backend.use_lagging_sink();
+        backend.set_track(Some(first.clone()));
+        // A file this small is read at once, before a hand-over is let be
+        // (`HAND_OVER_AFTER_LOAD`)
+        backend.gapless().loaded_at = Instant::now().checked_sub(Duration::from_secs(1));
+        backend.set_upcoming(Some(next), Vec::new());
+        backend.play();
+        // The player loads it once the backend says it's loaded
+        let pump = || {
+            while let Ok(action) = receiver.try_recv() {
+                if matches!(action, PlaybackAction::TrackLoaded) {
+                    backend.loaded();
+                }
+            }
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !backend.gapless().handed_at_filter {
+            assert!(Instant::now() < deadline, "nothing was handed over");
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        *heard.lock().unwrap() = Heard::default();
+        assert_eq!(
+            backend.seek_position(Duration::from_millis(500)),
+            Some(Duration::from_millis(500))
+        );
+        let seeked = Instant::now();
+        while seeked.elapsed() < Duration::from_millis(1500) {
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let heard = *heard.lock().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            heard.reached > gst::ClockTime::from_mseconds(1200),
+            "{heard:?}"
+        );
+        assert_eq!(
+            backend.gst_player.uri().as_deref(),
+            Some(first.uri.as_str())
         );
     }
 
