@@ -78,6 +78,37 @@ impl LibraryView {
         }
     }
 
+    // Unselects the albums the grid no longer shows. Typing a search
+    // leaves selection mode, but a composer or performer picked, the heart
+    // or a scan's new matches filter the grid without, and the bar's
+    // buttons would take only the albums still shown, none at all once
+    // all of them are hidden, while it counted them all. The covers of the
+    // Works page keep their own, see `open_work()`
+    pub(super) fn unselect_hidden(&self) {
+        let imp = self.imp();
+        if self.shows_works() || imp.selected.borrow().is_empty() {
+            return;
+        }
+        let shown: HashSet<SelectionKey> = self
+            .selectable_albums()
+            .iter()
+            .map(Album::selection_key)
+            .collect();
+        let mut selected = imp.selected.borrow_mut();
+        if selected.iter().all(|key| shown.contains(key)) {
+            return;
+        }
+        selected.retain(|key| shown.contains(key));
+        drop(selected);
+        if let Some(model) = imp.model.borrow().as_ref() {
+            for album in model.iter::<Album>().flatten() {
+                if album.selected() && !shown.contains(&album.selection_key()) {
+                    album.set_selected(false);
+                }
+            }
+        }
+    }
+
     pub(super) fn unselect_all(&self) {
         if let Some(model) = self.imp().model.borrow().as_ref() {
             for album in model.iter::<Album>().flatten() {

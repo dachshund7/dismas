@@ -20,14 +20,20 @@ impl Window {
             self.set_selected_playlist("");
         }
         // Or any other, e.g. outside the app, leaving its point and its
-        // order from before shuffling behind
-        let names = playlists::names();
-        ResumePoints::update(&self.imp().settings, |points| {
-            points.retain_playlists(&names);
-        });
-        playlists::retain_unshuffled(&names);
-        self.retain_kept_playlists(&names);
-        self.retain_playlist_followings(&names);
+        // order from before shuffling behind. A listing that failed isn't
+        // one without playlists, and their orders couldn't be made again:
+        // tidying up waits for the next start
+        match playlists::read_names() {
+            Ok(names) => {
+                ResumePoints::update(&self.imp().settings, |points| {
+                    points.retain_playlists(&names);
+                });
+                playlists::retain_unshuffled(&names);
+                self.retain_kept_playlists(&names);
+                self.retain_playlist_followings(&names);
+            }
+            Err(e) => log::warn!("Unable to list the playlists: {e}"),
+        }
         self.update_playlist_labels();
         self.update_playlists_menu();
     }
@@ -257,10 +263,19 @@ impl Window {
             return;
         }
 
-        if let Some(files) = playlists::load_unshuffled(&name) {
-            let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
-            player.queue().restore_order(&uris);
-            self.store_queue();
+        match playlists::load_unshuffled(&name) {
+            Some(files) => {
+                let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
+                player.queue().restore_order(&uris);
+                self.store_queue();
+            }
+            // There but unreadable: it's kept, and the shuffle button stays
+            // on, see `sync_queue_shuffled()`, as it couldn't be made again
+            None if playlists::is_shuffled(&name) => {
+                self.add_toast(i18n("Unable to read the order from before shuffling"));
+                return;
+            }
+            None => {}
         }
         // Only once the order is saved, so that a crash in between can't
         // lose it
@@ -398,6 +413,7 @@ impl Window {
             .unwrap_or_default();
         ReplacedQueue {
             toast: glib::WeakRef::new(),
+            loses: true,
             selected,
             queue,
             queue_unshuffled: playlists::load_unshuffled(""),
@@ -878,18 +894,20 @@ impl Window {
     pub(super) async fn export_playlist(&self, name: &str) {
         let read = name.to_string();
         self.export_tracks(&playlist_title(name), move || {
-            playlists::load(&read).unwrap_or_default()
+            playlists::load(&read).ok_or_else(|| playlists::unreadable_error(&read))
         })
         .await;
     }
 
     // Saves tracks as a playlist where the user picks, named `title`: a
     // playlist's, or those a smart playlist picked. `files` gives them, in
-    // the thread that writes them
+    // the thread that writes them, or the error that kept them from being
+    // read, which writes nothing: an empty playlist would take the place of
+    // the copy the user picked
     pub(super) async fn export_tracks(
         &self,
         title: &str,
-        files: impl FnOnce() -> Vec<gio::File> + Send + 'static,
+        files: impl FnOnce() -> Result<Vec<gio::File>, glib::Error> + Send + 'static,
     ) {
         let dialog = playlist_file_dialog(&i18n("Export the Playlist")).await;
         dialog.set_initial_name(Some(&format!("{title}.m3u8")));
@@ -906,7 +924,7 @@ impl Window {
         let export = {
             let path = path.clone();
             let options = playlists::ExportOptions::from_settings(&self.imp().settings);
-            gio::spawn_blocking(move || playlists::export(&files(), &path, &options)).await
+            gio::spawn_blocking(move || playlists::export(&files()?, &path, &options)).await
         };
         let Ok(export) = export else {
             return;
@@ -1030,6 +1048,10 @@ pub(super) async fn start_in_music_folder(dialog: &gtk::FileDialog) {
 // kept in the window, see `Window::add_replaced_toast()`
 pub(super) struct ReplacedQueue {
     pub(super) toast: glib::WeakRef<adw::Toast>,
+    // Whether the toast tells about it once tracks are read: they take the
+    // place of some of the queue's, or of the smart playlist it followed.
+    // Once none are, it always does, as the queue was emptied for them
+    pub(super) loses: bool,
     // The name of the playlist that was selected, empty for the queue
     selected: String,
     queue: Vec<gio::File>,
@@ -1102,6 +1124,7 @@ mod tests {
     fn replaced(queue: &[&str]) -> ReplacedQueue {
         ReplacedQueue {
             toast: glib::WeakRef::new(),
+            loses: true,
             selected: String::new(),
             queue: files(queue),
             queue_unshuffled: None,

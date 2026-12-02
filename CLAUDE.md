@@ -80,6 +80,7 @@ Files in the music folders can be crafted and are scanned at every start, so a r
 - Each widget is a Rust subclass (`src/*.rs`) with a Blueprint template (`src/gtk/*.blp`). **Adding a widget:** update the `.blp` list in `src/gtk/meson.build`, `src/dismas.gresource.xml` and `po/POTFILES.in` together.
 - `Window` is the coordinator: `window.rs` holds its template, properties and `win.*` actions, and its methods are split by area into `window/*.rs`. The album pages are `LibraryView` (`library_view/`).
 - **Playlists** (`playlists.rs`) are M3U8 files in `~/.local/share/dismas/`, one at a time loaded into the single `Queue`. Anything that adds or replaces tracks goes through `Window::after_loads`, or the tracks land in another playlist's file. Names go through `check_name` and `path_in`, as they also come over D-Bus.
+- **A read that failed isn't an empty one.** A read whose result is pruned by, replaces something or is written over something returns a `Result` (as `playlists::read_names`), and the tidy-up is skipped on an error, as what it would delete may not be rebuilt. `Window::replace_queue_with` refuses an empty list, so nothing empties the queue for files the library no longer has.
 - GtkApplication exports the window's actions on the session bus, so an action that opens files or deletes data is installed on the class instead.
 - Settings are GSettings, shown in Preferences; the main menu only has actions.
 - All file drops go to the one drop target on the drag overlay (`drag_overlay.rs`): on X11 a second target breaks the next drag.

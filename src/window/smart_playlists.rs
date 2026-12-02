@@ -187,7 +187,7 @@ impl Window {
         let picked = self.user_smart_playlist_files(name).await;
         if let Some(picked) = self.ok_or_toast(picked) {
             let files = picked.files;
-            self.export_tracks(name, move || files).await;
+            self.export_tracks(name, move || Ok(files)).await;
         }
     }
 

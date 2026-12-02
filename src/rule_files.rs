@@ -228,6 +228,10 @@ pub(crate) fn list() -> Vec<Listed> {
 
 fn list_in(dir: &Path) -> Vec<Listed> {
     playlists::sorted_names_in(dir, Kind::SmartPlaylist)
+        .unwrap_or_else(|e| {
+            warn!("Unable to list the smart playlists: {e}");
+            Vec::new()
+        })
         .into_iter()
         .map(|name| Listed {
             rule: load_in(dir, &name),
@@ -250,6 +254,7 @@ pub(crate) fn stamps() -> Option<Stamps> {
 
 fn stamps_in(dir: &Path) -> Option<Stamps> {
     playlists::sorted_names_in(dir, Kind::SmartPlaylist)
+        .ok()?
         .into_iter()
         .map(|name| {
             let metadata = std::fs::metadata(path_in(dir, &name)?).ok()?;

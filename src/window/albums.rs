@@ -248,13 +248,19 @@ impl Window {
     // queue had tracks that these leave out, or followed a smart playlist
     // that they don't: a click on another track of the album that's playing
     // loses nothing, and the album's tracks are mostly clicked for that.
-    // Once no tracks are read, see `after_loads()`
+    // It also shows when none of them can be read, as the queue was emptied
+    // for them. Without files, as for an album the library no longer has,
+    // the queue stays. Once no tracks are read, see `after_loads()`
     pub(super) fn play_shown_tracks(
         &self,
         files: Vec<gio::File>,
         start: u32,
         following: Option<Following>,
     ) {
+        if files.is_empty() {
+            self.add_toast(i18n("No available track found"));
+            return;
+        }
         self.request_play();
         self.after_loads(move |win| {
             let loses_following = win.following().is_some_and(|kept| {
@@ -263,14 +269,17 @@ impl Window {
                     .is_none_or(|following| !following.same_as(&kept))
             });
             // With the queue selected, its tracks are the ones in the
-            // player, and the queue as it was is only read for an Undo that
-            // would show
+            // player. When the files have them all, it's read only if it
+            // has any, and that's at most as many as the files
+            let queue = win.player().queue().files();
             let keeps_queue = win.selected_playlist().is_empty()
                 && !loses_following
-                && !selected_playlist::loses_tracks(&win.player().queue().files(), &files);
-            let replaced = (!keeps_queue)
-                .then(|| win.replaced_queue())
-                .filter(|replaced| loses_following || replaced.loses_tracks(&files));
+                && !selected_playlist::loses_tracks(&queue, &files);
+            let replaced = (!keeps_queue || !queue.is_empty()).then(|| {
+                let mut replaced = win.replaced_queue();
+                replaced.loses = !keeps_queue && (loses_following || replaced.loses_tracks(&files));
+                replaced
+            });
             win.replace_queue_with(files, start, replaced, following);
         });
     }

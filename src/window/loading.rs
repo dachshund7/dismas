@@ -117,10 +117,16 @@ impl Window {
                 );
             }
             // Unreadable: adding tracks would replace the ones in its file.
-            // The queue is always there, so this doesn't loop
+            // The queue is always there, so this doesn't loop, unless the
+            // setting can't change, as when the system locks it: the
+            // playlist then can't be selected, and Dismas starts empty
             None if !name.is_empty() => {
                 self.set_selected_playlist("");
-                self.restore_playlist();
+                if self.selected_playlist().is_empty() {
+                    self.restore_playlist();
+                } else {
+                    self.end_startup();
+                }
             }
             _ => self.end_startup(),
         }
@@ -241,9 +247,16 @@ impl Window {
             QueueMode::Play(start) => queue.get(start as usize).cloned(),
             _ => None,
         };
-        let replacing = replaced.is_some();
+        // Once tracks are read, the toast about the replaced queue tells
+        // about them, see `ReplacedQueue::loses`
+        let replacing = replaced.as_ref().is_some_and(|replaced| replaced.loses);
         if queue.is_empty() {
-            self.add_toast(i18n("No available track found"));
+            // `replace_queue_with()` doesn't empty the queue for no files,
+            // but if it did, the Undo would still put it back
+            match replaced {
+                Some(replaced) => self.add_replaced_toast(0, replaced),
+                None => self.add_toast(i18n("No available track found")),
+            }
             self.end_startup();
             return;
         }
@@ -299,8 +312,10 @@ impl Window {
                 }
 
                 // Replacing tells about it even without tracks, as the
-                // queue was emptied already
-                if let Some(replaced) = replaced {
+                // queue was emptied already, and its Undo puts it back
+                if let Some(replaced) =
+                    replaced.filter(|replaced| replaced.loses || tracks.is_empty())
+                {
                     win.add_replaced_toast(tracks.len(), replaced);
                 } else if tracks.is_empty() {
                     win.add_toast(i18n("No tracks found"));
@@ -563,7 +578,8 @@ impl Window {
     // toast that follows has an Undo that puts it back. The queue stops
     // following what it followed, and follows `following` once they're in
     // it, if anything. It's called once no tracks are read, see
-    // `after_loads()`
+    // `after_loads()`. Without files, nothing is replaced: the queue isn't
+    // emptied for nothing, as an album the library no longer has would
     pub(super) fn replace_queue_with(
         &self,
         files: Vec<gio::File>,
@@ -571,6 +587,11 @@ impl Window {
         replaced: Option<ReplacedQueue>,
         following: Option<Following>,
     ) {
+        if files.is_empty() {
+            self.add_toast(i18n("No available track found"));
+            self.end_startup();
+            return;
+        }
         self.select_queue_to_play();
         self.clear_queue();
         self.show_playlist_view();
@@ -841,10 +862,22 @@ impl Window {
 
         // At startup, the selected playlist isn't loaded, and the files
         // take the place of the queue instead, which isn't shuffled anymore,
-        // nor follows a smart playlist
+        // nor follows a smart playlist. That's once some are found: without
+        // audio among them, as for a folder of documents, the playlist of
+        // the last session is opened as without files, rather than an empty
+        // queue that the next change would save over it
         if imp.starting.get() {
-            self.select_queue_to_play();
-            self.queue_started_over();
+            self.find_audio_files(files.to_vec(), |win, queue| {
+                if queue.is_empty() {
+                    win.add_toast(i18n("No available track found"));
+                    win.restore_playlist_on_startup();
+                    return;
+                }
+                win.select_queue_to_play();
+                win.queue_started_over();
+                win.load_into_queue(queue, QueueMode::Show, LoadOptions::default());
+            });
+            return;
         }
 
         self.add_files_to_queue(files.to_vec(), QueueMode::Show, None);

@@ -208,7 +208,7 @@ fn a_file_in_a_newer_syntax_is_left_alone() {
     }
     // It's listed, so that it can be deleted
     assert_eq!(
-        playlists::sorted_names_in(&dir, Kind::SmartPlaylist),
+        playlists::sorted_names_in(&dir, Kind::SmartPlaylist).unwrap(),
         ["Later"]
     );
 

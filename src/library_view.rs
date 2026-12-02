@@ -272,7 +272,9 @@ mod imp {
         pub(crate) works_revealed: Cell<u32>,
         // The selected albums, or on the Works page the covers of the open
         // work's recordings, see `Album::selection_key()`; a new search
-        // clears them, so they're all among the albums it shows
+        // clears them, and the albums a pick, the heart or a scan hides are
+        // unselected, see `unselect_hidden()`, so they're all among the
+        // albums shown, which are the ones the bar's buttons take
         pub(crate) selected: RefCell<HashSet<SelectionKey>>,
         // The ids of the albums marked as favorites
         pub(crate) favorite_albums: RefCell<BTreeSet<String>>,
@@ -1459,10 +1461,11 @@ impl LibraryView {
         imp.search_filter.replace(filter);
         imp.search_matches.replace(matches);
         self.update_match_counts();
-        self.update_selection();
         if let Some(filter) = self.imp().filter.borrow().as_ref() {
             filter.changed(gtk::FilterChange::Different);
         }
+        self.unselect_hidden();
+        self.update_selection();
         self.update_stack();
     }
 

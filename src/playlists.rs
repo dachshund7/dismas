@@ -138,37 +138,57 @@ pub(crate) fn invalid_name_error(name: &str) -> glib::Error {
     )
 }
 
-fn unreadable_error(name: &str) -> glib::Error {
+pub(crate) fn unreadable_error(name: &str) -> glib::Error {
     glib::Error::new(
         gio::IOErrorEnum::Failed,
         &format!("Unable to read the playlist {name:?}"),
     )
 }
 
-// The names of the saved playlists, in alphabetical order
+// The names of the saved playlists, in alphabetical order, to show them;
+// none when they can't be listed, which is logged. What tidies up after the
+// playlists that are gone goes by `read_names()` instead
 pub(crate) fn names() -> Vec<String> {
+    read_names().unwrap_or_else(|e| {
+        warn!("Unable to list the playlists: {e}");
+        Vec::new()
+    })
+}
+
+// The names of the saved playlists, in alphabetical order, or why they
+// couldn't be listed, as a listing that failed isn't one with no
+// playlists: what's kept for each would be deleted
+pub(crate) fn read_names() -> std::io::Result<Vec<String>> {
     sorted_names_in(&data_dir(), Kind::Playlist)
 }
 
 // The names of the files of a kind in a data dir, in alphabetical order
-pub(crate) fn sorted_names_in(dir: &Path, kind: Kind) -> Vec<String> {
-    let mut names = names_in(&dir.join("playlists"), kind);
+pub(crate) fn sorted_names_in(dir: &Path, kind: Kind) -> std::io::Result<Vec<String>> {
+    let mut names = names_in(&dir.join("playlists"), kind)?;
     names.sort_by_cached_key(|name| name.to_lowercase());
-    names
+    Ok(names)
 }
 
-// The names of the files of a kind in a directory
-fn names_in(dir: &Path, kind: Kind) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+// The names of the files of a kind in a directory, none if it isn't there.
+// An entry that can't be read fails the listing, as the names after it
+// would be missing from it
+fn names_in(dir: &Path, kind: Kind) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == kind.extension()))
-        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
-        .filter(|name| is_valid_name(name))
-        .collect()
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == kind.extension())
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            && is_valid_name(name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
 }
 
 // Whether a saved playlist has the name; a smart playlist's doesn't count,
@@ -343,7 +363,14 @@ pub(crate) fn retain_unshuffled(names: &[String]) {
 
 fn retain_unshuffled_in(dir: &Path, names: &[String]) {
     let unshuffled_dir = dir.join("unshuffled");
-    for name in names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {
+    let orders = match names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {
+        Ok(orders) => orders,
+        Err(e) => {
+            warn!("Unable to list the orders of the playlists before shuffling: {e}");
+            return;
+        }
+    };
+    for name in orders {
         if !names.contains(&name)
             && let Some(path) = path_in(&unshuffled_dir, &name)
             && let Err(e) = utils::remove_if_exists(&path)
@@ -2409,6 +2436,57 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // `Window::setup_playlists()` drops what's kept for the playlists that
+    // aren't listed, their orders from before shuffling among them: a
+    // listing that fails, for a moment, isn't one without playlists
+    #[test]
+    fn a_listing_that_fails_isnt_one_without_playlists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = shuffled_mix();
+        let playlists_dir = dir.join("playlists");
+        let set_mode = |mode| {
+            std::fs::set_permissions(&playlists_dir, std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        // EACCES here, EIO, ESTALE or EMFILE elsewhere
+        set_mode(0o000);
+        let listed = sorted_names_in(&dir, Kind::Playlist);
+        set_mode(0o700);
+        // Root lists the folder anyway
+        if listed.is_ok() && is_root() {
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        assert!(listed.is_err(), "{listed:?}");
+        assert_eq!(sorted_names_in(&dir, Kind::Playlist).unwrap(), ["Mix"]);
+
+        // While a data dir without the folder has none
+        let empty = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        assert_eq!(
+            sorted_names_in(&empty, Kind::Playlist).unwrap(),
+            Vec::<String>::new()
+        );
+
+        // The orders are only dropped by the names listed, and an order
+        // whose own listing fails stays
+        let unshuffled = dir.join("unshuffled").join("playlists");
+        let unshuffled_mix = path_in(&dir.join("unshuffled"), "Mix").unwrap();
+        std::fs::set_permissions(&unshuffled, std::fs::Permissions::from_mode(0o300)).unwrap();
+        retain_unshuffled_in(&dir, &[]);
+        std::fs::set_permissions(&unshuffled, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(unshuffled_mix.is_file());
+        retain_unshuffled_in(&dir, &["Mix".to_string()]);
+        assert!(unshuffled_mix.is_file());
+
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(empty).unwrap();
+    }
+
+    fn is_root() -> bool {
+        // SAFETY: geteuid has no preconditions
+        unsafe { libc::geteuid() == 0 }
+    }
+
     #[test]
     fn names_that_would_reach_other_files_have_none() {
         let dir = Path::new("/data");
@@ -2467,8 +2545,11 @@ mod tests {
         // smart playlist doesn't have
         assert!(exists_in(&dir, "Mix"));
         assert!(!exists_in(&dir, "Bach"));
-        assert_eq!(sorted_names_in(&dir, Kind::Playlist), ["Mix"]);
-        assert_eq!(sorted_names_in(&dir, Kind::SmartPlaylist), ["Bach"]);
+        assert_eq!(sorted_names_in(&dir, Kind::Playlist).unwrap(), ["Mix"]);
+        assert_eq!(
+            sorted_names_in(&dir, Kind::SmartPlaylist).unwrap(),
+            ["Bach"]
+        );
         // The queue isn't a smart playlist, and a smart playlist named
         // "queue" is one like any other
         assert_eq!(file_in(&dir, "", Kind::SmartPlaylist), None);
@@ -2481,7 +2562,10 @@ mod tests {
         // with each, and the playlist's file is still its own
         std::fs::write(file_in(&dir, "Mix", Kind::SmartPlaylist).unwrap(), "").unwrap();
         assert_eq!(name_taken_in(&dir, "Mix"), Some(Kind::Playlist));
-        assert_eq!(sorted_names_in(&dir, Kind::SmartPlaylist), ["Bach", "Mix"]);
+        assert_eq!(
+            sorted_names_in(&dir, Kind::SmartPlaylist).unwrap(),
+            ["Bach", "Mix"]
+        );
         assert_eq!(load_in(&dir, "Mix"), Some(Vec::new()));
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -2885,7 +2969,7 @@ mod tests {
              #EXTGRP:Händel #2\n/music/a.opus\n#EXTGRP:Bach\n/music/b.opus\n"
         );
         assert_eq!(marked(&load_picked_in(&dir)), marked(&picked));
-        assert!(names_in(&dir, Kind::Playlist).is_empty());
+        assert!(names_in(&dir, Kind::Playlist).unwrap().is_empty());
 
         // With none marked, the file goes
         save_picked_in(&dir, &[]);
