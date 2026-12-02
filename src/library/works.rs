@@ -397,15 +397,36 @@ pub(crate) struct WorkListings {
 }
 
 impl WorkListings {
-    // The keys of the works that are one with one of the `favorites`: the
-    // work each is listed under, or itself, and every work listed under
-    // that. A key of a work that isn't in the library is kept as it is
+    // The key of the work that the work of `key` is listed under, or else
+    // `key`: the work the Works page lists it as
+    pub(crate) fn head<'a>(&'a self, key: &'a str) -> &'a str {
+        self.under.get(key).map_or(key, String::as_str)
+    }
+
+    // The keys of the works that are one with the work of `key`: the work
+    // it's listed under, or itself, first, and every work listed under
+    // that, as `WorkInfo::keys()` gives them. A key of a work that isn't in
+    // the library is the only one
+    pub(crate) fn one_with(&self, key: &str) -> Vec<String> {
+        let head = self.head(key);
+        std::iter::once(head)
+            .chain(
+                self.listed
+                    .get(head)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    // The keys of the works that are one with one of the `favorites`, see
+    // `one_with()`
     pub(crate) fn widen(&self, favorites: &HashSet<String>) -> HashSet<String> {
         let mut widened = favorites.clone();
         for key in favorites {
-            let head = self.under.get(key).unwrap_or(key);
-            widened.insert(head.clone());
-            widened.extend(self.listed.get(head).into_iter().flatten().cloned());
+            widened.extend(self.one_with(key));
         }
         widened
     }

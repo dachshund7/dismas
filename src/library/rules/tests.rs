@@ -641,6 +641,144 @@ fn per_keeps_at_most_so_many_units_of_each_value() {
     );
 }
 
+// `per:work` counts every unit by its work: a recording by its work, and
+// a track or an album by its first track's. A unit that isn't part of a
+// work isn't counted
+#[test]
+fn per_work_counts_every_unit_by_its_work() {
+    let rows = [
+        Row::new("A", 1).movement("sonata", "1", "X"),
+        Row::new("A", 2).movement("sonata", "2", "X"),
+        Row::new("A", 3).movement("sonata", "3", "X"),
+        Row::new("B", 1),
+        Row::new("C", 1).movement("sonata", "1", "Y"),
+        Row::new("C", 2).movement("sonata", "2", "Y"),
+    ];
+    let mut conn = library(&rows);
+    assert_eq!(gives(&mut conn, "per:work by:track"), ["A1", "B1"]);
+    assert_eq!(
+        gives(&mut conn, "per:work by:album"),
+        ["A1", "A2", "A3", "B1"]
+    );
+    assert_eq!(
+        gives(&mut conn, "per:work by:work"),
+        ["A1", "A2", "A3", "B1"]
+    );
+    assert_eq!(gives(&mut conn, "per:work=2 by:track"), ["A1", "A2", "B1"]);
+}
+
+// `per:work` goes by the works of the Works page: a song that Picard links
+// to one MusicBrainz work is one work, whatever its composer tags, and two
+// works of one name, by the same writer, are two
+#[test]
+fn per_work_goes_by_the_works_of_the_works_page() {
+    let music = crate::library::tests::test_dir("per-work-works-page");
+    const YESTERDAY: &str = "a0a0a0a0-1111-4222-8333-444444444444";
+    const INTRO_1: &str = "b0b0b0b0-1111-4222-8333-444444444444";
+    const INTRO_2: &str = "c0c0c0c0-1111-4222-8333-444444444444";
+    for (folder, title, composer, id) in [
+        ("A", "Yesterday", "Paul McCartney", YESTERDAY),
+        ("B", "Yesterday", "John Lennon; Paul McCartney", YESTERDAY),
+        ("C", "Intro", "Band Member", INTRO_1),
+        ("D", "Intro", "Band Member", INTRO_2),
+    ] {
+        tagged_wav_with(
+            &music.join(folder).join("01.wav"),
+            &[
+                ("TIT2", title),
+                ("TALB", folder),
+                ("TPE1", "Some Band"),
+                ("TCOM", composer),
+                ("TRCK", "1"),
+            ],
+            &[("WORK", title), ("MusicBrainz Work Id", id)],
+        );
+    }
+    let mut conn = crate::library::tests::test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    crate::library::tests::scan_roots(
+        &mut conn,
+        &crate::library::tests::roots_of(&[&music]),
+        &sender,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&music).unwrap();
+
+    let works = query_works(&conn, &TrackFilter::default(), &[]).unwrap();
+    assert_eq!(works.len(), 3);
+    for by in ["work", "track", "album"] {
+        assert_eq!(
+            gives(&mut conn, &format!("yesterday per:work by:{by}")),
+            ["A1"],
+            "by:{by}"
+        );
+        assert_eq!(
+            gives(&mut conn, &format!("intro per:work by:{by}")),
+            ["C1", "D1"],
+            "by:{by}"
+        );
+    }
+}
+
+// An arrangement that the Works page lists under the work it arranges is
+// that work to `per:work`
+#[test]
+fn per_work_counts_an_arrangement_as_the_work_it_is_listed_under() {
+    let music = crate::library::tests::test_dir("per-work-arrangement");
+    const PARTITA: &str = "d0d0d0d0-1111-4222-8333-444444444444";
+    const CATCH_ALL: &str = "e0e0e0e0-1111-4222-8333-444444444444";
+    let bach = serde_json::json!([{ "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
+                                    "name": "Johann Sebastian Bach" }]);
+    let partita = "Partita no. 2 in D minor, BWV 1004";
+    for (folder, id, arrangement_of) in [
+        ("Violin", PARTITA, serde_json::Value::Null),
+        (
+            "Lute",
+            CATCH_ALL,
+            serde_json::json!({ "id": PARTITA, "title": partita }),
+        ),
+    ] {
+        let hierarchy = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0,
+            "path": [
+                { "id": id, "title": partita, "name": partita, "composers": bach,
+                  "disambiguation": "catch-all for arrangements",
+                  "arrangement_of": arrangement_of },
+                { "id": format!("{id}-5"), "title": format!("{partita}: V. Chaconne"),
+                  "name": "Chaconne", "number": 5, "position": 5 },
+            ] }] });
+        tagged_wav_with(
+            &music.join(folder).join("05.wav"),
+            &[
+                ("TIT2", "Partita no. 2: V. Chaconne"),
+                ("TALB", folder),
+                ("TPE1", folder),
+                ("TCOM", "Johann Sebastian Bach"),
+                ("TRCK", "5"),
+            ],
+            &[("WORK_HIERARCHY", &hierarchy.to_string())],
+        );
+    }
+    let mut conn = crate::library::tests::test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    crate::library::tests::scan_roots(
+        &mut conn,
+        &crate::library::tests::roots_of(&[&music]),
+        &sender,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&music).unwrap();
+
+    let works = query_works(&conn, &TrackFilter::default(), &[]).unwrap();
+    assert_eq!(works.len(), 1, "one work, with the arrangement under it");
+    for by in ["work", "track", "album"] {
+        assert_eq!(
+            gives(&mut conn, &format!("chaconne per:work by:{by}")).len(),
+            1,
+            "by:{by}"
+        );
+    }
+}
+
 #[test]
 fn a_unit_whose_length_is_not_known_counts_as_the_others() {
     // A track whose length isn't known as long as its unit's others on
@@ -1402,6 +1540,11 @@ fn time_rule(conn: &mut rusqlite::Connection, text: &str) {
 
 // A WAV file tagged with ID3v2 text frames, in a folder made for it
 fn tagged_wav(path: &std::path::Path, frames: &[(&'static str, &str)]) {
+    tagged_wav_with(path, frames, &[]);
+}
+
+// The same, with user text frames too, by their descriptions
+fn tagged_wav_with(path: &std::path::Path, frames: &[(&'static str, &str)], user: &[(&str, &str)]) {
     use std::borrow::Cow;
 
     use lofty::{
@@ -1420,6 +1563,9 @@ fn tagged_wav(path: &std::path::Path, frames: &[(&'static str, &str)]) {
             TextEncoding::UTF8,
             value.to_string(),
         )));
+    }
+    for (description, value) in user {
+        let _ = id3v2.insert_user_text(description.to_string(), value.to_string());
     }
     write_test_id3v2(path, &id3v2, false);
 }

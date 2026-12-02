@@ -464,6 +464,20 @@ fn read_rule(
     };
     let directives = query.directives();
     let mut paths = unit_paths(conn, &filter, directives.by, hidden)?;
+    // `per:work` counts a track's work as the one the Works page lists it
+    // under, as the units of `by:work` are. Read without the hidden
+    // folders, as the page has them, in this read of the tracks
+    if directives.per.is_some_and(|per| per.key == PerKey::Work)
+        && !matches!(directives.by, Unit::Work | Unit::WholeWork)
+    {
+        let listings = query_work_listings(conn, hidden)?;
+        for key in paths.iter_mut().filter_map(|unit| unit.work_key.as_mut()) {
+            let head = listings.head(key);
+            if head != key {
+                *key = head.to_owned();
+            }
+        }
+    }
     let arriving = match (arriving, numbers) {
         (Some(new), Some(numbers)) if changed => Some(with_changed(
             conn,
@@ -765,16 +779,18 @@ struct UnitPaths {
     // Whether it's a recording of a work, see `Found::work`
     work: bool,
     // See `Found`
+    work_key: Option<String>,
     added: i64,
     known_lengths: Vec<u64>,
 }
 
 impl UnitPaths {
-    fn new(album_id: String, work: bool) -> Self {
+    fn new(album_id: String, work: bool, work_key: Option<String>) -> Self {
         Self {
             album_id,
             paths: Vec::new(),
             work,
+            work_key,
             added: i64::MAX,
             known_lengths: Vec::new(),
         }
@@ -800,7 +816,7 @@ fn unit_paths(
         tracks
             .into_iter()
             .map(|track| {
-                let mut unit = UnitPaths::new(track.album_id, false);
+                let mut unit = UnitPaths::new(track.album_id, false, track.work_key);
                 unit.push(track.path, track.added, track.length);
                 unit
             })
@@ -817,16 +833,21 @@ fn unit_paths(
             let whole = by == Unit::WholeWork;
             let mut units: Vec<UnitPaths> = listed_works(&rows, &mut RecordingDates::new(conn))
                 .into_iter()
-                .flat_map(|work| work.recordings)
-                .filter(|recording| recording.matching)
-                .map(|recording| {
+                .flat_map(|work| {
+                    let key = work.info.key;
+                    work.recordings
+                        .into_iter()
+                        .map(move |recording| (key.clone(), recording))
+                })
+                .filter(|(_, recording)| recording.matching)
+                .map(|(key, recording)| {
                     let rows: Vec<&WorkRow> = recording
                         .rows
                         .iter()
                         .map(|&i| &rows[i])
                         .filter(|row| whole || row.matching)
                         .collect();
-                    let mut unit = UnitPaths::new(rows[0].album_id.clone(), true);
+                    let mut unit = UnitPaths::new(rows[0].album_id.clone(), true, Some(key));
                     for row in rows {
                         unit.push(row.path.clone(), row.added, row.length);
                     }
@@ -860,6 +881,7 @@ enum Tracks {
 struct TrackRow {
     album_id: String,
     path: PathBuf,
+    work_key: Option<String>,
     added: i64,
     length: Option<u64>,
     disc: Option<i64>,
@@ -887,7 +909,7 @@ fn track_rows(
         ),
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT album_id, path, disc, track, added, dismas_length(fields) FROM tracks
+        "SELECT album_id, path, disc, track, added, dismas_length(fields), work_key FROM tracks
          WHERE album_id IS NOT NULL{condition}{hidden_sql}"
     ))?;
     let mut values = filter_values(conn, filter, hidden)?;
@@ -908,6 +930,7 @@ fn track_rows(
             length: row
                 .get::<_, Option<i64>>(5)?
                 .and_then(|length| u64::try_from(length).ok()),
+            work_key: row.get(6)?,
         })
     })?
     .collect()
@@ -930,7 +953,7 @@ fn by_album(tracks: Vec<TrackRow>) -> Vec<UnitPaths> {
                 last.push(track.path, track.added, track.length);
             }
             _ => {
-                let mut album = UnitPaths::new(track.album_id, false);
+                let mut album = UnitPaths::new(track.album_id, false, track.work_key);
                 album.push(track.path, track.added, track.length);
                 albums.push(album);
             }
@@ -949,6 +972,12 @@ struct Found {
     // Whether it's a recording of a work, under `by:work` and
     // `by:whole-work`, rather than a track that isn't part of one
     work: bool,
+    // The key of its work, as the library and the Works page have it, which
+    // `per:work` counts it by: of the work it's a recording of, or else of
+    // its first track's work, listed under the work the Works page lists it
+    // under when `per:work` reads it, see `read_rule()`. None when that
+    // track isn't part of a work
+    work_key: Option<String>,
     // The earliest time one of its tracks was added, as the album grid
     // dates an album, and the lengths of its tracks that are known
     added: i64,
@@ -1016,12 +1045,14 @@ fn found_units(units: Vec<UnitPaths>, stats: &PathStats) -> Vec<Found> {
                  album_id,
                  paths,
                  work,
+                 work_key,
                  added,
                  known_lengths,
              }| {
                 let mut found = Found {
                     album_id,
                     work,
+                    work_key,
                     added,
                     known_lengths,
                     plays: 0,
@@ -1453,10 +1484,7 @@ impl Units {
             PerKey::AlbumArtist => name(&entry.album_artist),
             PerKey::Composer => entry.composers.first().map(|composer| composer.key.clone()),
             PerKey::Album => Some(self.found[unit].album_id.clone()),
-            PerKey::Work => self.found[unit]
-                .work
-                .then(|| entry.work_key.clone())
-                .filter(|key| !key.is_empty()),
+            PerKey::Work => self.found[unit].work_key.clone(),
         }
     }
 
