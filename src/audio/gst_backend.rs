@@ -854,6 +854,31 @@ impl GstBackend {
         gapless.advanced = None;
     }
 
+    // The track the player shows has a new file, as the queue followed a
+    // rename, or new tags. GstPlay holds the old file, which can be gone: a
+    // track not asked to play since it was loaded is loaded again, to start
+    // where it would have. One that plays goes on with what's open, and
+    // takes the new file the next time it's loaded, see `stop()` and
+    // `pause()`
+    pub(crate) fn replace_current(&self, source: TrackSource) {
+        let start_position = self.start_position.get();
+        {
+            let mut gapless = self.gapless();
+            let Some(current) = &gapless.current else {
+                return;
+            };
+            if current.uri == source.uri || start_position.is_none() {
+                gapless.current = Some(source);
+                return;
+            }
+        }
+        // Play can be waiting for the old file to load, see `play()`
+        let play_requested = self.play_requested.get();
+        self.set_track(Some(source));
+        self.start_position.set(start_position);
+        self.play_requested.set(play_requested);
+    }
+
     // The seeks return the position the track will start at, if it hasn't
     // played yet, which the player shows itself, as GstPlay only reports
     // positions once the track is ready
@@ -1074,6 +1099,69 @@ mod tests {
             .unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         Some((replaygain, pipeline, src))
+    }
+
+    // A whole file
+    fn file_source(uri: &str) -> TrackSource {
+        TrackSource {
+            id: uri.to_string(),
+            uri: uri.to_string(),
+            start: gst::ClockTime::ZERO,
+            end: None,
+            gains: None,
+            video: false,
+            album_order: false,
+        }
+    }
+
+    // Never dropped, as the app's lives as long as it does: GstPlay can
+    // abort as it's torn down while its thread takes in the file just set
+    fn backend() -> &'static GstBackend {
+        gst::init().unwrap();
+        let (sender, receiver) = async_channel::unbounded();
+        std::mem::forget(receiver);
+        Box::leak(Box::new(GstBackend::new(sender)))
+    }
+
+    // The queue followed a rename of the resumed track: Play would load
+    // the old file, which isn't there
+    #[test]
+    fn a_track_not_played_yet_is_loaded_again_from_its_new_file() {
+        let backend = backend();
+        backend.set_track(Some(file_source("file:///music/a.flac")));
+        backend.resume_at(Duration::from_secs(5));
+        let generation = backend.generation();
+        backend.replace_current(file_source("file:///music/b.flac"));
+        assert_eq!(
+            backend.gst_player.uri().as_deref(),
+            Some("file:///music/b.flac")
+        );
+        assert_eq!(
+            backend.start_position.get(),
+            Some(gst::ClockTime::from_seconds(5))
+        );
+        assert_ne!(backend.generation(), generation);
+    }
+
+    // Renamed as it plays: it goes on, and Stop then Play takes the new file
+    #[test]
+    fn a_track_that_plays_takes_its_new_file_when_loaded_again() {
+        let backend = backend();
+        backend.set_track(Some(file_source("file:///music/a.flac")));
+        // Asked to play, as `play()` does
+        backend.start_position.take();
+        let generation = backend.generation();
+        backend.replace_current(file_source("file:///music/b.flac"));
+        assert_eq!(backend.generation(), generation);
+        assert_eq!(
+            backend.gst_player.uri().as_deref(),
+            Some("file:///music/a.flac")
+        );
+        backend.stop();
+        assert_eq!(
+            backend.gst_player.uri().as_deref(),
+            Some("file:///music/b.flac")
+        );
     }
 
     #[test]

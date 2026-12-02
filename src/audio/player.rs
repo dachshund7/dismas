@@ -1344,11 +1344,13 @@ impl AudioPlayer {
 
     // Shows the new tags of the current track, after they were read again,
     // or its new file, once the queue followed a rename, which what's heard
-    // of it from then on counts for
+    // of it from then on counts for, and which the backend plays, see
+    // `GstBackend::replace_current()`
     pub(crate) fn current_track_changed(&self) {
         let Some(track) = self.state.track() else {
             return;
         };
+        self.backend.replace_current(self.source_of(&track));
         self.listens.borrow_mut().follow(track.uri());
         self.state.track_changed();
         for c in &self.controllers {
