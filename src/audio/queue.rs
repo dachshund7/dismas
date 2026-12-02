@@ -176,10 +176,11 @@ impl Queue {
             self.add_tracks(tracks);
             return;
         };
-        let current = self.current();
-        self.imp().store.splice(pos, 0, tracks);
+        let moved = self.splice(pos, 0, tracks);
         self.notify_n_tracks();
-        self.update_current_pos(current);
+        if moved {
+            self.notify_current();
+        }
         self.put_back_stop_after(tracks);
     }
 
@@ -233,7 +234,9 @@ impl Queue {
             // Round to the start, and to the track itself, past all the others
             RepeatMode::RepeatAll => {
                 let n_tracks = self.imp().store.n_items();
-                let after_pos = |p: u32| (p + n_tracks - pos) % n_tracks;
+                // Safe for a position past the end too, which the queue
+                // never gives, see `splice()`
+                let after_pos = |p: u32| (p + n_tracks - pos % n_tracks) % n_tracks;
                 next.is_none_or(|next| next == pos || after_pos(mark) < after_pos(next))
             }
         }
@@ -321,11 +324,9 @@ impl Queue {
             .filter(|t| !removed.contains(t))
             .collect();
 
-        let current = self.current();
-        self.imp()
-            .store
-            .splice(start as u32, (end - start + 1) as u32, &kept);
-        self.update_current_pos(current);
+        if self.splice(start as u32, (end - start + 1) as u32, &kept) {
+            self.notify_current();
+        }
         self.notify_n_tracks();
 
         if self
@@ -380,16 +381,22 @@ impl Queue {
     // before the next track that isn't
     pub(crate) fn move_tracks(&self, tracks: &[Track], before: Option<&Track>) {
         let old = self.tracks();
-        let moved: Vec<Track> = old.iter().filter(|t| tracks.contains(t)).cloned().collect();
+        // Looked up for each track of the queue
+        let moving: HashSet<&Track> = tracks.iter().collect();
+        let moved: Vec<Track> = old.iter().filter(|t| moving.contains(t)).cloned().collect();
         if moved.is_empty() {
             return;
         }
 
         let before = before.and_then(|before| {
             let from = old.iter().position(|t| t == before)?;
-            old[from..].iter().find(|t| !moved.contains(t))
+            old[from..].iter().find(|t| !moving.contains(t))
         });
-        let mut new: Vec<Track> = old.iter().filter(|t| !moved.contains(t)).cloned().collect();
+        let mut new: Vec<Track> = old
+            .iter()
+            .filter(|t| !moving.contains(t))
+            .cloned()
+            .collect();
         let to = before
             .and_then(|before| new.iter().position(|t| t == before))
             .unwrap_or(new.len());
@@ -409,14 +416,13 @@ impl Queue {
         if removed == 0 && added == 0 {
             return;
         }
-        let current = self.current();
-        self.imp()
-            .store
-            .splice(start as u32, removed as u32, &new[start..start + added]);
+        let moved = self.splice(start as u32, removed as u32, &new[start..start + added]);
         if removed != added {
             self.notify_n_tracks();
         }
-        self.update_current_pos(current);
+        if moved {
+            self.notify_current();
+        }
     }
 
     // Shuffles the tracks, in a single change, by what was heard of them,
@@ -557,10 +563,9 @@ impl Queue {
 
     // The same tracks in another order; the current track stays
     fn replace_order(&self, tracks: &[Track]) {
-        let current = self.current();
-        let store = &self.imp().store;
-        store.splice(0, store.n_items(), tracks);
-        self.update_current_pos(current);
+        if self.splice(0, self.imp().store.n_items(), tracks) {
+            self.notify_current();
+        }
     }
 
     // The track that tracks played next go before, or `None` for the end:
@@ -620,11 +625,32 @@ impl Queue {
     }
 
     // Looks up the current track again, after tracks moved
-    fn update_current_pos(&self, current: Option<Track>) {
-        let current_pos = current.and_then(|current| self.position(&current));
-        if current_pos != self.imp().current_pos.replace(current_pos) {
-            self.notify_current();
-        }
+    // Replaces `n_removed` tracks from `pos` with `added`, with the current
+    // track's position worked out first, as the list's `items-changed`
+    // handlers read it: the player works out the track that plays next
+    // from it at once, see `AudioPlayer::update_next_track()`, and a
+    // position from before the change can be past the end of the queue
+    // after it. Returns whether the position changed, which the caller
+    // notifies once the rest of the queue is up to date too
+    fn splice(&self, pos: u32, n_removed: u32, added: &[Track]) -> bool {
+        let imp = self.imp();
+        let old = imp.current_pos.get();
+        let new = old.and_then(|current| {
+            if current < pos {
+                Some(current)
+            } else if current >= pos + n_removed {
+                Some(current - n_removed + added.len() as u32)
+            } else {
+                // Among the tracks replaced: where it is among those that
+                // take their place, if it's one of them
+                let track = self.track_at(current)?;
+                let at = added.iter().position(|added| *added == track)?;
+                Some(pos + at as u32)
+            }
+        });
+        imp.current_pos.set(new);
+        imp.store.splice(pos, n_removed, added);
+        new != old
     }
 
     // The covers go with the tracks, unless other tracks of their albums
@@ -634,9 +660,12 @@ impl Queue {
     // selected, its tracks are others
     pub(crate) fn clear(&self) {
         self.forget_played_next();
-        self.imp().current_pos.replace(None);
+        let had_current = self.imp().current_pos.replace(None).is_some();
         self.imp().store.remove_all();
         self.notify_n_tracks();
+        if had_current {
+            self.notify_current();
+        }
         let generation = &self.imp().generation;
         generation.set(generation.get() + 1);
         self.notify_generation();
@@ -1008,6 +1037,61 @@ mod tests {
 
         queue.insert_tracks(std::slice::from_ref(&new), Some(&t[1]));
         assert_eq!(order(&queue, &t), [0, 2, 3]);
+    }
+
+    // The player works out the next track in its `items-changed` handler,
+    // from the current track's position, so the position is where the
+    // track is after the change by then. Four tracks, Repeat All, the
+    // first one marked and the last one playing: removing the two in the
+    // middle read a position past the end, which a debug build aborted on
+    #[test]
+    fn items_changed_sees_where_the_current_track_is_after() {
+        let (queue, t) = queue_of(4);
+        queue.set_repeat_mode(RepeatMode::RepeatAll);
+        queue.set_current_track(Some(t[3].clone()));
+        queue.set_stop_after(Some(&t[0]));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        queue.model().connect_items_changed({
+            let seen = seen.clone();
+            let queue = queue.downgrade();
+            move |_, _, _, _| {
+                let queue = queue.upgrade().unwrap();
+                queue.stops_after_current();
+                seen.borrow_mut()
+                    .push((queue.current_track_index(), queue.current()));
+            }
+        });
+        let current = |pos: u32| (Some(pos), Some(t[3].clone()));
+
+        queue.remove_tracks(&t[1..3]);
+        assert_eq!(seen.take(), [current(1)]);
+
+        queue.insert_tracks(&t[1..3], Some(&t[3]));
+        assert_eq!(seen.take(), [current(3)]);
+
+        queue.move_tracks(std::slice::from_ref(&t[3]), Some(&t[0]));
+        assert_eq!(seen.take(), [current(0)]);
+
+        queue.restore_tracks(&t);
+        assert_eq!(seen.take(), [current(3)]);
+
+        // The current track removed has none
+        queue.remove_tracks(&t[2..]);
+        assert_eq!(seen.take(), [(None, None)]);
+    }
+
+    #[test]
+    fn clearing_notifies_the_current_track() {
+        let (queue, t) = queue_of(3);
+        queue.set_current_track(Some(t[1].clone()));
+        let notified = Rc::new(Cell::new(0));
+        queue.connect_current_notify({
+            let notified = notified.clone();
+            move |_| notified.set(notified.get() + 1)
+        });
+        queue.clear();
+        assert!(queue.current().is_none());
+        assert_eq!(notified.get(), 1);
     }
 
     #[test]
