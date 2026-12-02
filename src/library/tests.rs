@@ -606,6 +606,31 @@ fn works_are_told_apart_by_their_ids_or_names_and_composers() {
     // A whole work has no order
     assert_eq!(requiem.order, None);
 
+    // The name and the composers are each after a "\x1f", which a tag can't
+    // forge to make another work's key. Keys without it are as they were,
+    // as `plays.db` keeps favorite works by them
+    let mass = work(
+        "Mass",
+        &["Guillaume de Machaut", "Philippe de Vitry"],
+        &none,
+    );
+    assert_eq!(
+        mass.key,
+        "t:mass\x1fguillaume de machaut\x1fphilippe de vitry"
+    );
+    let forged = work(
+        "Mass\x1fGuillaume de Machaut",
+        &["Philippe de Vitry"],
+        &none,
+    );
+    assert_ne!(forged.key, mass.key);
+    let forged = work(
+        "Mass",
+        &["Guillaume de Machaut\x1fPhilippe de Vitry"],
+        &none,
+    );
+    assert_ne!(forged.key, mass.key);
+
     // The hierarchy's id, whatever the work tag says, and the place of
     // the movement
     let hierarchy = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0,

@@ -1069,14 +1069,25 @@ fn performer_keys(entries: Option<&str>) -> impl Iterator<Item = &str> {
 }
 
 // The key of a work without a MusicBrainz id, see `work_entry()`: its name
-// and its composers, ignoring case and accents
+// and its composers, ignoring case and accents, each after a "\x1f". A tag
+// can hold that character too, so it's a space in the name and the
+// composers' keys, or a WORK "Mass\x1fGuillaume de Machaut" by Philippe de
+// Vitry would take the key of a "Mass" by both. Keys without it stay as they
+// were, as `plays.db` keeps favorite works by their keys
 pub(crate) fn named_work_key(name: &str, composers: &[WorkComposer]) -> String {
+    let part = |key: &str| {
+        if key.contains('\x1f') {
+            composer_key(&key.replace('\x1f', " "))
+        } else {
+            key.to_string()
+        }
+    };
     let composers = composers
         .iter()
-        .map(|composer| composer.key.as_str())
+        .map(|composer| part(&composer.key))
         .sorted()
         .join("\x1f");
-    format!("t:{}\x1f{composers}", composer_key(name))
+    format!("t:{}\x1f{composers}", part(&composer_key(name)))
 }
 
 #[cfg(test)]
