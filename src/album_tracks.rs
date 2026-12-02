@@ -1231,6 +1231,11 @@ impl AlbumTracks {
         placeholders: bool,
     ) {
         let imp = self.imp();
+        // Another album can have come before this reader started, and the
+        // track to reveal isn't one of its own
+        if imp.generation.get() != generation {
+            return;
+        }
         let Some(tracks) = imp.tracks.borrow().clone() else {
             return;
         };
