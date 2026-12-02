@@ -6,25 +6,39 @@
 
 use super::*;
 
-// The id of a track, which names the cache of its waveform
-fn track_uuid(display_name: &str, number: Option<u32>, tags: [&Option<String>; 3]) -> String {
+// The id of a track, which names the cache of its waveform: that of its
+// file as it is now, so that files of the same name and tags, as tracks
+// ripped without tags in two folders, don't share one, and a file replaced
+// under its name gets one of its own, the old one ageing out of the cache.
+// The tracks of a CUE sheet share their file, and are told apart by their
+// `number`
+fn track_uuid(path: &Path, stamp: FileStamp, number: Option<u32>) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(display_name);
-    // The tracks of a CUE sheet share their file, and can share a title
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    // Which a path never has, so that it ends there
+    hasher.update([0]);
+    hasher.update(stamp.size.to_le_bytes());
+    hasher.update(stamp.modified.0.to_le_bytes());
+    hasher.update(stamp.modified.1.to_le_bytes());
     if let Some(number) = number {
-        hasher.update(format!("/track{number:02}"));
-    }
-    for tag in tags.into_iter().flatten() {
-        hasher.update(tag);
+        hasher.update(number.to_le_bytes());
     }
     utils::hex(&hasher.finalize())
+}
+
+// The size of a file and when it last changed, in seconds and microseconds
+#[derive(Clone, Copy, Debug)]
+struct FileStamp {
+    size: u64,
+    modified: (u64, u32),
 }
 
 // An audio file, with its tags and properties
 struct FileRead {
     path: PathBuf,
     tags: FileTags,
-    display_name: Option<String>,
+    // None when the file couldn't be looked at
+    stamp: Option<FileStamp>,
     size: Option<u64>,
     // The path outside the sandbox, if the file came through the document
     // portal
@@ -36,19 +50,26 @@ impl FileRead {
         let tags = read_file_tags(path, ReadOptions::ALL)?;
         let info = gio::File::for_path(path)
             .query_info(
-                &format!("standard::display-name,standard::size,{ATTRIBUTE_HOST_PATH}"),
+                &format!("standard::size,time::modified,time::modified-usec,{ATTRIBUTE_HOST_PATH}"),
                 gio::FileQueryInfoFlags::NONE,
                 gio::Cancellable::NONE,
             )
             .ok();
 
+        let size = info
+            .as_ref()
+            .and_then(|info| u64::try_from(info.size()).ok());
         Some(Self {
             path: path.to_path_buf(),
             tags,
-            display_name: info.as_ref().map(|info| info.display_name().to_string()),
-            size: info
-                .as_ref()
-                .and_then(|info| u64::try_from(info.size()).ok()),
+            stamp: info.as_ref().zip(size).map(|(info, size)| FileStamp {
+                size,
+                modified: (
+                    info.attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED),
+                    info.attribute_uint32(gio::FILE_ATTRIBUTE_TIME_MODIFIED_USEC),
+                ),
+            }),
+            size,
             host_path: info
                 .as_ref()
                 .and_then(|info| info.attribute_as_string(ATTRIBUTE_HOST_PATH))
@@ -83,7 +104,7 @@ struct CueFile {
     // The properties of the whole file, which the length of each track
     // replaces
     properties: AudioProperties,
-    display_name: Option<String>,
+    stamp: Option<FileStamp>,
     details: FileDetails,
 }
 
@@ -104,7 +125,7 @@ impl CueFile {
             cover,
             duration,
             properties,
-            display_name: read.display_name,
+            stamp: read.stamp,
             details,
         }
     }
@@ -362,10 +383,7 @@ impl TrackData {
         let album = track_album(tag);
         let replay_gain = ReplayGain::from_tags(tag, extra);
 
-        let uuid = read
-            .display_name
-            .as_deref()
-            .map(|name| track_uuid(name, None, [&artist, &title, &album]));
+        let uuid = read.stamp.map(|stamp| track_uuid(path, stamp, None));
         let fallback_title = if title.is_none() {
             title_from_file_name(path)
         } else {
@@ -427,9 +445,8 @@ impl TrackData {
 
         let length = track.length(cue_file.duration);
         let uuid = cue_file
-            .display_name
-            .as_deref()
-            .map(|name| track_uuid(name, Some(track.number), [&artist, &title, &album]));
+            .stamp
+            .map(|stamp| track_uuid(&cue_file.path, stamp, Some(track.number)));
         let mut details = cue_file.details.clone();
         details.replay_gain = ReplayGain::from_tag(&tag);
 

@@ -2884,6 +2884,29 @@ mod tests {
             .collect()
     }
 
+    // Two untagged files of the same name, as tracks ripped into two
+    // folders, each have a waveform of their own, and so does a file
+    // replaced under its name
+    #[test]
+    fn each_file_has_a_waveform_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("dismas-waveform-ids-{}", std::process::id()));
+        let (a, b) = (dir.join("Album A"), dir.join("Album B"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (first, second) = (a.join("Track 01.wav"), b.join("Track 01.wav"));
+        crate::utils::write_test_wav(&first, 2);
+        crate::utils::write_test_wav(&second, 2);
+        let uuid = |path: &std::path::Path| read_tracks(&[path])[0][0].uuid.clone();
+        let before = uuid(&first);
+        assert!(before.is_some());
+        assert_ne!(before, uuid(&second));
+        assert_eq!(before, uuid(&first));
+
+        crate::utils::write_test_wav(&first, 3);
+        assert_ne!(before, uuid(&first));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_cue_sheet_splits_its_file_into_tracks() {
         use std::time::Duration;
