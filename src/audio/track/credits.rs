@@ -5,6 +5,8 @@
 //! The credits in the tags of a track, and how they're shown: the work
 //! and movement, the composers, the conductors and the performers
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::tag_date::{self, DateKind, DateSource, TagDate, TagDates};
 
@@ -557,7 +559,9 @@ impl TrackCredits {
         }
     }
 
-    // Whether the artist is the composer, and none of the performers
+    // Whether the artist is the composer, and none of the performers, who
+    // are looked for in as much of it as is kept for names, see
+    // `MAX_NAMES_LEN`, as there can be many of them
     fn only_names_composer(&self, artist: &str) -> bool {
         // Without composers in the tags, the album artist tells whether the
         // artist is the composer
@@ -566,6 +570,7 @@ impl TrackCredits {
         } else {
             self.artist_is_composer(artist)
         };
+        let artist = name_start(artist);
         is_composer
             && !self
                 .performers
@@ -604,7 +609,7 @@ impl TrackCredits {
     }
 
     // The album artist, as far as names are looked for in it
-    fn album_artist(&self) -> Option<&str> {
+    pub(super) fn album_artist(&self) -> Option<&str> {
         self.album_artist.as_deref().map(name_start)
     }
 
@@ -690,12 +695,24 @@ impl TrackCredits {
     }
 
     // Whether a composer conducts or plays the track, named in full or
-    // shortened, as `is_composer()` matches them
+    // shortened, see `short_name()`, which is worked out once, as there
+    // can be many names
     fn performs(&self, composer: &str) -> bool {
+        let short = short_name(composer);
         self.conductors
             .iter()
             .chain(self.performers.iter().map(|p| &p.name))
-            .any(|name| is_composer(name, composer))
+            .any(|name| name == composer || short.as_ref() == Some(name))
+    }
+
+    // The composers' names, in full and shortened, see `short_name()`, to
+    // look many names up among
+    pub(super) fn composer_names(&self) -> HashSet<String> {
+        self.composers
+            .iter()
+            .flat_map(|composer| [Some(composer.clone()), short_name(composer)])
+            .flatten()
+            .collect()
     }
 
     // A single line with the conductors and performers, skipping the
@@ -900,10 +917,13 @@ fn first_dated<const N: usize>(dates: [Option<&str>; N]) -> Option<&str> {
 
 // The conductors, then the other performers, on one line, apart
 fn summary_line(conductors: &[&str], performers: &[&str]) -> String {
-    [conductors.join(", "), performers.join(", ")]
+    let line = [conductors.join(", "), performers.join(", ")]
         .iter()
         .filter(|s| !s.is_empty())
-        .join(" · ")
+        .join(" · ");
+    // As long as a name can be, as a line of hundreds of them would make
+    // a label of megabytes
+    name_start(&line).to_string()
 }
 
 // Whether an artist names a composer: in full, or by the first and last
@@ -925,11 +945,6 @@ pub(crate) fn has_name(text: &str, name: &str) -> bool {
             boundary(text[..start].chars().next_back())
                 && boundary(text[start + name.len()..].chars().next())
         })
-}
-
-// Whether a name is the composer's, in full or shortened
-pub(super) fn is_composer(name: &str, composer: &str) -> bool {
-    name == composer || short_name(composer).as_deref() == Some(name)
 }
 
 // "Alexander Borodin" for "Alexander Porfyrevich Borodin"

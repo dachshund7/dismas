@@ -56,7 +56,6 @@ mod search;
 mod tags;
 mod work_hierarchy;
 
-use credits::is_composer;
 pub(crate) use credits::{
     ListedPerformer, MusicBrainzIds, PerformerKind, TrackCredits, first_and_last_names, has_name,
 };
@@ -753,12 +752,13 @@ mod imp {
             }
             let data = self.data.borrow();
             let credits = data.credits();
+            let composers = credits.composer_names();
             credits
-                .album_artist
+                .album_artist()
                 .iter()
                 .flat_map(|a| a.split(';'))
                 .map(str::trim)
-                .filter(|a| !a.is_empty() && !credits.composers.iter().any(|c| is_composer(a, c)))
+                .filter(|a| !a.is_empty() && !composers.contains(*a))
                 .join("; ")
         }
 
@@ -1828,6 +1828,50 @@ mod tests {
             ..Default::default()
         });
         assert!(!continues_work(&first, &whole));
+    }
+
+    // A crafted track's rows are held to the limits of its tags: the names
+    // are looked for in as much of the artist and of the album artist as
+    // is kept for names, and the line of them is as long as a name can be,
+    // see `MAX_NAMES_LEN`
+    #[test]
+    fn the_rows_of_crafted_credits_are_held_to_the_limits() {
+        // The artist is the composer, and hundreds of performers follow
+        let performers = (0..500)
+            .map(|i| Credit::parse(&format!("{}q{i}", "x".repeat(4000))))
+            .collect();
+        let track = Track::new(TrackData {
+            title: Some("Title".to_string()),
+            artist: Some(format!("Bach {}", "x".repeat(200_000))),
+            credits: TrackCredits {
+                composers: vec!["Bach".to_string()],
+                performers,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let credits = track.row_credits();
+        assert!(credits.starts_with("xxx"), "{}", &credits[..10]);
+        assert!(credits.len() <= 4096, "{} bytes", credits.len());
+
+        // A movement's performers from an album artist of 100,000 names
+        let track = Track::new(TrackData {
+            title: Some("Title".to_string()),
+            artist: Some("Someone".to_string()),
+            credits: TrackCredits {
+                work: Some("Work".to_string()),
+                movement: Some("Movement".to_string()),
+                composers: (0..500)
+                    .map(|i| format!("Johann Sebastian Bach{i}"))
+                    .collect(),
+                album_artist: Some("a;".repeat(100_000)),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let subtitle = track.row_subtitle();
+        assert!(subtitle.starts_with("a; a"), "{}", &subtitle[..10]);
+        assert!(subtitle.len() <= 2 * 4096, "{} bytes", subtitle.len());
     }
 
     #[test]
