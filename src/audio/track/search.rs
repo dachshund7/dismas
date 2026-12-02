@@ -14,6 +14,12 @@ use crate::lyrics;
 // the search syntax tells phrases and the values of fields apart by. Most
 // tags are ASCII, which only needs lowercasing
 pub(crate) fn normalize_search_text(s: &str) -> String {
+    // A NUL that a tagger left in a value, which Vorbis comments and MP4
+    // atoms keep, ended the text at GLib's decomposition in `fold_into()`,
+    // and only there
+    if s.contains('\0') {
+        return normalize_search_text(&s.replace('\0', " "));
+    }
     let mut folded = String::with_capacity(s.len());
     if s.is_ascii() {
         // Whitespace as `char::is_whitespace()` has it, which counts the
@@ -599,6 +605,14 @@ mod tests {
             album_title_search_text("Il giardino di rose", None),
             "Il giardino di rose"
         );
+    }
+
+    #[test]
+    fn a_nul_in_a_tag_ends_no_text() {
+        for text in ["Bjork\0", "Björk\0"] {
+            let key = search_key(Some(text), Some("Jóga"), "Homogenic", None);
+            assert_eq!(key, "bjork joga homogenic");
+        }
     }
 
     #[test]
