@@ -865,9 +865,22 @@ mod tests {
         std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
         let time = Duration::from_millis(300);
-        let started = Instant::now();
-        let read = run_child_for(&helper, Path::new("Nimrod.oga"), true, time);
-        let elapsed = started.elapsed();
+        // A child that another test's thread starts while the script is
+        // open for writing here holds it open too until that child execs,
+        // and starting the script then fails at once with ETXTBSY. The
+        // watchdog can't end the reader before its time, so a return that
+        // quick is a reader that didn't start: it's started again
+        let mut tries = 0;
+        let (read, elapsed) = loop {
+            let started = Instant::now();
+            let read = run_child_for(&helper, Path::new("Nimrod.oga"), true, time);
+            let elapsed = started.elapsed();
+            tries += 1;
+            if elapsed >= time / 2 || tries == 10 {
+                break (read, elapsed);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read, None);
         // Ended by the watchdog: not before its time, nor at the end of
