@@ -256,6 +256,65 @@ fn a_library_damaged_past_its_header_is_made_again() {
     assert!(damaged && !rebuilt);
 }
 
+// A new version of the schema drops the tables, which fails on damaged
+// pages, so the library failed to open: it was set aside and made new,
+// losing what can't be read again from the files
+#[test]
+fn a_damaged_library_of_an_older_schema_is_made_again() {
+    let dir = test_dir("rebuilt-older");
+    let path = dir.join("library.db");
+    seed_library(&path, 100, 3000);
+    let before = super::open_at(&path).unwrap();
+    let seen = rows_of(&before, SEEN_ROWS);
+    let kept: Vec<_> = KEPT_ROWS.iter().map(|sql| rows_of(&before, sql)).collect();
+    before
+        .pragma_update(None, "user_version", super::SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(before);
+    damage_pages_of(&path, "tracks", 4);
+    assert!(super::open_at(&path).is_err_and(|e| super::rebuild::is_damage(&e)));
+
+    let conn = super::open_or_recreate(&path).unwrap();
+    let after = (
+        rows_of(&conn, SEEN_ROWS),
+        KEPT_ROWS
+            .iter()
+            .map(|sql| rows_of(&conn, sql))
+            .collect::<Vec<_>>(),
+    );
+    drop(conn);
+    let damaged = dir.join("library.db.damaged").exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(after.0 == seen);
+    assert_eq!(after.1, kept);
+    assert!(damaged);
+}
+
+// What a library made by an older version lacks has nothing to carry,
+// rather than failing the whole of it
+#[test]
+fn a_rebuild_carries_what_an_older_library_has() {
+    let dir = test_dir("rebuilt-lacking");
+    let path = dir.join("library.db");
+    seed_library(&path, 100, 3000);
+    let before = super::open_at(&path).unwrap();
+    let seen = rows_of(&before, SEEN_ROWS);
+    before
+        .execute_batch("ALTER TABLE covers DROP COLUMN cover_files; DROP TABLE read_folders")
+        .unwrap();
+    drop(before);
+    damage_pages_of(&path, "tracks", 4);
+
+    let salvage = super::rebuild::rebuild_at(&path).unwrap().unwrap();
+    let conn = super::open_or_recreate(&path).unwrap();
+    let after = rows_of(&conn, SEEN_ROWS);
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(after == seen);
+    assert!(salvage.state);
+    assert_eq!((salvage.covers, salvage.read_folders), (0, 0));
+}
+
 // With pages of `seen_files` damaged, its rows on them are read from its
 // indexes, without the times, which the tracks give again
 #[test]

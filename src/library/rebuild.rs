@@ -7,7 +7,8 @@
 // grid stayed empty at every start, until the user deleted `library.db`,
 // losing what can't be read again from the files, see `seen`. The scan's
 // thread makes it again, carrying what can be read of that, see
-// `rebuild_if_damaged()`
+// `rebuild_if_damaged()`; or the thread that opens it, when a new version
+// of the schema fails on its damaged pages, see `open_or_recreate()`
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -359,7 +360,7 @@ fn read_state(conn: &Connection) -> rusqlite::Result<Option<(String, Option<i64>
     match state {
         Ok(state) => Ok(state),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) if is_damage(&e) => Ok(None),
+        Err(e) if is_damage(&e) || is_older_schema(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -444,7 +445,7 @@ fn read_rows<T>(
     let sql = format!("SELECT rowid, {columns} FROM {table} WHERE rowid BETWEEN ?1 AND ?2");
     let mut stmt = match conn.prepare(&sql) {
         Ok(stmt) => stmt,
-        Err(e) if is_damage(&e) => return Ok((rows, count)),
+        Err(e) if is_damage(&e) || is_older_schema(&e) => return Ok((rows, count)),
         Err(e) => return Err(e),
     };
     let last = last.min(MAX_ROWID);
@@ -496,17 +497,27 @@ fn bounds(
             Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?))
         }) {
             Ok((last, count)) => return Ok((last, usize::try_from(count).ok())),
-            // Or no such index, in a library made by an older version
-            Err(e) if is_damage(&e) || e.sqlite_error_code() == Some(ErrorCode::Unknown) => (),
+            Err(e) if is_damage(&e) || is_older_schema(&e) => (),
             Err(e) => return Err(e),
         }
     }
     let sql = format!("SELECT max(rowid) FROM {table}");
     match conn.query_row(&sql, [], |row| row.get::<_, Option<i64>>(0)) {
         Ok(last) => Ok((last, None)),
-        Err(e) if is_damage(&e) => Ok((None, None)),
+        Err(e) if is_damage(&e) || is_older_schema(&e) => Ok((None, None)),
         Err(e) => Err(e),
     }
+}
+
+// Whether a statement failed as the library, made by an older version,
+// has no such table, column or index: what it lacks has nothing to carry.
+// A statement that fails to prepare gives the error with where it is
+fn is_older_schema(e: &rusqlite::Error) -> bool {
+    let code = match e {
+        rusqlite::Error::SqlInputError { error, .. } => Some(error.code),
+        e => e.sqlite_error_code(),
+    };
+    code == Some(ErrorCode::Unknown)
 }
 
 // The values of an index, by the rowids of their rows, up to its first
@@ -519,9 +530,7 @@ fn read_index<T>(
     let mut values = HashMap::new();
     let mut stmt = match conn.prepare(sql) {
         Ok(stmt) => stmt,
-        Err(e) if is_damage(&e) || e.sqlite_error_code() == Some(ErrorCode::Unknown) => {
-            return Ok(values);
-        }
+        Err(e) if is_damage(&e) || is_older_schema(&e) => return Ok(values),
         Err(e) => return Err(e),
     };
     let mut rows = match stmt.query([]) {

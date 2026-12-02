@@ -257,15 +257,33 @@ pub(super) fn library_path() -> PathBuf {
 }
 
 // The database is mostly a cache of the tags, so a damaged one is made
-// again, rather than leaving the album grid empty for good; the files of
-// the covers are kept. What it can't read again from the files is lost:
-// the files it has had, so when the files that came in later were added,
-// and which were new, see `seen`. One thread at a time, see `OPENING`
+// again, rather than leaving the album grid empty for good. It fails to
+// open when a new version of the schema can't drop its tables, as their
+// pages are damaged: it's made again with what can be read of it, as the
+// scan's thread does, see `rebuild`, by whichever thread opens it first,
+// once. No thread can have it open then, so none holds a
+// `seen::Numbering`. If that fails too, it's set aside and made new, and
+// what it can't read again from the files is lost: the files it has had,
+// so when the files that came in later were added, and which were new,
+// see `seen`. One thread at a time, see `OPENING`
 pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
     let _opening = opening();
     match open_at(path) {
         Err(e) if rebuild::is_damage(&e) => {
-            warn!("The library database is damaged, making it again: {e}");
+            warn!("The library database is damaged: {e}");
+            match rebuild::rebuild_at(path) {
+                Ok(Some(salvage)) => {
+                    warn!("The library database was made again: {salvage}");
+                }
+                Ok(None) => (),
+                Err(e) => warn!("Unable to make the damaged library database again: {e}"),
+            }
+        }
+        result => return result,
+    }
+    match open_at(path) {
+        Err(e) if rebuild::is_damage(&e) => {
+            warn!("The library database is still damaged, making a new one: {e}");
             if let Err(e) = rebuild::set_aside(path, false) {
                 warn!("Unable to set the damaged library database aside: {e}");
             }
