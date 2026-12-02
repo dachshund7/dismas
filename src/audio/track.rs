@@ -319,6 +319,18 @@ impl TrackData {
         }
     }
 
+    // A track of a file at `path`, with these tags
+    #[cfg(test)]
+    pub(crate) fn tagged(credits: TrackCredits, artist: &str, album: &str, path: &str) -> Self {
+        Self {
+            credits,
+            artist: Some(artist.to_string()),
+            album: Some(album.to_string()),
+            file: gio::File::for_path(path),
+            ..Default::default()
+        }
+    }
+
     // Movement `number` of `work`, which is track `number` of the album
     // `release`, so that the movements follow each other in their order
     #[cfg(test)]
@@ -1067,6 +1079,11 @@ impl Track {
                 .path()
                 .unwrap_or_else(|| PathBuf::from(data.uri())),
         })
+    }
+
+    // The dates of its tags, see `TrackCredits::tag_dates()`
+    pub(crate) fn tag_dates(&self) -> crate::tag_date::TagDates {
+        self.imp().data.borrow().credits().tag_dates()
     }
 
     // The artist that shuffling keeps from coming twice in a row, see

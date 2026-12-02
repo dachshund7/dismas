@@ -509,16 +509,23 @@ impl Queue {
     pub(crate) fn sort(&self, key: SortKey) -> bool {
         let tracks = self.tracks();
         // Only the first track of each unit is sorted by, so the movements
-        // that continue a work, and every track for Reverse, need nothing
-        // else, see `sort::sorted_order()`
+        // that continue a work need nothing else but their dates, which the
+        // album's dates are the earliest of, and every track for Reverse
+        // nothing at all, see `sort::sorted_order()`
         let entries: Vec<sort::Entry> = tracks
             .iter()
             .enumerate()
             .map(|(pos, track)| {
                 let continues = pos > 0 && continues_work(&tracks[pos - 1], track);
-                if continues || key == SortKey::Reverse {
+                if key == SortKey::Reverse {
                     sort::Entry {
                         continues_work: continues,
+                        ..sort::Entry::default()
+                    }
+                } else if continues {
+                    sort::Entry {
+                        continues_work: true,
+                        tag_dates: track.tag_dates(),
                         ..sort::Entry::default()
                     }
                 } else {
@@ -985,7 +992,13 @@ fn restored_order<T: Eq + Hash>(current: &[T], saved: &[T]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::track::{Missing, TrackData};
+    use crate::{
+        audio::{
+            TrackCredits,
+            track::{Missing, TrackData},
+        },
+        tag_date::DateKind,
+    };
     use std::{cell::RefCell, rc::Rc};
 
     fn queue_of(n: usize) -> (Queue, Vec<Track>) {
@@ -1501,6 +1514,57 @@ mod tests {
         queue.restore_tracks(&t);
         assert_eq!(order(&queue, &t), [0, 1, 2]);
         assert_eq!(queue.current().as_ref(), Some(a2));
+    }
+
+    // A track of the album `album` with these credits
+    fn tagged_track(album: &str, credits: TrackCredits) -> Track {
+        let number = credits.track_number.unwrap_or_default();
+        Track::new(TrackData::tagged(
+            credits,
+            "Artist",
+            album,
+            &format!("/music/{album}/{number:02}.flac"),
+        ))
+    }
+
+    // Movement or track `number` of a reissue, dated as given
+    fn dated_track(
+        album: &str,
+        number: u32,
+        work: Option<&str>,
+        date: Option<&str>,
+        original: Option<&str>,
+    ) -> Track {
+        tagged_track(
+            album,
+            TrackCredits {
+                work: work.map(ToString::to_string),
+                movement: work.map(|_| format!("Movement {number}")),
+                track_number: Some(number),
+                album_artist: Some("Artist".to_string()),
+                date: date.map(ToString::to_string),
+                original_date: original.map(ToString::to_string),
+                ..Default::default()
+            },
+        )
+    }
+
+    // A reissue whose first track lacks the Date tag goes by the earliest
+    // Date of its tracks, whether or not they're the movements of a work
+    #[test]
+    fn sorting_by_date_reads_the_dates_of_every_movement() {
+        for work in [None, Some("Symphony")] {
+            let tracks = vec![
+                dated_track("Reissue", 1, work, None, Some("1965")),
+                dated_track("Reissue", 2, work, Some("2015"), Some("1965")),
+                dated_track("Reissue", 3, work, Some("2015"), Some("1965")),
+                dated_track("Other", 1, None, Some("1990"), Some("1990")),
+            ];
+            let queue = Queue::default();
+            queue.add_tracks(&tracks);
+            assert!(queue.sort(SortKey::Date(DateKind::Released)));
+            assert_eq!(order(&queue, &tracks), [3, 0, 1, 2], "work: {work:?}");
+        }
     }
 
     #[test]
