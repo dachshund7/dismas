@@ -510,9 +510,59 @@ fn the_album_artist_of_a_track_that_is_not_a_movement_is_kept_as_an_artist() {
     };
     assert_eq!(
         performers(None).as_deref(),
-        Some("\na\tthe kinks\tThe Kinks\tKinks, The\t\n")
+        Some("\nthe kinks\ta\tThe Kinks\tKinks, The\t\n")
     );
     assert_eq!(performers(Some(("Arthur", "Victoria"))), None);
+}
+
+// A performer is found by their key alone, never by the name or the sort name
+// of another performer written as that key is, as "1975" is the sort name of
+// "The 1975"
+#[test]
+fn a_performer_is_not_found_by_another_ones_sort_name() {
+    use lofty::tag::{ItemKey, Tag, TagType};
+
+    let conn = test_db();
+    for (path, artist, sort) in [
+        ("/m/a/01.flac", "The 1975", Some("1975")),
+        ("/m/b/01.flac", "1975", None),
+    ] {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::AlbumTitle, artist.to_string());
+        tag.insert_text(ItemKey::TrackArtist, artist.to_string());
+        tag.insert_text(ItemKey::AlbumArtist, artist.to_string());
+        if let Some(sort) = sort {
+            tag.insert_text(ItemKey::AlbumArtistSortOrder, sort.to_string());
+            tag.insert_text(ItemKey::TrackArtistSortOrder, sort.to_string());
+        }
+        let tags = super::TrackTags::from_tag(
+            &tag,
+            super::TrackPlace::File(Path::new(path)),
+            &super::ExtraComments::default(),
+            (None, None),
+        );
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, search,
+                                 performers)
+             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, '', ?3)",
+            rusqlite::params![path.as_bytes(), artist, tags.performers],
+        )
+        .unwrap();
+    }
+    let found = |name: &str| {
+        let filter = super::TrackFilter {
+            performer: Some(super::composer_key(name)),
+            ..Default::default()
+        };
+        let mut albums: Vec<String> = super::query_search_albums(&conn, &filter, &[])
+            .unwrap()
+            .into_keys()
+            .collect();
+        albums.sort();
+        albums
+    };
+    assert_eq!(found("1975"), ["1975"]);
+    assert_eq!(found("The 1975"), ["The 1975"]);
 }
 
 #[test]
@@ -686,10 +736,10 @@ fn performers_are_kept_with_their_kinds_and_roles() {
         ])
         .as_deref(),
         Some(
-            "\nc\tphilippe herreweghe\tPhilippe Herreweghe\tHerreweghe, Philippe\t\n\
-                 e\tcollegium vocale gent\tCollegium Vocale Gent\tCollegium Vocale Gent\t\
+            "\nphilippe herreweghe\tc\tPhilippe Herreweghe\tHerreweghe, Philippe\t\n\
+                 collegium vocale gent\te\tCollegium Vocale Gent\tCollegium Vocale Gent\t\
                  choir vocals\n\
-                 s\tilse eerens\tIlse Eerens\tEerens, Ilse\tsoprano vocals\n"
+                 ilse eerens\ts\tIlse Eerens\tEerens, Ilse\tsoprano vocals\n"
         )
     );
 
@@ -708,8 +758,8 @@ fn performers_are_kept_with_their_kinds_and_roles() {
         ])
         .as_deref(),
         Some(
-            "\na\tthe kinks\tThe Kinks\tKinks, The\t\n\
-                 a\tpink floyd\tPink Floyd\tPink Floyd\t\n"
+            "\nthe kinks\ta\tThe Kinks\tKinks, The\t\n\
+                 pink floyd\ta\tPink Floyd\tPink Floyd\t\n"
         )
     );
 }
@@ -3173,7 +3223,7 @@ fn time_performers() {
         let album = i / 10;
         let conductor = format!("Conductor {}", album % 1000);
         let performers = format!(
-            "\nc\t{}\t{conductor}\t{conductor}\t\n",
+            "\n{}\tc\t{conductor}\t{conductor}\t\n",
             conductor.to_lowercase()
         );
         let composers = format!(
@@ -4243,8 +4293,8 @@ fn the_works_page_lists_only_the_people_of_works() {
 
     let conn = test_db();
     let vivaldi = "\nantonio vivaldi\tAntonio Vivaldi\tVivaldi, Antonio\n";
-    let violinist = "\ns\tenrico onofri\tEnrico Onofri\tOnofri, Enrico\tviolin\n";
-    let conductor = "\nc\tgiovanni antonini\tGiovanni Antonini\tAntonini, Giovanni\t\n";
+    let violinist = "\nenrico onofri\ts\tEnrico Onofri\tOnofri, Enrico\tviolin\n";
+    let conductor = "\ngiovanni antonini\tc\tGiovanni Antonini\tAntonini, Giovanni\t\n";
     // A sonata tagged with its work, and a concerto whose tracks only
     // name it in their titles
     for (path, album, work, performers) in [
@@ -4304,14 +4354,14 @@ fn performers_are_listed_once_by_what_they_do_the_most() {
     use crate::audio::PerformerKind;
 
     let conn = test_db();
-    let herreweghe = "c\tphilippe herreweghe\tPhilippe Herreweghe\tHerreweghe, Philippe\t";
-    let cvg = "e\tcollegium vocale gent\tCollegium Vocale Gent\tCollegium Vocale Gent\t\
+    let herreweghe = "philippe herreweghe\tc\tPhilippe Herreweghe\tHerreweghe, Philippe\t";
+    let cvg = "collegium vocale gent\te\tCollegium Vocale Gent\tCollegium Vocale Gent\t\
                    choir vocals";
-    let eerens = "s\tilse eerens\tIlse Eerens\tEerens, Ilse\tsoprano vocals";
+    let eerens = "ilse eerens\ts\tIlse Eerens\tEerens, Ilse\tsoprano vocals";
     // Named in the album artist of a track she doesn't sing on
-    let eerens_guessed = "e\tilse eerens\tIlse Eerens\tIlse Eerens\t";
-    let chandler = "c\tadrian chandler\tAdrian Chandler\tChandler, Adrian\t";
-    let chandler_solo = "s\tadrian chandler\tAdrian Chandler\tChandler, Adrian\tsolo violin";
+    let eerens_guessed = "ilse eerens\te\tIlse Eerens\tIlse Eerens\t";
+    let chandler = "adrian chandler\tc\tAdrian Chandler\tChandler, Adrian\t";
+    let chandler_solo = "adrian chandler\ts\tAdrian Chandler\tChandler, Adrian\tsolo violin";
     let entries = |lines: &[&str]| format!("\n{}\n", lines.join("\n"));
     for (path, album, performers, composers) in [
         (
@@ -4444,16 +4494,16 @@ fn artists_are_listed_when_nothing_else_names_them() {
     use crate::audio::PerformerKind;
 
     let conn = test_db();
-    let artist = |name: &str, sort: &str| format!("a\t{}\t{name}\t{sort}\t", name.to_lowercase());
+    let artist = |name: &str, sort: &str| format!("{}\ta\t{name}\t{sort}\t", name.to_lowercase());
     let kinks = artist("The Kinks", "Kinks, The");
-    let ray = "s\tray davies\tRay Davies\tDavies, Ray\tlead vocals".to_string();
+    let ray = "ray davies\ts\tRay Davies\tDavies, Ray\tlead vocals".to_string();
     let rostropovich_solo =
-        "s\tmstislav rostropovich\tMstislav Rostropovich\tRostropovich, Mstislav\tcello"
+        "mstislav rostropovich\ts\tMstislav Rostropovich\tRostropovich, Mstislav\tcello"
             .to_string();
     let rostropovich = artist("Mstislav Rostropovich", "Mstislav Rostropovich");
-    let zefiro_guessed = "e\tensemble zefiro\tEnsemble Zefiro\tEnsemble Zefiro\t".to_string();
+    let zefiro_guessed = "ensemble zefiro\te\tEnsemble Zefiro\tEnsemble Zefiro\t".to_string();
     let zefiro = artist("Ensemble Zefiro", "Ensemble Zefiro");
-    let luks = "c\tvaclav luks\tVáclav Luks\tLuks, Václav\t".to_string();
+    let luks = "vaclav luks\tc\tVáclav Luks\tLuks, Václav\t".to_string();
     let hendrix = artist("Jimi Hendrix Experience", "Jimi Hendrix Experience");
     let heartbreakers = artist(
         "Tom Petty and the Heartbreakers",
@@ -4571,14 +4621,14 @@ fn artists_are_listed_when_nothing_else_names_them() {
         (
             "/m/D1/01.opus",
             "d1",
-            entries(&[&"s\tbob dylan\tBob Dylan\tDylan, Bob\tvocals".to_string()]),
+            entries(&[&"bob dylan\ts\tBob Dylan\tDylan, Bob\tvocals".to_string()]),
             composer("Bob Dylan"),
             None,
         ),
         (
             "/m/D2/01.opus",
             "d2",
-            entries(&[&"s\tbob dylan\tBob Dylan\tDylan, Bob\tvocals".to_string()]),
+            entries(&[&"bob dylan\ts\tBob Dylan\tDylan, Bob\tvocals".to_string()]),
             composer("Bob Dylan"),
             None,
         ),
@@ -4656,7 +4706,7 @@ fn artists_are_listed_when_nothing_else_names_them() {
         (
             "/m/JC/01.opus",
             "jc",
-            entries(&[&"s\tjohnny cash\tJohnny Cash\tCash, Johnny\tvocals".to_string()]),
+            entries(&[&"johnny cash\ts\tJohnny Cash\tCash, Johnny\tvocals".to_string()]),
             composer("Nick Cave"),
             None,
         ),
@@ -5334,8 +5384,8 @@ fn works_are_listed_with_their_recordings() {
     let conn = test_db();
     let dvorak = "\nantonin dvorak\tAntonín Dvořák\tDvořák, Antonín\n";
     let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
-    let herreweghe = "\nc\tphilippe herreweghe\tPhilippe Herreweghe\tHerreweghe, Philippe\t\n";
-    let eerens = "\ns\tilse eerens\tIlse Eerens\tEerens, Ilse\tsoprano vocals\n";
+    let herreweghe = "\nphilippe herreweghe\tc\tPhilippe Herreweghe\tHerreweghe, Philippe\t\n";
+    let eerens = "\nilse eerens\ts\tIlse Eerens\tEerens, Ilse\tsoprano vocals\n";
     // (path, album, year, disc, track, work, name, composers, order, performers, search)
     type Row<'a> = (
         &'a str,
@@ -5953,7 +6003,7 @@ fn a_work_played_again_on_an_album_is_split_only_by_another_date_or_other_perfor
             let performers = (!performers.is_empty()).then(|| {
                 performers
                     .iter()
-                    .map(|key| format!("\ns\t{key}\t{key}\t{key}\t"))
+                    .map(|key| format!("\n{key}\ts\t{key}\t{key}\t"))
                     .collect::<String>()
                     + "\n"
             });

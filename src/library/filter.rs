@@ -438,7 +438,7 @@ impl TrackFilter {
         }
         if let Some(key) = &self.performer {
             sql.push_str(" AND instr(performers, ?) > 0");
-            values.push(Value::Text(format!("\t{key}\t")).into());
+            values.push(Value::Text(format!("\n{key}\t")).into());
         }
         if !self.works.is_empty() {
             sql.push_str(&format!(

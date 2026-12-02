@@ -384,9 +384,9 @@ pub(super) fn query_performers(
             let mut by_artist = false;
             for line in entries.lines() {
                 let mut fields = line.split('\t');
-                let (Some(kind), Some(key), Some(name), Some(sort), Some(role)) = (
-                    fields.next().and_then(performer_kind_from_code),
+                let (Some(key), Some(kind), Some(name), Some(sort), Some(role)) = (
                     fields.next(),
+                    fields.next().and_then(performer_kind_from_code),
                     fields.next(),
                     fields.next(),
                     fields.next(),
@@ -440,7 +440,7 @@ pub(super) fn query_performers(
             let performs = |key: &str| {
                 entries
                     .lines()
-                    .filter_map(|line| line.split('\t').nth(1))
+                    .filter_map(|line| line.split('\t').next())
                     .any(|on| has_name(on, key))
             };
             let composer_keys = [composers, work_composers]
@@ -612,10 +612,12 @@ pub(crate) fn credited_work_composers(
 }
 
 // The conductors and performers of a track, as the library keeps them: a
-// line for each, with its kind ("c", "e", "s" or "a", see `PerformerKind`),
-// its key, as for composers, its name, the name it's sorted by, and its
-// role, separated by tabs, between line breaks, so that a filter finds a
-// performer by "\t{key}\t", whatever its kind (`TrackFilter`). People are
+// line for each, with its key, as for composers, its kind ("c", "e", "s" or
+// "a", see `PerformerKind`), its name, the name it's sorted by, and its
+// role, separated by tabs, between line breaks. The key comes first, so that
+// a filter finds a performer by "\n{key}\t", whatever its kind
+// (`TrackFilter`), and never by a name or a sort name that another
+// performer's key is written as, e.g. "1975" for "The 1975". People are
 // sorted by their last names, groups by their names, and artists by the
 // sort names their tags give them, or else their names
 pub(super) fn performer_entries(performers: &[ListedPerformer]) -> Option<String> {
@@ -634,8 +636,8 @@ pub(super) fn performer_entries(performers: &[ListedPerformer]) -> Option<String
         };
         entries.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\n",
-            performer_kind_code(performer.kind),
             composer_key(&performer.name),
+            performer_kind_code(performer.kind),
             clean(&performer.name),
             clean(&sort),
             clean(performer.role.as_deref().unwrap_or_default()),

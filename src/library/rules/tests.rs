@@ -70,7 +70,7 @@ impl Row {
     // A movement of a work, played by `performer`
     fn movement(self, work: &'static str, place: &'static str, performer: &str) -> Self {
         let performers = format!(
-            "\ns\t{key}\t{performer}\t{performer}\tpiano\n",
+            "\n{key}\ts\t{performer}\t{performer}\tpiano\n",
             key = performer.to_lowercase()
         );
         self.with(|row| {
