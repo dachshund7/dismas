@@ -70,6 +70,28 @@ impl CoverImage {
             return None;
         }
 
+        // A cover larger than `max_size` is scaled straight from the
+        // frame, row by row with its stride, as a copy of it first would
+        // take as much memory again: 256 MiB for one of 8192 pixels square
+        if let Some((new_width, new_height)) = size_within(width, height, max_size) {
+            let src = frame.buf_slice();
+            let pixels = if has_alpha {
+                area_downscale::<4>(src, width, height, stride, new_width, new_height)
+            } else {
+                area_downscale::<3>(src, width, height, stride, new_width, new_height)
+            };
+            let Some(pixels) = pixels else {
+                warn!("Incomplete cover art");
+                return None;
+            };
+            return Some(CoverImage {
+                width: new_width,
+                height: new_height,
+                has_alpha,
+                pixels,
+            });
+        }
+
         let mut pixels = Vec::with_capacity(row_len * height as usize);
         for row in frame.buf_slice().chunks(stride).take(height as usize) {
             pixels.extend_from_slice(row.get(..row_len)?);
@@ -78,14 +100,12 @@ impl CoverImage {
             warn!("Incomplete cover art");
             return None;
         }
-
-        let cover = CoverImage {
+        Some(CoverImage {
             width,
             height,
             has_alpha,
             pixels,
-        };
-        cover.scaled(max_size)
+        })
     }
 
     // The pixels of a texture made from a cover, without its transparency
@@ -142,13 +162,6 @@ impl CoverImage {
             blur::<Rgb<u8>>(small.width, small.height, small.pixels)?
         };
         Some(CoverImage { pixels, ..small })
-    }
-
-    fn scaled(self, max_size: u32) -> Option<Self> {
-        match self.size_within(max_size) {
-            Some((width, height)) => self.resized(width, height),
-            None => Some(self),
-        }
     }
 
     // The size of the cover scaled down to fit in `max_size`, if it doesn't
@@ -759,6 +772,14 @@ mod tests {
         assert_eq!((cover.width, cover.height), (384, 192));
         assert!(cover.has_alpha);
         assert_eq!(cover.pixels.len(), 384 * 192 * 4);
+        // Scaled from the decoded rows, whatever their stride
+        let (pixels, rest) = cover.pixels.as_chunks::<4>();
+        assert!(rest.is_empty());
+        assert!(
+            pixels
+                .iter()
+                .all(|&[_, g, b, a]| (g, b, a) == (0, 255, 128))
+        );
         assert!(cover.palette().is_some());
 
         let texture = cover.into_texture();
