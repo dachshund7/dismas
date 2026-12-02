@@ -359,13 +359,16 @@ impl LibraryView {
                     return;
                 };
                 let read_again = this.is_work_open(&key);
+                // Left for the Albums page meanwhile, the selection is the
+                // grid's, which the page cleared as it changed
+                let selects_covers = this.shows_works();
                 // Before the other work's covers go, so that they're
                 // unselected
-                if !read_again {
+                if selects_covers && !read_again {
                     this.set_selection_mode(false);
                 }
                 let covers = this.work_covers(&key, recordings, &counts);
-                if read_again {
+                if selects_covers && read_again {
                     // Those of the recordings gone are no longer selected
                     let shown: HashSet<SelectionKey> = covers
                         .iter()
