@@ -39,13 +39,19 @@ use crate::utils;
 // The frames of a CD, which the positions in a sheet count
 const FRAMES_PER_SECOND: u64 = 75;
 
-// Sheets are a few kilobytes; a larger file is something else
+// Sheets are a few kilobytes; a larger file is something else. Only that
+// much of a sheet in the tags is read either, which can be as large as
+// lofty reads an item, 16 MiB
 const MAX_SHEET_SIZE: u64 = 1024 * 1024;
 
 // The format numbers the tracks of a CD up to 99, but sheets that split
 // audiobooks into chapters can go on. Every track takes the tags of the
 // whole file, so a sheet with any number of tracks could fill the memory
 pub(crate) const MAX_TRACK_NUMBER: u32 = 999;
+// The most TRACK or FILE lines read, past which a sheet is cut short: each
+// keeps a track of hundreds of bytes for a line of a few, and a sheet has
+// as many as its numbers, a few more for a track left out
+const MAX_SHEET_LINES: usize = 4 * MAX_TRACK_NUMBER as usize;
 
 // CD-Text fields are at most 80 characters, so a longer value in a sheet
 // is something else. Every track keeps a copy of the album's values, so
@@ -189,6 +195,11 @@ pub(crate) fn parse(text: &str) -> Option<CueSheet> {
     for line in text.lines() {
         let (command, rest) = split_word(line);
         let command = command.to_ascii_uppercase();
+        if matches!(command.as_str(), "FILE" | "TRACK")
+            && (sheet.files.len() >= MAX_SHEET_LINES || tracks.len() >= MAX_SHEET_LINES)
+        {
+            break;
+        }
         let track = tracks.last_mut();
         match (command.as_str(), track) {
             ("FILE", _) => {
@@ -453,6 +464,7 @@ impl SplitSheet {
     // The sheet in the tags of an audio file, which names the file as it
     // was before it was compressed or renamed
     pub(crate) fn embedded(path: &Path, text: &str) -> Option<Self> {
+        let text = &text[..text.floor_char_boundary(MAX_SHEET_SIZE as usize)];
         let sheet = parse(text)?;
         Self::split(path, sheet, |file| {
             (file.unwrap_or(0) == 0).then(|| path.to_path_buf())
@@ -960,14 +972,14 @@ FILE "Elgar - Enigma Variations.wav" WAVE
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // A crafted sheet can name a hundred thousand files, each of which was
+    // A crafted sheet can name thousands of files, each of which was
     // looked for, with a listing of the folder, at each scan
     #[test]
     fn only_the_files_that_tracks_are_in_are_looked_for() {
         let dir = std::env::temp_dir().join(format!("dismas-cue-unused-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sheet = dir.join("Album.cue");
-        let unused: String = (0..5000)
+        let unused: String = (0..MAX_SHEET_LINES - 10)
             .map(|i| format!("FILE \"Missing {i}.wav\" WAVE\n"))
             .collect();
         std::fs::write(
@@ -1011,6 +1023,24 @@ FILE "Elgar - Enigma Variations.wav" WAVE
         assert_eq!(audio_path(&location), Some(dir.join("Album.flac")));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A sheet in the tags, which lofty reads up to 16 MiB, is read only as
+    // far as a `.cue` file is; and no sheet past a few times as many
+    // tracks as it can number, as each keeps hundreds of bytes for a line
+    // of a few
+    #[test]
+    fn a_sheet_is_read_only_so_far() {
+        let path = Path::new("/music/Album.flac");
+        assert!(SplitSheet::embedded(path, SHEET).is_some());
+        let padding = "REM padding\n".repeat(MAX_SHEET_SIZE as usize / 12 + 1);
+        assert!(SplitSheet::embedded(path, &format!("{padding}{SHEET}")).is_none());
+
+        let tracks = |n: usize| format!("{}{SHEET}", "TRACK\n".repeat(n));
+        assert!(parse(&tracks(MAX_SHEET_LINES - 10)).is_some());
+        assert!(parse(&tracks(MAX_SHEET_LINES)).is_none());
+        let files = format!("{}{SHEET}", "FILE \"x.wav\" WAVE\n".repeat(MAX_SHEET_LINES));
+        assert!(parse(&files).is_none());
     }
 
     #[test]
