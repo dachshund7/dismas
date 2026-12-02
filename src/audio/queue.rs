@@ -509,6 +509,11 @@ impl Queue {
             Mixed::ToCome(track) => queue[from + track].clone(),
             Mixed::Arriving(track) => tracks[track].clone(),
         }));
+        // Unshuffled, they come at the end in their own order, as in the
+        // order kept with the playlist, see `Window::put_lacked()`
+        if let Some(before) = self.imp().before_shuffle.borrow_mut().as_mut() {
+            before.extend(tracks.iter().map(ObjectExt::downgrade));
+        }
         // In a single change, from the first track that arrives to the
         // last, rather than one for each run of them
         self.splice_changed(&queue, &mixed);
@@ -659,7 +664,6 @@ impl Queue {
         self.track_at(self.position(track)? + 1)
     }
 
-    // Looks up the current track again, after tracks moved
     // Replaces `n_removed` tracks from `pos` with `added`, with the current
     // track's position worked out first, as the list's `items-changed`
     // handlers read it: the player works out the track that plays next
@@ -1947,6 +1951,22 @@ mod tests {
     // Tracks that arrive in a shuffled queue go among those to come, after
     // the current track and those Play Next put after it, which stay where
     // they are, as do those heard before
+    // Tracks mixed into a shuffled queue unshuffle to the end, in the order
+    // they came in, as they do after a restart from the order kept with the
+    // playlist
+    #[test]
+    fn tracks_mixed_in_unshuffle_in_the_order_they_came() {
+        for seed in 0..20 {
+            let (queue, mut t) = queue_of(4);
+            queue.shuffle(None, &HashMap::new(), 0, &mut seeded(seed));
+            let new: Vec<Track> = (0..6).map(|_| Track::new(TrackData::default())).collect();
+            t.extend(new.iter().cloned());
+            queue.mix_in(&new, |_| HashMap::new(), Some(0), &mut seeded(seed));
+            queue.unshuffle(&[]);
+            assert_eq!(order(&queue, &t), (0..10).collect::<Vec<_>>());
+        }
+    }
+
     #[test]
     fn mix_in_goes_after_the_current_track_and_those_played_next() {
         for seed in 0..50 {
