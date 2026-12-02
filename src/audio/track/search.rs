@@ -273,7 +273,9 @@ fn is_link(word: &str) -> bool {
 // "Lotti, Zelenka, Bach" by "Antonio Lotti, Jan Dismas Zelenka, Johann
 // Sebastian Bach; …"; searching for one of the composers would then match
 // every track of the album. Those names are already searched in the tags of
-// each track, so we leave them out of the album title
+// each track, so we leave them out of the album title. The rest is kept as
+// it is, with the punctuation in its words, which a search keeps too: the
+// album "Who's Next" by "The Who" is found by "who's next"
 fn album_title_search_text(album: &str, album_artist: Option<&str>) -> String {
     let Some(album_artist) = album_artist else {
         return album.to_string();
@@ -282,14 +284,20 @@ fn album_title_search_text(album: &str, album_artist: Option<&str>) -> String {
     let names = normalize_search_text(album_artist);
     let names: std::collections::HashSet<&str> = search_words(&names).collect();
 
-    search_words(album)
-        .filter(|word| !names.contains(normalize_search_text(word).as_str()))
+    album
+        .split_whitespace()
+        .filter(|word| {
+            let word = search_words(word).next().unwrap_or_default();
+            word.is_empty() || !names.contains(normalize_search_text(word).as_str())
+        })
         .join(" ")
 }
 
-// The words of a text, without the punctuation around them
+// The words of a text, between whitespace, without the punctuation around
+// them, as "Saint-Saëns" for "Saint-Saëns:"
 fn search_words(s: &str) -> impl Iterator<Item = &str> {
-    s.split(|c: char| !c.is_alphanumeric())
+    s.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|word| !word.is_empty())
 }
 
@@ -554,14 +562,38 @@ mod tests {
                 "Images: Hommage à Marcel Tournier",
                 Some("Marcel Tournier; Emmanuel Ceysson")
             ),
-            "Images Hommage à"
+            "Images: Hommage à"
         );
         assert_eq!(
             album_title_search_text(
                 "Cantatas, Volume 12",
                 Some("Johann Sebastian Bach; Ton Koopman")
             ),
-            "Cantatas Volume 12"
+            "Cantatas, Volume 12"
+        );
+        // The punctuation in the words is kept, as a search keeps it
+        for (album, artist) in [
+            ("Who's Next", "The Who"),
+            (
+                "The Well-Tempered Clavier",
+                "Johann Sebastian Bach; András Schiff",
+            ),
+            (
+                "St. Matthew Passion",
+                "Johann Sebastian Bach; John Eliot Gardiner",
+            ),
+            // Decomposed, as macOS writes it
+            ("Dvor\u{30c}a\u{301}k: Quartets", "Pavel Haas Quartet"),
+        ] {
+            let text = album_title_search_text(album, Some(artist));
+            assert_eq!(text, album);
+        }
+        assert_eq!(
+            album_title_search_text(
+                "Saint-Saëns: Symphony No. 3",
+                Some("Camille Saint-Saëns; Olivier Latry")
+            ),
+            "Symphony No. 3"
         );
         assert_eq!(
             album_title_search_text("Il giardino di rose", None),
