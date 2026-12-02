@@ -306,6 +306,16 @@ impl Window {
                     win.replace_selected_playlist(name);
                 }
 
+                // The Undo of a queue replaced earlier would drop these
+                // tracks along with those that replaced it, so it goes; not
+                // for a playlist switched to, as the Undo switches back to
+                // the queue. The new tracks of the smart playlist the queue
+                // follows come in another way, and belong to the queue that
+                // the Undo takes away
+                if !tracks.is_empty() && switch_to.is_none() {
+                    win.dismiss_replaced_toast();
+                }
+
                 // Replacing tells about it even without tracks, as the
                 // queue was emptied already, and its Undo puts it back
                 if let Some(replaced) =
@@ -639,6 +649,19 @@ impl Window {
         ));
         replaced.toast.set(Some(&toast));
         self.imp().replaced_undo.replace(Some(replaced));
+    }
+
+    fn dismiss_replaced_toast(&self) {
+        let toast = self
+            .imp()
+            .replaced_undo
+            .borrow()
+            .as_ref()
+            .and_then(|replaced| replaced.toast.upgrade());
+        // Not while it's borrowed: the toast's handler takes it
+        if let Some(toast) = toast {
+            toast.dismiss();
+        }
     }
 
     // A smart playlist was renamed: the Undo of the toast about a replaced
