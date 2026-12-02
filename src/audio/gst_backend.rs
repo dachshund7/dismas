@@ -262,10 +262,12 @@ fn update_position(
     let start = gapless
         .playing()
         .map_or(gst::ClockTime::ZERO, |playing| playing.start);
+    let generation = gapless.generation;
     drop(gapless);
 
     let pos = Duration::from(position.saturating_sub(start));
-    if let Err(e) = sender.try_send(PlaybackAction::UpdatePosition(pos, notify)) {
+    let action = PlaybackAction::UpdatePosition(generation, pos, notify);
+    if let Err(e) = sender.try_send(action) {
         error!("Failed to send UpdatePosition({pos:?}): {e}");
     }
 }
@@ -774,7 +776,8 @@ impl GstBackend {
                         }
                     }
                     gst_play::PlayMessage::EndOfStream(_) => {
-                        if let Err(e) = sender.try_send(PlaybackAction::PlayNext) {
+                        let generation = gapless.lock().unwrap().generation;
+                        if let Err(e) = sender.try_send(PlaybackAction::PlayNext(generation)) {
                             error!("Failed to send PlayNext: {e}");
                         }
                     }
@@ -1472,7 +1475,7 @@ mod tests {
         update_position(&sender, &gapless, gst::ClockTime::from_seconds(90), false);
         assert!(matches!(
             receiver.try_recv(),
-            Ok(PlaybackAction::UpdatePosition(p, false)) if p == Duration::from_secs(30)
+            Ok(PlaybackAction::UpdatePosition(_, p, false)) if p == Duration::from_secs(30)
         ));
         // Between seconds too, for the lyrics
         update_position(
@@ -1483,7 +1486,7 @@ mod tests {
         );
         assert!(matches!(
             receiver.try_recv(),
-            Ok(PlaybackAction::UpdatePosition(p, false)) if p == Duration::from_millis(30_500)
+            Ok(PlaybackAction::UpdatePosition(_, p, false)) if p == Duration::from_millis(30_500)
         ));
 
         // Past the end, the next part of the file takes over, until the
@@ -1493,14 +1496,15 @@ mod tests {
             receiver.try_recv(),
             Ok(PlaybackAction::TrackAdvanced(3, ref id)) if id == "track03"
         ));
+        // Of the generation the player loaded, which a gapless switch keeps
         assert!(matches!(
             receiver.try_recv(),
-            Ok(PlaybackAction::UpdatePosition(p, false)) if p == Duration::from_secs(5)
+            Ok(PlaybackAction::UpdatePosition(3, p, false)) if p == Duration::from_secs(5)
         ));
         update_position(&sender, &gapless, gst::ClockTime::from_seconds(126), false);
         assert!(matches!(
             receiver.try_recv(),
-            Ok(PlaybackAction::UpdatePosition(p, false)) if p == Duration::from_secs(6)
+            Ok(PlaybackAction::UpdatePosition(_, p, false)) if p == Duration::from_secs(6)
         ));
         assert!(receiver.try_recv().is_err());
 
@@ -1524,7 +1528,7 @@ mod tests {
         update_position(&sender, &gapless, gst::ClockTime::from_seconds(121), false);
         assert!(matches!(
             receiver.try_recv(),
-            Ok(PlaybackAction::UpdatePosition(p, false)) if p == Duration::from_secs(61)
+            Ok(PlaybackAction::UpdatePosition(_, p, false)) if p == Duration::from_secs(61)
         ));
         assert!(receiver.try_recv().is_err());
     }

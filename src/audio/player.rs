@@ -144,7 +144,8 @@ pub(crate) enum PlaybackAction {
     SkipPrevious,
     SkipNext,
 
-    UpdatePosition(Duration, bool),
+    // The position of the track of a generation, and whether to notify it
+    UpdatePosition(u64, Duration, bool),
     VolumeChanged(f64),
     // A volume asked for from outside, as the volume slider shows it
     SetVolume(f64),
@@ -154,7 +155,8 @@ pub(crate) enum PlaybackAction {
     // In microseconds, negative to go back
     Seek(i64),
     SeekTo(Duration),
-    PlayNext,
+    // The track of a generation ended
+    PlayNext(u64),
     // The track handed over to the backend started playing, or the
     // pipeline went on to the next track of the same file
     TrackAdvanced(u64, String),
@@ -710,11 +712,22 @@ impl AudioPlayer {
             PlaybackAction::Stop => self.stop(),
             PlaybackAction::SkipPrevious => self.skip_previous(),
             PlaybackAction::SkipNext => self.skip_next(),
-            PlaybackAction::UpdatePosition(pos, notify) => self.position_reported(pos, notify),
+            // Those of a track before the one loaded last, which can come in
+            // the turn of the main loop that loaded it, aren't this one's,
+            // as for `track_advanced()`
+            PlaybackAction::UpdatePosition(generation, pos, notify) => {
+                if generation == self.backend.generation() {
+                    self.position_reported(pos, notify);
+                }
+            }
             PlaybackAction::VolumeChanged(vol) => self.update_volume(vol),
             PlaybackAction::SetVolume(vol) => self.set_volume(vol),
             PlaybackAction::StepVolume(steps) => self.step_volume(steps),
-            PlaybackAction::PlayNext => self.play_next(),
+            PlaybackAction::PlayNext(generation) => {
+                if generation == self.backend.generation() {
+                    self.play_next();
+                }
+            }
             PlaybackAction::TrackAdvanced(generation, uri) => self.track_advanced(generation, &uri),
             PlaybackAction::TrackLoaded => self.backend.loaded(),
             PlaybackAction::TrackFailed(generation, handed) => {
