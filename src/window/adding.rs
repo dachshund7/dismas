@@ -65,26 +65,37 @@ impl Window {
                 let Some(files) = tracks.files(&win).await else {
                     return;
                 };
-                // Another playlist could be switched to while the albums'
-                // tracks are read, or while the tracks they wait for are,
-                // and they'd go among its tracks
-                win.after_loads(move |win| {
-                    if win.selected_playlist() != selected {
-                        win.add_toast(i18n("Unable to add to the playlist"));
-                        return;
-                    }
-                    win.load_into_queue(
-                        files,
-                        QueueMode::Add,
-                        LoadOptions {
-                            place: Place::Next,
-                            following,
-                            ..Default::default()
-                        },
-                    );
-                });
+                win.add_to_selected(
+                    &selected,
+                    files,
+                    LoadOptions {
+                        place: Place::Next,
+                        following,
+                        ..Default::default()
+                    },
+                );
             }
         ));
+    }
+
+    // Adds tracks looked up for the playlist that was selected when they
+    // were asked for, `selected`: another one could be switched to while
+    // they're looked up, or while the tracks they wait for are read, and
+    // they'd go among its tracks
+    pub(super) fn add_to_selected(
+        &self,
+        selected: &str,
+        files: Vec<gio::File>,
+        options: LoadOptions,
+    ) {
+        let selected = selected.to_string();
+        self.after_loads(move |win| {
+            if win.selected_playlist() != selected {
+                win.add_toast(i18n("Unable to add to the playlist"));
+                return;
+            }
+            win.load_into_queue(files, QueueMode::Add, options);
+        });
     }
 
     // Tracks of the queue are moved, without the playing one, which

@@ -132,15 +132,10 @@ impl Window {
         }
     }
 
-    // Adds the files to the end of the queue
-    pub(super) fn queue_tracks(&self, queue: Vec<gio::File>, mode: QueueMode) {
-        self.load_into_queue(queue, mode, LoadOptions::default());
-    }
-
-    // The same for tracks added from the tracks page, which follows
-    // `following` once they're in, for all those of a smart playlist made
-    // by the user, if they take over from what it follows, see
-    // `taking_over()`
+    // Adds the files to the end of the queue, for tracks added from the
+    // tracks page, which follows `following` once they're in, for all those
+    // of a smart playlist made by the user, if they take over from what it
+    // follows, see `taking_over()`
     pub(super) fn add_to_queue(&self, queue: Vec<gio::File>, following: Option<Following>) {
         self.load_into_queue(
             queue,

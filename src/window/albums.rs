@@ -86,8 +86,13 @@ impl Window {
         self.queue_albums(albums, play);
     }
 
-    // Adds the tracks of albums to the queue, or plays them in its place
+    // Adds the tracks of albums to the queue, or plays them in its place.
+    // Both are asked for before the albums' tracks are looked up: Play
+    // takes its turn among the requests to play, see `request_play()`, and
+    // the tracks are added to the playlist selected now
     fn queue_albums(&self, albums: Vec<(String, TrackFilter)>, play: bool) {
+        let request = play.then(|| self.request_play());
+        let selected = self.selected_playlist();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -96,10 +101,10 @@ impl Window {
                     return;
                 };
 
-                if play {
-                    win.play_shown_tracks(files, 0, None);
-                } else {
-                    win.queue_tracks(files, QueueMode::Add);
+                match request {
+                    Some(request) if win.imp().play_request.get() != request => {}
+                    Some(_) => win.play_shown_tracks(files, 0, None),
+                    None => win.add_to_selected(&selected, files, LoadOptions::default()),
                 }
             }
         ));
@@ -451,19 +456,17 @@ impl Window {
         if drag.selection {
             self.imp().library_view.set_selection_mode(false);
         }
+        let selected = self.selected_playlist();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
             async move {
                 if let Some(files) = win.album_files(drag.albums).await {
-                    win.load_into_queue(
-                        files,
-                        QueueMode::Add,
-                        LoadOptions {
-                            place: before.map_or(Place::End, Place::Before),
-                            ..Default::default()
-                        },
-                    );
+                    let options = LoadOptions {
+                        place: before.map_or(Place::End, Place::Before),
+                        ..Default::default()
+                    };
+                    win.add_to_selected(&selected, files, options);
                 }
             }
         ));
