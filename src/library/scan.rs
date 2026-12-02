@@ -377,10 +377,14 @@ fn is_not_there(error: &std::io::Error) -> bool {
 // `read_roots()`, and returns the albums whose cover should be looked for
 // again. The files in the `unread` folders, which couldn't be read whole,
 // keep their tracks. The scan `started` reading the folders then, in
-// seconds since the epoch. With `changes_after`, the tracks of the files it
-// reads again keep their rows from before, see `changed_tracks`, and the
-// rows numbered up to it go, as nothing needs them; without it, none are
-// kept
+// seconds since the epoch. The tracks of the files it reads again keep
+// their rows from before, see `changed_tracks`, and the rows numbered up to
+// `changes_after` go first, as nothing needs them, or all of them without
+// it. The rows are kept without it too: a queue can start following a smart
+// playlist in the middle of the scan, from the number from before it, see
+// `seen::settled_arrival()`, and needs the changes the scan makes. They go
+// at the start of the next scan, not at the end of this one, where a
+// following whose rule was read before the last chunk could start after
 pub(super) fn scan_with(
     conn: &mut Connection,
     roots: &Roots,
@@ -560,16 +564,14 @@ pub(super) fn scan_with(
                 // tracks of an audio file that a CUE sheet splits now, and
                 // those of a file read again for a new version of the schema
                 let was_known = known.contains_key(key);
-                if was_known && changes_after.is_some() {
+                if was_known {
                     keep_changed.execute(params![seen.next_number()?, key])?;
                 }
                 delete.execute([key])?;
                 let files = source.files();
                 // Renamed as it was tagged, as Picard does with Rename
                 // Files on: new by its path, but not as a file
-                if let Some((file, identity)) = files
-                    .first()
-                    .filter(|_| !was_known && changes_after.is_some())
+                if let Some((file, identity)) = files.first().filter(|_| !was_known)
                     && let Some(old) = seen.moved_from(file, identity)?
                 {
                     let number = seen.next_number()?;

@@ -1226,6 +1226,17 @@ fn last_arrival(conn: &rusqlite::Connection) -> i64 {
     .unwrap()
 }
 
+// The last number a file took, which the numbers of the changes to the
+// files read again, see `changed_tracks`, can be past
+fn last_file_arrival(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT coalesce(MAX(arrival), 0) FROM seen_files",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
 // When the tracks of a file were added
 fn added_at(conn: &rusqlite::Connection, file: &Path) -> i64 {
     conn.query_row(
@@ -1329,7 +1340,7 @@ fn files_the_library_has_had_are_not_new() {
     let roots = roots_of(&[&music]);
     let scan = |conn: &mut rusqlite::Connection| {
         scan_roots(conn, &roots, &sender).unwrap();
-        assert_eq!(last_arrival(conn), 0);
+        assert_eq!(last_file_arrival(conn), 0);
     };
     scan(&mut conn);
     let album = music.join("Album");
@@ -1390,11 +1401,13 @@ fn files_the_library_has_had_are_not_new() {
     scan(&mut conn);
     assert_eq!(tracks(&conn, &music).len(), 5);
 
-    // But a copy is new
+    // But a copy is new. The numbers before it are those of the changes
+    // above, see `changed_tracks`
+    let next = last_arrival(&conn) + 1;
     std::fs::copy(album.join("Two.wav"), music.join("Copy.wav")).unwrap();
     scan_roots(&mut conn, &roots, &sender).unwrap();
-    assert_eq!(arrival(&conn, &music.join("Copy.wav")), Some(1));
-    assert_eq!(last_arrival(&conn), 1);
+    assert_eq!(arrival(&conn, &music.join("Copy.wav")), Some(next));
+    assert_eq!(last_arrival(&conn), next);
 
     for dir in [&music, &other, &trash] {
         std::fs::remove_dir_all(dir).unwrap();
@@ -1435,16 +1448,18 @@ fn files_new_to_the_library_take_arrival_numbers() {
     scan_roots_at(&mut conn, &roots, &sender, now + 300).unwrap();
     assert_eq!(arrival(&conn, &copied), Some(super::seen::WAITING));
     assert_eq!(last_arrival(&conn), 1);
+    // Its track without tags is kept as it was, under a number of its own,
+    // see `changed_tracks`, and the file takes the next
     write_test_wav(&copied, 1);
     scan_roots_at(&mut conn, &roots, &sender, now + 400).unwrap();
-    assert_eq!(arrival(&conn, &copied), Some(2));
+    assert_eq!(arrival(&conn, &copied), Some(3));
 
     // A renamed file keeps its number
     let renamed = music.join("Renamed.wav");
     std::fs::rename(&old, &renamed).unwrap();
     scan_roots_at(&mut conn, &roots, &sender, now + 500).unwrap();
     assert_eq!(arrival(&conn, &renamed), Some(1));
-    assert_eq!(last_arrival(&conn), 2);
+    assert_eq!(last_file_arrival(&conn), 3);
 
     std::fs::remove_dir_all(&music).unwrap();
     std::fs::remove_dir_all(&elsewhere).unwrap();
@@ -1505,7 +1520,7 @@ fn a_file_keeps_when_it_was_added() {
     scan_roots_at(&mut conn, &roots, &sender, now + 800).unwrap();
     assert_eq!(added_at(&conn, &renamed), now + 800);
     assert_eq!(arrival(&conn, &renamed), number);
-    assert_eq!(last_arrival(&conn), 2);
+    assert_eq!(last_file_arrival(&conn), 2);
 
     std::fs::remove_dir_all(&music).unwrap();
     std::fs::remove_dir_all(&elsewhere).unwrap();
@@ -1688,16 +1703,19 @@ fn the_rows_of_the_files_the_library_has_had() {
     scan_roots(&mut conn, &roots, &sender).unwrap();
     std::fs::rename(music.join("Song.wav"), music.join("Renamed.wav")).unwrap();
     scan_roots(&mut conn, &roots, &sender).unwrap();
-    assert_eq!(last_arrival(&conn), 0);
+    assert_eq!(last_file_arrival(&conn), 0);
 
-    // Two paths to one new file, read in one scan, are one file
+    // Two paths to one new file, read in one scan, are one file. The
+    // numbers before it are those of the changes above, see
+    // `changed_tracks`
+    let number = Some(last_arrival(&conn) + 1);
     let new = music.join("New.wav");
     write_test_wav(&new, 1);
     std::fs::hard_link(&new, music.join("New again.wav")).unwrap();
     scan_roots(&mut conn, &roots, &sender).unwrap();
-    assert_eq!(arrival(&conn, &new), Some(1));
-    assert_eq!(arrival(&conn, &music.join("New again.wav")), Some(1));
-    assert_eq!(last_arrival(&conn), 1);
+    assert_eq!(arrival(&conn, &new), number);
+    assert_eq!(arrival(&conn, &music.join("New again.wav")), number);
+    assert_eq!(Some(last_file_arrival(&conn)), number);
 
     // A sheet put beside a file that has a number has it too, as the
     // tracks are then kept under the sheet's path
@@ -1705,14 +1723,14 @@ fn the_rows_of_the_files_the_library_has_had() {
     let sheet = music.join("New.cue");
     write_test_sheet(&sheet, "New.wav");
     scan_roots(&mut conn, &roots, &sender).unwrap();
-    assert_eq!(arrival(&conn, &sheet), Some(1));
+    assert_eq!(arrival(&conn, &sheet), number);
 
     // And a file read again keeps it
     write_test_wav(&new, 2);
     scan_roots(&mut conn, &roots, &sender).unwrap();
-    assert_eq!(arrival(&conn, &sheet), Some(1));
-    assert_eq!(arrival(&conn, &new), Some(1));
-    assert_eq!(last_arrival(&conn), 1);
+    assert_eq!(arrival(&conn, &sheet), number);
+    assert_eq!(arrival(&conn, &new), number);
+    assert_eq!(Some(last_file_arrival(&conn)), number);
 
     std::fs::remove_dir_all(&music).unwrap();
 }
@@ -5977,9 +5995,11 @@ fn mapped_paths_must_be_absolute() {
     }
 }
 
-// While something follows a smart playlist, a file read again keeps what
-// its tracks were before, a row for each change, under a new number, see
-// `changed_tracks`; once nothing needs them, they go, and none are kept
+// A file read again keeps what its tracks were before, a row for each
+// change, under a new number, see `changed_tracks`; once nothing needs them,
+// they go at the start of the next scan. A scan with nothing following
+// keeps those of its own changes too, for a following that starts in its
+// middle, from the number from before it
 #[test]
 fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
     use std::borrow::Cow;
@@ -6049,6 +6069,10 @@ fn a_file_tagged_again_keeps_its_rows_from_before_while_something_follows() {
     assert!(rows(&conn).is_empty());
     tagged(&song, "Bach", 4);
     scan_roots_keeping(&mut conn, &roots, &sender, 500, None).unwrap();
+    let kept = rows(&conn);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].1.contains("telemann"), "{kept:?}");
+    scan_roots_keeping(&mut conn, &roots, &sender, 600, None).unwrap();
     assert!(rows(&conn).is_empty());
 
     std::fs::remove_dir_all(&music).unwrap();
@@ -6266,7 +6290,8 @@ fn a_file_renamed_as_it_is_tagged_keeps_its_rows_from_before() {
     assert_eq!(rows[1].1.as_deref(), Some(path_bytes(&after)));
     let after = third;
     rows.clear();
-    // Only while something follows
+    // With nothing following too, for a following that starts in the
+    // middle of the scan, see `scan_with()`
     let other = music.join("Gigue again.wav");
     std::fs::rename(&after, &other).unwrap();
     tag(&other, "Handel");
@@ -6275,7 +6300,7 @@ fn a_file_renamed_as_it_is_tagged_keeps_its_rows_from_before() {
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM changed_tracks", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(n, 0);
+    assert_eq!(n, 1);
 
     std::fs::remove_dir_all(&music).unwrap();
 }
