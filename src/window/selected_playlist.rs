@@ -34,6 +34,10 @@ impl Window {
             }
             Err(e) => log::warn!("Unable to list the playlists: {e}"),
         }
+        match rule_files::read_names() {
+            Ok(names) => self.retain_kept_smart_playlists(&names),
+            Err(e) => log::warn!("Unable to list the smart playlists: {e}"),
+        }
         self.update_playlist_labels();
         self.update_playlists_menu();
     }

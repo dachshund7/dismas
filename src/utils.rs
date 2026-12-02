@@ -139,6 +139,30 @@ pub(crate) fn settings_manager() -> gio::Settings {
     gio::Settings::new(app_id)
 }
 
+// Settings for a test, kept in memory, never the user's: the schema in
+// `data/` is compiled, once a run, into a folder of the tests' own
+#[cfg(test)]
+pub(crate) fn test_settings() -> gio::Settings {
+    static SCHEMAS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let dir = SCHEMAS.get_or_init(|| {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-schemas-XXXXXX")).unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg("--targetdir")
+            .arg(&dir)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/data"))
+            .status()
+            .expect("glib-compile-schemas");
+        assert!(status.success());
+        dir
+    });
+    let source = gio::SettingsSchemaSource::from_directory(dir, None, false).unwrap();
+    let schema = source
+        .lookup(APPLICATION_ID.trim_end_matches(".Devel"), false)
+        .unwrap();
+    let backend = gio::memory_settings_backend_new();
+    gio::Settings::new_full(&schema, Some(&backend), None)
+}
+
 // Formats seconds as m:ss, or h:mm:ss from an hour
 pub(crate) fn format_duration(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);

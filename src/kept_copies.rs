@@ -128,6 +128,18 @@ pub(crate) fn update_kept_smart_playlists(
     update_names(settings, "kept-smart-playlists", change);
 }
 
+// Stop Keeping Copies, in Preferences: no copy is kept from then on, of
+// the playlists or of the smart playlists, as otherwise the next export
+// folder chosen would get theirs without being asked. Returns whether
+// some were kept
+pub(crate) fn stop_keeping_copies(settings: &gio::Settings) -> bool {
+    let kept = !kept_playlists(settings).is_empty() || !kept_smart_playlists(settings).is_empty();
+    update_kept_playlists(settings, Vec::clear);
+    update_kept_smart_playlists(settings, Vec::clear);
+    store_export_folder(settings, None);
+    kept
+}
+
 // Changes which playlists' copies are kept, and stores them if they
 // changed
 pub(crate) fn update_kept_playlists(
@@ -238,6 +250,14 @@ pub(crate) enum Job {
         config: CopyConfig,
         collided: Option<String>,
     },
+    // Keeping a playlist's copy was turned off: the copy stays, and is the
+    // user's from then on. Its record goes, or a playlist kept later under
+    // the same name would write over it without asking, as the record says
+    // Dismas wrote it
+    Forget {
+        name: String,
+        config: CopyConfig,
+    },
     Flush(mpsc::Sender<()>),
 }
 
@@ -248,7 +268,8 @@ impl Job {
             | Self::WriteTracks { config, .. }
             | Self::Startup { config, .. }
             | Self::Rename { config, .. }
-            | Self::Remove { config, .. } => Some(config),
+            | Self::Remove { config, .. }
+            | Self::Forget { config, .. } => Some(config),
             Self::Flush(_) => None,
         }
     }
@@ -390,6 +411,7 @@ fn run(jobs: &mpsc::Receiver<Job>, reports: &async_channel::Sender<Report>, dir:
                     report(&name, Outcome::Collided { other, removed }, true, false);
                 }
             }
+            Job::Forget { name, config } => forget_copy(&name, &config, &mut records),
             Job::Flush(done) => {
                 let _ = done.send(());
                 continue;
@@ -700,6 +722,12 @@ fn remove_file_of(name: &str, record: &Record, config: &CopyConfig) -> bool {
     true
 }
 
+// The copy, left in its folder, is the user's from then on, see
+// `Job::Forget`
+fn forget_copy(name: &str, config: &CopyConfig, records: &mut Records) {
+    records.take(name, config);
+}
+
 // Removes the copies of this folder that were to go while it couldn't be
 // reached, if it can be now. The drive isn't looked at when none are
 fn remove_pending(config: &CopyConfig, records: &mut Records) {
@@ -882,6 +910,40 @@ mod tests {
             Outcome::Written
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Keep a Copy turned off, then a playlist of the same name kept: the
+    // copy left behind isn't written over without asking
+    #[test]
+    fn a_copy_no_longer_kept_is_the_users() {
+        let (dir, config, copy) = folder();
+        let mut records = Records::default();
+        let files = [gio::File::for_path(dir.join("a.flac"))];
+        write_text("Mix", &files, None, &config, &mut records, false);
+        forget_copy("Mix", &config, &mut records);
+        assert!(records.get("Mix", &config).is_none());
+        assert!(copy.is_file());
+        let other = [gio::File::for_path(dir.join("b.flac"))];
+        assert_eq!(
+            write_text("Mix", &other, None, &config, &mut records, false),
+            Outcome::Conflict
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Stop Keeping Copies forgets the smart playlists kept too, or the
+    // next export folder chosen would get their copies unasked
+    #[test]
+    fn stop_keeping_copies_forgets_both_kinds() {
+        let settings = utils::test_settings();
+        let folder = MusicFolder::new(PathBuf::from("/nonexistent/export"));
+        store_export_folder(&settings, Some(&folder));
+        update_kept_smart_playlists(&settings, |kept| kept.push("Bach".into()));
+        assert!(stop_keeping_copies(&settings));
+        assert!(export_folder(&settings).is_none());
+        assert!(kept_playlists(&settings).is_empty());
+        assert!(kept_smart_playlists(&settings).is_empty());
+        assert!(!stop_keeping_copies(&settings));
     }
 
     #[test]

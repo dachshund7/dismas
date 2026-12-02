@@ -206,11 +206,7 @@ impl PreferencesDialog {
             #[weak(rename_to = dialog)]
             self,
             move |_| {
-                let settings = dialog.settings();
-                let kept = !kept_copies::kept_playlists(settings).is_empty();
-                kept_copies::update_kept_playlists(settings, Vec::clear);
-                kept_copies::store_export_folder(settings, None);
-                if kept {
+                if kept_copies::stop_keeping_copies(dialog.settings()) {
                     dialog.toast(&i18n("Copies of playlists are no longer kept up to date"));
                 }
                 // The button goes, so the focus goes to the one next to it

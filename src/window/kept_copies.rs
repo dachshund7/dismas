@@ -285,7 +285,7 @@ impl Window {
         }
         // First, as it doesn't read the library
         if rule_files::load(name).is_ok_and(|rule| rule.picks_at_random()) {
-            self.stop_keeping(name);
+            self.let_go_of_copy(name);
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` must be left unmodified; it is
                 // expanded to the name of a smart playlist
@@ -336,9 +336,16 @@ impl Window {
 
     // `force` writes over a copy that another program changed; `first`
     // says that keeping the copy was just turned on, to say so once it's
-    // written. A smart playlist's rule is carried out first, in a worker
+    // written. A smart playlist's rule is carried out first, in a worker.
+    // A playlist kept whose file is there is written as one, even if its
+    // name is also among the smart playlists kept: a smart playlist deleted
+    // outside the app leaves its name there until the next start, see
+    // `retain_kept_smart_playlists()`, and its copy would never be written
     fn send_write(&self, name: &str, force: bool, first: bool) {
-        if !self.is_kept_smart(name) {
+        let kept_playlist = copies::kept_playlists(&self.imp().settings)
+            .iter()
+            .any(|kept| kept == name);
+        if !self.is_kept_smart(name) || kept_playlist && playlists::exists(name) {
             self.send_copy_job(|config| Job::Write {
                 name: name.to_string(),
                 config,
@@ -417,7 +424,18 @@ impl Window {
         ));
     }
 
-    // Turns keeping a playlist's copy off; the copy stays as it is
+    // Turns keeping a playlist's copy off, as the user asked: the copy
+    // stays as it is, and is the user's from then on, see `Job::Forget`
+    fn let_go_of_copy(&self, name: &str) {
+        self.stop_keeping(name);
+        self.send_copy_job(|config| Job::Forget {
+            name: name.to_string(),
+            config,
+        });
+    }
+
+    // Turns keeping a playlist's copy off; the copy stays as it is, and so
+    // does its record, which a removal that follows goes by
     fn stop_keeping(&self, name: &str) {
         let settings = &self.imp().settings;
         copies::update_kept_playlists(settings, |kept| {
@@ -468,6 +486,14 @@ impl Window {
         });
     }
 
+    // Nor the smart playlists removed outside the app; `names` are those
+    // there, see `rule_files::read_names()`
+    pub(super) fn retain_kept_smart_playlists(&self, names: &[String]) {
+        copies::update_kept_smart_playlists(&self.imp().settings, |kept| {
+            kept.retain(|name| names.contains(name));
+        });
+    }
+
     // A playlist or a smart playlist was renamed
     pub(super) fn kept_playlist_renamed(&self, name: &str, new_name: &str) {
         if !self.is_kept(name) {
@@ -502,7 +528,14 @@ impl Window {
             new_name: new_name.to_string(),
             config,
         });
-        self.send_write(new_name, false, false);
+        // A smart playlist's copy is written from the library once it's
+        // whole, as after its rule is saved: in the middle of a scan, a sync
+        // tool would delete the tracks not read yet from the phone
+        if self.is_kept_smart(new_name) && !self.library_whole() {
+            self.write_smart_copies(true);
+        } else {
+            self.send_write(new_name, false, false);
+        }
     }
 
     pub(super) fn kept_playlist_deleted(&self, name: &str) {
@@ -551,7 +584,7 @@ impl Window {
         }
         let settings = &self.imp().settings;
         if !keep {
-            self.stop_keeping(name);
+            self.let_go_of_copy(name);
             return;
         }
         if let Some(other) = copies::colliding_copy(&self.all_kept(), name, name) {
