@@ -2362,3 +2362,52 @@ fn only_a_random_order_alone_is_one() {
         );
     }
 }
+
+// The offer of a whole album that came in through a retag, read again
+// (`read_offer()`, with `up_to`) after a new file of that album came in past
+// the offer's number: the new file doesn't make the album one that was in,
+// so the album's tracks that wait in the offer are still there
+#[test]
+fn a_new_file_past_up_to_leaves_a_whole_album_in_the_offer() {
+    let rows = [Row::new("A", 1).found_by("bach"), Row::new("A", 2)];
+    let a3 = Row::new("A", 3).found_by("bach");
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A1 was retagged to bach at 2: the run after it gives A whole, which is
+    // what the offer (1, 2] holds
+    changed(&conn, &rows[0], 2, "all a1");
+    let first = arrivals(&mut conn, "bach by:whole-album", &id, 1);
+    assert_eq!(arrival_names(&first), ["A1", "A2"]);
+    // A3, a new file with bach, came in at 3, and the next run took it in
+    insert(&conn, std::slice::from_ref(&a3));
+    arrived(&conn, &[(&a3.path, 3)]);
+    let next = arrivals(&mut conn, "bach by:whole-album", &id, 2);
+    assert_eq!(arrival_names(&next), ["A3"]);
+    // The offer read again, as after a restart
+    let offer = arrivals_up_to(&mut conn, "bach by:whole-album", &id, 1, Some(2));
+    assert_eq!(arrival_names(&offer), ["A1", "A2"]);
+}
+
+// The same in the middle of a scan: a new file the scan has written,
+// numbered past the settled number, doesn't make the album one that was
+// in. The retagged album comes in whole but for the new file, which comes
+// in once the scan is over
+#[test]
+fn a_new_file_mid_scan_leaves_a_retagged_album_coming_in() {
+    let rows = [Row::new("A", 1).found_by("bach"), Row::new("A", 2)];
+    let a3 = Row::new("A", 3).found_by("bach");
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A scan before retagged A1 (change 2); a new scan started, which has
+    // written A3 (number 3) already
+    changed(&conn, &rows[0], 2, "all a1");
+    let numbering = seen::Numbering::start(&conn).unwrap();
+    insert(&conn, std::slice::from_ref(&a3));
+    arrived(&conn, &[(&a3.path, 3)]);
+    let mid = arrivals(&mut conn, "bach by:whole-album", &id, 1);
+    assert_eq!(arrival_names(&mid), ["A1", "A2"]);
+    assert_eq!(mid.last_arrival, 2);
+    drop(numbering);
+    let after = arrivals(&mut conn, "bach by:whole-album", &id, mid.last_arrival);
+    assert_eq!(arrival_names(&after), ["A3"]);
+}

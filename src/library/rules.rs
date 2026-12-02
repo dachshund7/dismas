@@ -582,14 +582,15 @@ fn unsettled_tracks(conn: &Connection, settled: i64) -> rusqlite::Result<HashSet
 // and matches now. The changes past the second number count for what was
 // in, as a scan in the middle of numbering them has written their tracks
 // already, see `seen::settled_arrival()`, but not for what comes in, which
-// they will once it's over. A track joining a unit that the following has,
-// as one tagged into an album that came in whole, doesn't come in, as the
-// unit was in. A row of a file whose tags couldn't be read, which is in no
-// album, never matched, as the rule takes no such track. What a row matched
-// before goes by the play stats and the favorites of now, and by the works
-// that are one now (`WorkListings`), for `is:favorite-work` on a row's
-// work. `units` are those the rule gives now, with the tracks in the
-// `hidden` folders left out
+// they will once it's over; nor do the files numbered past it, which come
+// in later, as do their units, by the same rule. A track joining a unit
+// that the following has, as one tagged into an album that came in whole,
+// doesn't come in, as the unit was in. A row of a file whose tags couldn't
+// be read, which is in no album, never matched, as the rule takes no such
+// track. What a row matched before goes by the play stats and the
+// favorites of now, and by the works that are one now (`WorkListings`),
+// for `is:favorite-work` on a row's work. `units` are those the rule gives
+// now, with the tracks in the `hidden` folders left out
 fn with_changed(
     conn: &Connection,
     filter: &TrackFilter,
@@ -659,17 +660,22 @@ fn with_changed(
                 .into_iter()
                 .flat_map(|unit| unit.paths)
                 .collect();
+            // Those of the files that come in later, past `up_to`
+            let later = arriving_tracks(conn, up_to, i64::MAX)?;
             let was_in = |unit: &UnitPaths| {
                 unit.paths.iter().any(|path| match before.get(path) {
                     Some(&(_, matched)) => matched,
-                    None => !arriving.contains(path) && matching.contains(path),
+                    None => {
+                        !arriving.contains(path) && !later.contains(path) && matching.contains(path)
+                    }
                 })
             };
             let whole: Vec<PathBuf> = units
                 .iter()
                 .filter(|unit| unit.paths.iter().any(in_window))
                 .filter(|unit| !was_in(unit))
-                .flat_map(|unit| unit.paths.iter().cloned())
+                .flat_map(|unit| unit.paths.iter().filter(|path| !later.contains(*path)))
+                .cloned()
                 .collect();
             arriving.extend(whole);
         }
