@@ -766,6 +766,87 @@ fn rules_take_directives() {
     assert!(rule("sort:genre").has_errors());
 }
 
+// A search for an empty value is an error too, as a rule with one is: a
+// search without an error prints a rule that can be saved
+#[test]
+fn a_search_for_an_empty_value_is_an_error() {
+    for (text, field) in [
+        ("composer:=\"\"", Field::Composer),
+        ("composer:=\" \"", Field::Composer),
+        ("composer:=\u{301}", Field::Composer),
+        ("genre:!=\"\"", Field::Genre),
+    ] {
+        let searched = search(text);
+        assert!(searched.has_errors(), "{text}");
+        assert_eq!(
+            kinds(&searched),
+            [ProblemKind::EqualsEmpty(field)],
+            "{text}"
+        );
+        assert_eq!(
+            kinds(&rule(text)),
+            [ProblemKind::EqualsEmpty(field)],
+            "{text}"
+        );
+    }
+}
+
+// A rule, which is strict, doesn't take a typo near a field or a flag as
+// plain words, which would find nothing. A search does, as pasted text
+// has them
+#[test]
+fn a_rule_refuses_typos_that_a_search_takes_as_words() {
+    for (text, kind) in [
+        ("is: live", ProblemKind::Incomplete),
+        ("has: composer", ProblemKind::Incomplete),
+        ("composer :bach", ProblemKind::ReservedCharacter(':')),
+        ("!composer:bach", ProblemKind::LoneBang),
+        ("!plays@-26w:>=3", ProblemKind::LoneBang),
+    ] {
+        assert_eq!(kinds(&rule(text)), [kind], "{text}");
+        assert!(!search(text).has_errors(), "{text}");
+    }
+    assert!(matches!(rule("composer: bach").root, Node::Term(_)));
+    assert!(rule("composer: bach").problems().is_empty());
+    assert!(rule("\":bach\"").problems().is_empty());
+}
+
+// A directive applies to the whole rule, so a rule refuses one under a "-"
+// or NOT, or that's all of a branch of an OR, which the printed rule would
+// drop. Each is told once. Among the terms of a branch it's fine, as the
+// printed rule has it there
+#[test]
+fn a_rule_refuses_directives_under_a_minus_not_or_or() {
+    for text in [
+        "-sort:title",
+        "NOT limit:5 bach",
+        "-(bach pick:random)",
+        "bach OR by:album",
+        "by:album OR bach",
+        "(bach OR per:album)",
+        "-(bach OR by:album)",
+    ] {
+        assert_eq!(kinds(&rule(text)), [ProblemKind::NestedDirective], "{text}");
+    }
+    let query = rule("by:album OR sort:title OR bach");
+    assert_eq!(
+        query
+            .problems()
+            .iter()
+            .map(|p| p.span.clone())
+            .collect::<Vec<_>>(),
+        [0..8, 12..22]
+    );
+    for text in [
+        "bach OR handel by:album",
+        "(bach OR handel) by:album",
+        "(bach by:album)",
+        "bach -live by:album",
+    ] {
+        assert!(rule(text).problems().is_empty(), "{text}");
+    }
+}
+
 #[test]
 fn a_rule_reads_what_its_directives_go_by_too() {
     let needs = |text: &str| rule(text).rule_needs();

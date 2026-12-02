@@ -1092,6 +1092,9 @@ pub(crate) enum ProblemKind {
     FieldInGroup,
     // `field::`, for regular expressions later
     Reserved,
+    // `composer:=""`, which a search would print as a rule that can't be
+    // saved
+    EqualsEmpty(Field),
     // Hints in a search, errors in a rule
     LoneBang,
     NoFieldToCompare,
@@ -1105,8 +1108,9 @@ pub(crate) enum ProblemKind {
     ReservedCharacter(char),
     // A `"` that doesn't open a phrase, as in `12"`
     QuoteInWord,
-    EqualsEmpty(Field),
     BadDirective(&'static str),
+    // A directive under a "-", NOT or OR
+    NestedDirective,
     // `is:missing`, which is never true of the library's tracks, and is
     // kept free to mean something there later
     MissingInRule,
@@ -1132,6 +1136,7 @@ impl Problem {
             | K::UnknownField(_)
             | K::FieldInGroup
             | K::Reserved
+            | K::EqualsEmpty(_)
             | K::BadPeriod
             | K::PeriodNotTaken(_) => true,
             K::LoneBang | K::NoFieldToCompare | K::DidYouMean { .. } | K::TooDeep => {
@@ -1142,8 +1147,8 @@ impl Problem {
             | K::Incomplete
             | K::ReservedCharacter(_)
             | K::QuoteInWord
-            | K::EqualsEmpty(_)
             | K::BadDirective(_)
+            | K::NestedDirective
             | K::MissingInRule => true,
         }
     }
@@ -1246,6 +1251,11 @@ impl Problem {
                 ),
                 _ => i18n("by: takes work, album, track, whole-work or whole-album"),
             },
+            // Translators: the names and the words in capitals are the
+            // syntax, and stay as they are
+            K::NestedDirective => i18n(
+                "sort:, pick:, per:, limit: and by: apply to the whole smart playlist, so they can't be after “-” or NOT, or among terms with OR",
+            ),
             K::MissingInRule => i18n(
                 "is:missing finds the queue's tracks whose files are gone, and a smart playlist only finds tracks in the library",
             ),

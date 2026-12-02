@@ -78,6 +78,7 @@ pub(super) fn parse(text: &str, mode: Mode) -> Query {
         too_deep: false,
         directive_in_search: false,
         directives: Directives::default(),
+        directive_spans: Vec::new(),
     };
     let mut nodes = Vec::new();
     loop {
@@ -114,6 +115,9 @@ struct Parser {
     too_deep: bool,
     directive_in_search: bool,
     directives: Directives,
+    // Where the directives of a rule are, as far as it's read, but those
+    // already found under a "-", NOT or OR, see `nested_directives()`
+    directive_spans: Vec<Range<usize>>,
 }
 
 impl Parser {
@@ -142,11 +146,41 @@ impl Parser {
         }
     }
 
+    // The directives `at` these places of `directive_spans`, which are
+    // under a "-" or NOT, or are all of a branch of an OR. They apply to
+    // the whole rule, so "-sort:title" would sort upwards, and "bach OR
+    // by:album" be "bach by:album": the printed rule would drop the "-" or
+    // the OR. Each is told once, and not again by a "-" or an OR it's under.
+    // A directive among the terms of a branch is fine, as the printed rule
+    // puts the directives after the last one, "bach OR handel by:album"
+    fn nested_directives(&mut self, at: &[Range<usize>]) {
+        // From the last, so that the places of the others stay
+        let mut spans: Vec<Range<usize>> = Vec::new();
+        for at in at.iter().rev() {
+            spans.splice(0..0, self.directive_spans.drain(at.clone()));
+        }
+        for span in spans {
+            self.problem(span, ProblemKind::NestedDirective);
+        }
+    }
+
+    // A branch of an OR, and where its directives are in `directive_spans`
+    // when it's nothing else, see `nested_directives()`
+    fn branch(&mut self, field: Option<TermField>) -> (Node, Option<Range<usize>>) {
+        let first = self.directive_spans.len();
+        let node = self.and(field);
+        let only_directives = (node == Node::All && self.directive_spans.len() > first)
+            .then_some(first..self.directive_spans.len());
+        (node, only_directives)
+    }
+
     // Terms with OR between them; `field` is the field of the parentheses
     // they're in, if any
     fn or(&mut self, field: Option<TermField>) -> Node {
         let start = self.pos;
-        let mut nodes = vec![self.and(field)];
+        let (node, only_directives) = self.branch(field);
+        let mut nodes = vec![node];
+        let mut directive_branches: Vec<Range<usize>> = only_directives.into_iter().collect();
         while self.peek() == Some(&Token::Or) {
             let span = self.span();
             // An OR at the start is ignored too
@@ -159,7 +193,12 @@ impl Parser {
                 self.rule_problem(span, ProblemKind::Incomplete);
                 continue;
             }
-            nodes.push(self.and(field));
+            let (node, only_directives) = self.branch(field);
+            nodes.push(node);
+            directive_branches.extend(only_directives);
+        }
+        if nodes.len() > 1 {
+            self.nested_directives(&directive_branches);
         }
         or(nodes)
     }
@@ -205,11 +244,16 @@ impl Parser {
                 return Node::All;
             }
         }
+        let first_directive = self.directive_spans.len();
         let node = match self.peek() {
             Some(Token::Open) => self.group(field),
             Some(Token::Word(_)) => self.term(field),
             _ => return Node::All,
         };
+        if negated {
+            let under = first_directive..self.directive_spans.len();
+            self.nested_directives(std::slice::from_ref(&under));
+        }
         // Leaving out an unfinished term leaves out nothing
         if negated && node != Node::All {
             not(node)
@@ -251,6 +295,15 @@ impl Parser {
         // A field's name, before a colon, of letters only, with the time
         // after an `@` of `plays@-26w:`
         let before = start.find(':').map(|colon| &start[..colon]);
+        // A rule, which is strict, doesn't take "!composer:bach" as a word,
+        // as it would find nothing
+        if self.mode == Mode::Rule
+            && let Some(name) = before.and_then(|before| before.strip_prefix('!'))
+            && Name::parse(name.split('@').next().unwrap_or_default()).is_some()
+        {
+            self.problem(span, ProblemKind::LoneBang);
+            return Node::All;
+        }
         let (name, at) = match before.and_then(field_at) {
             Some((name, at)) => (Some(name), Some(at)),
             None => (before, None),
@@ -324,6 +377,9 @@ impl Parser {
             self.problem(span.clone(), ProblemKind::LoneBang);
         } else if start.starts_with(['<', '>']) {
             self.problem(span.clone(), ProblemKind::NoFieldToCompare);
+        } else if start.starts_with(':') {
+            // As in "composer :bach", which a rule would take as two words
+            self.rule_problem(span.clone(), ProblemKind::ReservedCharacter(':'));
         }
         self.check_reserved(word, span);
         let folded = normalize_search_text(&text);
@@ -401,9 +457,11 @@ impl Parser {
             (_, None) => match op {
                 Op::Contains => Ok(Test::Contains(normalize_search_text(&raw))),
                 Op::Equals => {
+                    // An error in a search too, so that a search without
+                    // one prints a rule that can be saved
                     let text = normalize_search_text(&raw);
                     if text.is_empty() {
-                        self.rule_problem(span.clone(), ProblemKind::EqualsEmpty(field));
+                        self.problem(span.clone(), ProblemKind::EqualsEmpty(field));
                     }
                     Ok(Test::Equals(text))
                 }
@@ -439,10 +497,11 @@ impl Parser {
     }
 
     // `is:` and `has:`, whose values follow their colons: a pasted "This
-    // Is: Bach" is text
+    // Is: Bach" is text to a search. A rule, which is strict, doesn't take
+    // "is: live" as two words
     fn flag_term(&mut self, is: bool, word: &Word, value: &Word, span: Range<usize>) -> Node {
         if value.is_empty() {
-            if self.at_end() {
+            if self.at_end() || self.mode == Mode::Rule {
                 self.rule_problem(span, ProblemKind::Incomplete);
                 return Node::All;
             }
@@ -479,6 +538,7 @@ impl Parser {
             }
             return;
         }
+        self.directive_spans.push(span.clone());
         let text = value.text();
         let bad = || ProblemKind::BadDirective(directive.name());
         let ok = match directive {
