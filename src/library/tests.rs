@@ -2517,6 +2517,38 @@ fn time_scan() {
     std::fs::remove_dir_all(&music).unwrap();
 }
 
+// A WAV file tagged with ID3v2 text frames, and user text frames by their
+// descriptions, in a folder made for it
+pub(super) fn tagged_wav_with(
+    path: &std::path::Path,
+    frames: &[(&'static str, &str)],
+    user: &[(&str, &str)],
+) {
+    use std::borrow::Cow;
+
+    use lofty::{
+        TextEncoding,
+        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    };
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_test_wav(path, 1);
+    let mut id3v2 = Id3v2Tag::new();
+    for (id, value) in frames {
+        id3v2.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(Cow::Borrowed(*id)),
+            TextEncoding::UTF8,
+            value.to_string(),
+        )));
+    }
+    for (description, value) in user {
+        let _ = id3v2.insert_user_text(description.to_string(), value.to_string());
+    }
+    write_test_id3v2(path, &id3v2, false);
+}
+
 // Tracks to search, in a folder made for `name`: one tagged as Picard
 // tags it, with a "Work Hierarchy" tag, one without tags in a disc
 // folder, a CUE sheet of two tracks, the last of which runs to the end
@@ -4381,6 +4413,151 @@ fn the_works_page_lists_only_the_people_of_works() {
     assert_eq!(composers("giovanni antonini", Albums), [1]);
     assert!(composers("giovanni antonini", Works).is_empty());
     assert_eq!(composers("enrico onofri", Works), [1]);
+}
+
+// The count of a composer or a performer is the number of albums, or of
+// works, that picking them shows: an arrangement that the Works page lists
+// under the work it arranges counts as that work
+#[test]
+fn a_count_in_the_pickers_is_what_picking_shows() {
+    use super::Counted::{Albums, Works};
+
+    let conn = test_db();
+    let bach = "\njohann sebastian bach\tJohann Sebastian Bach\tBach, Johann Sebastian\n";
+    let busoni = "\nferruccio busoni\tFerruccio Busoni\tBusoni, Ferruccio\n";
+    let both = format!("{bach}{}", &busoni[1..]);
+    let violinist = "\nviktoria mullova\ts\tViktoria Mullova\tMullova, Viktoria\tviolin\n";
+    // Bach's partita, with arrangements for the lute and by Busoni for the
+    // piano listed under it, and his toccata
+    for (path, album, key, composers, of_id) in [
+        ("/m/violin/01", "violin", "partita", bach, None),
+        ("/m/lute/01", "lute", "lute", bach, Some("partita")),
+        (
+            "/m/piano/01",
+            "piano",
+            "busoni",
+            both.as_str(),
+            Some("partita"),
+        ),
+        ("/m/piano/02", "piano", "toccata", bach, None),
+    ] {
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, album_id, album, track,
+                                 search, composers, work_key, work, work_composers, performers,
+                                 work_arrangement_of, work_arrangement, work_arrangement_of_id)
+             VALUES (?1, ?1, 0, 0, 0, 0, ?2, ?2, 1, '', ?3, ?4, ?4, ?3, ?5, ?6, '', ?7)",
+            rusqlite::params![
+                path.as_bytes(),
+                album,
+                composers,
+                key,
+                violinist,
+                of_id.map(|_| "Partita"),
+                of_id
+            ],
+        )
+        .unwrap();
+    }
+    let all = super::TrackFilter::default();
+    let shown = |filter: &super::TrackFilter, counted| match counted {
+        Albums => super::query_search_albums(&conn, filter, &[])
+            .unwrap()
+            .len(),
+        Works => super::query_works(&conn, filter, &[]).unwrap().len(),
+    };
+    for counted in [Albums, Works] {
+        let composers = super::query_composers(&conn, &[], &all, counted).unwrap();
+        assert_eq!(composers.len(), 2);
+        for composer in composers {
+            let filter = super::TrackFilter {
+                composer: Some(composer.key.clone()),
+                ..Default::default()
+            };
+            assert_eq!(
+                composer.count as usize,
+                shown(&filter, counted),
+                "{} {counted:?}",
+                composer.key
+            );
+        }
+        let performers = super::query_performers(&conn, &[], &all, counted).unwrap();
+        assert_eq!(performers.len(), 1);
+        let filter = super::TrackFilter {
+            performer: Some(performers[0].key.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            performers[0].count as usize,
+            shown(&filter, counted),
+            "{counted:?}"
+        );
+    }
+    let counts = |counted| -> Vec<(String, u32)> {
+        super::query_composers(&conn, &[], &all, counted)
+            .unwrap()
+            .into_iter()
+            .map(|composer| (composer.key, composer.count))
+            .collect()
+    };
+    assert_eq!(
+        counts(Works),
+        [
+            ("johann sebastian bach".to_string(), 2),
+            ("ferruccio busoni".to_string(), 1)
+        ]
+    );
+}
+
+// A work tagged without a composer is listed under its artist, who stands
+// in for its composer: the pickers list the artist, and picking them finds
+// the work, on the Works page and in the album grid
+#[test]
+fn a_work_listed_under_its_artist_is_found_by_that_composer() {
+    use super::Counted::{Albums, Works};
+
+    let music = test_dir("artist-composer");
+    for n in 1..=2 {
+        tagged_wav_with(
+            &music.join("Vivaldi").join(format!("0{n}.wav")),
+            &[
+                ("TIT2", "Spring: Allegro"),
+                ("TALB", "The Four Seasons"),
+                ("TPE1", "Antonio Vivaldi"),
+                ("TRCK", &n.to_string()),
+            ],
+            &[("WORK", "The Four Seasons")],
+        );
+    }
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    std::fs::remove_dir_all(&music).unwrap();
+
+    let all = super::TrackFilter::default();
+    let works = super::query_works(&conn, &all, &[]).unwrap();
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].composer_names(), "Antonio Vivaldi");
+    let key = works[0].composer_keys().next().unwrap().to_string();
+    assert!(super::query_has_composers(&conn, &[]).unwrap());
+    for counted in [Albums, Works] {
+        let listed: Vec<(String, u32)> = super::query_composers(&conn, &[], &all, counted)
+            .unwrap()
+            .into_iter()
+            .map(|composer| (composer.key, composer.count))
+            .collect();
+        assert_eq!(listed, [(key.clone(), 1)], "{counted:?}");
+    }
+    let picked = super::TrackFilter {
+        composer: Some(key),
+        ..Default::default()
+    };
+    assert_eq!(super::query_works(&conn, &picked, &[]).unwrap().len(), 1);
+    assert_eq!(
+        super::query_search_albums(&conn, &picked, &[])
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

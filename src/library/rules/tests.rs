@@ -12,6 +12,7 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use super::*;
 use crate::{
+    library::tests::tagged_wav_with,
     library_view::{LibraryItems, search_rule},
     play_stats::{SearchStats, TrackStats},
 };
@@ -1541,33 +1542,6 @@ fn time_rule(conn: &mut rusqlite::Connection, text: &str) {
 // A WAV file tagged with ID3v2 text frames, in a folder made for it
 fn tagged_wav(path: &std::path::Path, frames: &[(&'static str, &str)]) {
     tagged_wav_with(path, frames, &[]);
-}
-
-// The same, with user text frames too, by their descriptions
-fn tagged_wav_with(path: &std::path::Path, frames: &[(&'static str, &str)], user: &[(&str, &str)]) {
-    use std::borrow::Cow;
-
-    use lofty::{
-        TextEncoding,
-        id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
-    };
-
-    use crate::utils::{write_test_id3v2, write_test_wav};
-
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    write_test_wav(path, 1);
-    let mut id3v2 = Id3v2Tag::new();
-    for (id, value) in frames {
-        id3v2.insert(Frame::Text(TextInformationFrame::new(
-            FrameId::Valid(Cow::Borrowed(*id)),
-            TextEncoding::UTF8,
-            value.to_string(),
-        )));
-    }
-    for (description, value) in user {
-        let _ = id3v2.insert_user_text(description.to_string(), value.to_string());
-    }
-    write_test_id3v2(path, &id3v2, false);
 }
 
 // The files of `sort_test_files()`, scanned, with an album whose two tracks

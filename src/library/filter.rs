@@ -432,9 +432,13 @@ impl TrackFilter {
 
         let mut sql = String::new();
         let mut values: Vec<Param> = Vec::new();
+        // The composers a track names, or those its work is listed under,
+        // as the Works page lists it, see `query_composers()`
         if let Some(key) = &self.composer {
-            sql.push_str(" AND instr(composers, ?) > 0");
-            values.push(Value::Text(format!("\n{key}\t")).into());
+            sql.push_str(" AND (instr(composers, ?) > 0 OR instr(work_composers, ?) > 0)");
+            let line = format!("\n{key}\t");
+            values.push(Value::Text(line.clone()).into());
+            values.push(Value::Text(line).into());
         }
         if let Some(key) = &self.performer {
             sql.push_str(" AND instr(performers, ?) > 0");

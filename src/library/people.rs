@@ -27,15 +27,18 @@ pub(crate) struct ComposerInfo {
 // What the lists of composers and performers count: the albums with a
 // track that the filter matches, for the album grid, or the works, for
 // the Works page, where the tracks that aren't part of a work count for
-// nothing, so that picking someone listed always finds some
+// nothing, so that picking someone listed always finds some. A work is
+// counted as the Works page lists it, an arrangement as the work it's
+// listed under, so that someone's count is the number of works that
+// picking them shows
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Counted {
     Albums,
     Works,
 }
 
-// Whether a track of the albums of the grid has a value in `column`, e.g.
-// a composer, without the tracks in the `hidden` folders
+// Whether a track of the albums of the grid has a value in `column`, an
+// expression of its columns, without the tracks in the `hidden` folders
 pub(super) fn query_tracks_have(
     conn: &Connection,
     column: &str,
@@ -53,35 +56,12 @@ pub(super) fn query_tracks_have(
 }
 
 // The album, the album or the work it counts for, if the filter matches
-// it (see `Counted`), and the lines of `column` (see `composer_entries()`
-// and `performer_entries()`), of each track of the albums of the grid with
-// some, without the tracks in the `hidden` folders
-fn read_entries(
-    conn: &Connection,
-    column: &str,
-    counted: Counted,
-    filter: &TrackFilter,
-    hidden: &[PathBuf],
-    mut read: impl FnMut(&str, Option<&str>, &str),
-) -> rusqlite::Result<()> {
-    read_entries_with(
-        conn,
-        column,
-        [],
-        counted,
-        filter,
-        hidden,
-        |album, counts_for, entries, []| {
-            if let Some(entries) = entries {
-                read(album, counts_for, entries);
-            }
-        },
-    )
-}
-
-// `read_entries()`, also with the values of the `also` columns, of the
-// tracks with some in `column` or in any of them, in one pass
-fn read_entries_with<const N: usize>(
+// it (see `Counted`), the lines of `column` (see `composer_entries()` and
+// `performer_entries()`) and the values of the `also` columns, of each
+// track of the albums of the grid with some in `column` or in any of them,
+// without the tracks in the `hidden` folders, in one pass. A work counts
+// for the one it's listed under, see `WorkListings::head()`
+fn read_entries<const N: usize>(
     conn: &Connection,
     column: &str,
     also: [&str; N],
@@ -90,6 +70,11 @@ fn read_entries_with<const N: usize>(
     hidden: &[PathBuf],
     mut read: impl FnMut(&str, Option<&str>, Option<&str>, [Option<&str>; N]),
 ) -> rusqlite::Result<()> {
+    // As the Works page lists them, without the hidden folders
+    let listings = match counted {
+        Counted::Albums => None,
+        Counted::Works => Some(query_work_listings(conn, hidden)?),
+    };
     let counted = match counted {
         Counted::Albums => "album_id",
         Counted::Works => "work_key",
@@ -113,9 +98,13 @@ fn read_entries_with<const N: usize>(
         for (i, other) in others.iter_mut().enumerate() {
             *other = row.get_ref(3 + i)?.as_str_or_null()?;
         }
+        let counts_for = row.get_ref(1)?.as_str_or_null()?;
         read(
             row.get_ref(0)?.as_str()?,
-            row.get_ref(1)?.as_str_or_null()?,
+            match &listings {
+                Some(listings) => counts_for.map(|key| listings.head(key)),
+                None => counts_for,
+            },
             row.get_ref(2)?.as_str_or_null()?,
             others,
         );
@@ -123,12 +112,16 @@ fn read_entries_with<const N: usize>(
     Ok(())
 }
 
-// Whether a track of the albums of the grid has a composer, without the
-// tracks in the `hidden` folders
+// Whether a track of the albums of the grid has a composer, or its work
+// one, without the tracks in the `hidden` folders, see `query_composers()`
 pub(crate) fn has_composers(hidden: &[PathBuf]) -> bool {
     query_or_default("look for composers", |conn| {
-        query_tracks_have(conn, "composers", hidden)
+        query_has_composers(conn, hidden)
     })
+}
+
+pub(super) fn query_has_composers(conn: &Connection, hidden: &[PathBuf]) -> rusqlite::Result<bool> {
+    query_tracks_have(conn, "coalesce(composers, work_composers)", hidden)
 }
 
 // The composers of the tracks of the albums of the grid that the filter
@@ -145,7 +138,11 @@ pub(crate) fn composers(
 }
 
 // A composer's names are the ones all their tracks give them the most,
-// whatever the filter, so that they're the same in every list
+// whatever the filter, so that they're the same in every list. A track's
+// composers are those it names, and those its work is listed under that
+// it doesn't, as the artist who stands in for a work's composer, see
+// `credited_work_composers()`: the Works page lists the work under them,
+// and picking them finds it, see `TrackFilter`
 pub(super) fn query_composers(
     conn: &Connection,
     hidden: &[PathBuf],
@@ -165,17 +162,20 @@ pub(super) fn query_composers(
     read_entries(
         conn,
         "composers",
+        ["work_composers"],
         counted,
         filter,
         hidden,
-        |_, counts_for, entries| {
-            for line in entries.lines() {
-                let mut fields = line.split('\t');
-                let (Some(key), Some(name), Some(sort)) =
-                    (fields.next(), fields.next(), fields.next())
-                else {
-                    continue;
-                };
+        |_, counts_for, entries, [work_composers]| {
+            // The work's composers that the track names go by its names
+            let named: HashSet<&str> = if work_composers.is_some() {
+                composer_lines(entries).map(|(key, _, _)| key).collect()
+            } else {
+                HashSet::new()
+            };
+            let work_only =
+                composer_lines(work_composers).filter(|(key, _, _)| !named.contains(key));
+            for (key, name, sort) in composer_lines(entries).chain(work_only) {
                 let composer = entry_of(&mut seen, key);
                 if let Some(counts_for) = counts_for {
                     insert_str(&mut composer.counted, counts_for);
@@ -214,6 +214,14 @@ pub(super) fn query_composers(
         .collect();
     composers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.key.cmp(&b.1.key)));
     Ok(composers.into_iter().map(|(_, info)| info).collect())
+}
+
+// The key, the name and the sort name of each line of `composer_entries()`
+fn composer_lines(entries: Option<&str>) -> impl Iterator<Item = (&str, &str, &str)> {
+    entries.into_iter().flat_map(str::lines).filter_map(|line| {
+        let mut fields = line.split('\t');
+        Some((fields.next()?, fields.next()?, fields.next()?))
+    })
 }
 
 // Of the values counted, the most common, and of those the first in
@@ -371,7 +379,7 @@ pub(super) fn query_performers(
     let mut last_album = String::new();
     let mut album_composed: HashSet<String> = HashSet::new();
     let mut short = String::new();
-    read_entries_with(
+    read_entries(
         conn,
         "performers",
         ["composers", "work_composers", "work_key"],
