@@ -216,8 +216,8 @@ mod imp {
             };
 
             let is_rtl = widget.direction() == gtk::TextDirection::Rtl;
-            let bar_size = 2;
-            let space_size = 2;
+            let bar_size = BAR_SIZE;
+            let space_size = SPACE_SIZE;
             let block_size = bar_size + space_size;
             let available_width = w;
             let waveform_width = f64::from(w);
@@ -229,73 +229,53 @@ mod imp {
             );
 
             if let Some(ref peaks) = *self.peaks.borrow() {
-                let n_peaks = peaks.len() as i32;
-
-                // If the number of samples is too big to fit into the available
-                // width, we average the samples that fit within a bar
-                let pixels_per_sample = if available_width > n_peaks * block_size {
-                    f64::from(block_size)
-                } else {
-                    (f64::from(available_width) / 2.0) / f64::from(n_peaks)
-                };
-
-                let mut current_pixel = 0.0;
-                let mut samples_in_accum = 0;
-                let mut accum = PeakPair::new(0.0, 0.0);
                 let mut offset = if is_rtl { waveform_width } else { 0.0 };
+                let mut samples = peaks.iter();
+                for size in super::bar_sizes(peaks.len(), available_width) {
+                    let mut accum = PeakPair::new(0.0, 0.0);
+                    for sample in samples.by_ref().take(size) {
+                        accum.left += sample.left;
+                        accum.right += sample.right;
+                    }
+                    accum /= size as f64;
 
-                for (i, sample) in peaks.iter().enumerate() {
-                    current_pixel += pixels_per_sample;
-                    samples_in_accum += 1;
-                    accum.left += sample.left;
-                    accum.right += sample.right;
-                    if current_pixel > f64::from(bar_size) || i == peaks.len() - 1 {
-                        accum /= f64::from(samples_in_accum);
+                    // Scale by half: left goes in the upper half of the
+                    // available space, and right goes in the lower half
+                    let mut left = accum.left / 2.0;
+                    let mut right = accum.right / 2.0;
 
-                        // Scale by half: left goes in the upper half of the
-                        // available space, and right goes in the lower half
-                        let mut left = accum.left / 2.0;
-                        let mut right = accum.right / 2.0;
+                    // We optionally apply the scaling factor computed
+                    // during the animation
+                    if let Some(factor) = self.factor.get() {
+                        left *= factor.clamp(0.0, 1.0);
+                        right *= factor.clamp(0.0, 1.0);
+                    }
 
-                        // We optionally apply the scaling factor computed
-                        // during the animation
-                        if let Some(factor) = self.factor.get() {
-                            left *= factor.clamp(0.0, 1.0);
-                            right *= factor.clamp(0.0, 1.0);
-                        }
-
-                        // The block rectangle, clamped to avoid overdrawing
-                        let block = {
-                            let x = if is_rtl {
-                                offset as f32 - bar_size as f32
-                            } else {
-                                offset as f32
-                            };
-                            let y =
-                                f32::clamp(center_y - right as f32 * h as f32, 0.0, h as f32 / 2.0);
-                            let width: f32 = 2.0;
-                            let height = f32::clamp(
-                                right as f32 * h as f32 + left as f32 * h as f32,
-                                2.0,
-                                h as f32,
-                            );
-
-                            graphene::Rect::new(x, y, width, height)
-                        };
-
-                        let state = bar_state(offset, cursor_pos, is_rtl);
-                        snapshot.append_color(bar_color(state), &block);
-
-                        accum.left = 0.0;
-                        accum.right = 0.0;
-                        samples_in_accum = 0;
-                        current_pixel -= f64::from(bar_size);
-
-                        if is_rtl {
-                            offset -= f64::from(block_size);
+                    // The block rectangle, clamped to avoid overdrawing
+                    let block = {
+                        let x = if is_rtl {
+                            offset as f32 - bar_size as f32
                         } else {
-                            offset += f64::from(block_size);
-                        }
+                            offset as f32
+                        };
+                        let y = f32::clamp(center_y - right as f32 * h as f32, 0.0, h as f32 / 2.0);
+                        let width: f32 = 2.0;
+                        let height = f32::clamp(
+                            right as f32 * h as f32 + left as f32 * h as f32,
+                            2.0,
+                            h as f32,
+                        );
+
+                        graphene::Rect::new(x, y, width, height)
+                    };
+
+                    let state = bar_state(offset, cursor_pos, is_rtl);
+                    snapshot.append_color(bar_color(state), &block);
+
+                    if is_rtl {
+                        offset -= f64::from(block_size);
+                    } else {
+                        offset += f64::from(block_size);
                     }
                 }
             } else {
@@ -404,6 +384,10 @@ impl Default for WaveformView {
 const KEY_STEP: f64 = 0.05;
 
 const ANIMATION_USECS: f64 = 250_000.0;
+
+// The width of a bar of the waveform, and of the space after it, in pixels
+const BAR_SIZE: i32 = 2;
+const SPACE_SIZE: i32 = 2;
 
 // The loudest peak is drawn at the full height, but the peaks of a track
 // quieter than this, -40 dB, are not scaled up past it, so that a silent
@@ -643,9 +627,46 @@ impl WaveformView {
     }
 }
 
+// How many peaks each bar of a waveform as wide as `width` averages, from
+// the first: one each, with the space between them, when they fit, else
+// as many as fill each bar's width. The last bar takes what's left
+fn bar_sizes(n_peaks: usize, width: i32) -> Vec<usize> {
+    let block_size = BAR_SIZE + SPACE_SIZE;
+    let pixels_per_peak = if i64::from(width) > n_peaks as i64 * i64::from(block_size) {
+        f64::from(block_size)
+    } else {
+        (f64::from(width) / 2.0) / n_peaks as f64
+    };
+    let mut sizes = Vec::new();
+    let mut pixels = 0.0;
+    let mut in_bar = 0;
+    for peak in 0..n_peaks {
+        pixels += pixels_per_peak;
+        in_bar += 1;
+        if pixels >= f64::from(BAR_SIZE) || peak == n_peaks - 1 {
+            sizes.push(in_bar);
+            in_bar = 0;
+            pixels -= f64::from(BAR_SIZE);
+        }
+    }
+    sizes
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BarState, PeakPair, bar_state, cursors, normalize_peaks};
+    use super::{BarState, PeakPair, bar_sizes, bar_state, cursors, normalize_peaks};
+
+    // When the bars just fit, each peak has its own; when they don't, each
+    // bar averages as many as its width and the space after it take
+    #[test]
+    fn each_bar_averages_the_peaks_of_its_width() {
+        assert_eq!(bar_sizes(3, 100), [1, 1, 1]);
+        // 21 peaks in 84 pixels: 21 bars of 4, with their spaces
+        assert_eq!(bar_sizes(21, 84), [1; 21]);
+        assert_eq!(bar_sizes(8, 16), [2, 2, 2, 2]);
+        assert_eq!(bar_sizes(7, 16), [2, 2, 2, 1]);
+        assert!(bar_sizes(0, 100).is_empty());
+    }
 
     #[test]
     fn channels_are_scaled_by_their_own_loudest_peak() {
