@@ -98,6 +98,60 @@ fn a_damaged_database_is_made_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Two threads open the library at once, as `LibraryView::run_scan()` does
+// with `reload()` and `library::scan()`, a few times over, each time on
+// a new file or one with `contents`; the ids of the library each thread
+// sees, or its error
+fn open_at_once(name: &str, contents: Option<&[u8]>) -> Vec<Result<String, String>> {
+    use std::sync::{Arc, Barrier};
+
+    let mut seen = Vec::new();
+    for round in 0..10 {
+        let dir = test_dir(&format!("{name}-{round}"));
+        let path = dir.join("library.db");
+        if let Some(contents) = contents {
+            std::fs::write(&path, contents).unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (path, barrier) = (path.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let conn = super::open_or_recreate(&path).map_err(|e| e.to_string())?;
+                    conn.query_row("SELECT library_id FROM library_state", [], |row| row.get(0))
+                        .map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        let ids: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        if let [Ok(a), Ok(b)] = &ids[..] {
+            assert_eq!(a, b, "round {round}: the threads are on two libraries");
+        }
+        seen.extend(ids);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    seen
+}
+
+#[test]
+fn two_threads_open_a_new_library_at_once() {
+    let failed: Vec<_> = open_at_once("open-new", None)
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    assert_eq!(failed, Vec::<String>::new());
+}
+
+#[test]
+fn two_threads_make_a_damaged_library_again_at_once() {
+    let failed: Vec<_> = open_at_once("open-damaged", Some(&[0xa5; 8192]))
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    assert_eq!(failed, Vec::<String>::new());
+}
+
 // The id goes with the numbers the library gives the files that come in,
 // which a queue that follows a smart playlist keeps: a new version of the
 // schema keeps both, and a database made again starts its numbers over

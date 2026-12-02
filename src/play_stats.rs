@@ -308,10 +308,22 @@ fn open() -> rusqlite::Result<Connection> {
     // The history is the user's own, as the XDG spec asks of the folders
     // an app makes
     glib::mkdir_with_parents(&dir, 0o700);
+    open_at(&dir.join("plays.db"))
+}
 
-    let mut conn = Connection::open(dir.join("plays.db"))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+// Two threads that opened a new plays.db at once collided, as for the
+// library, see `library::open_or_recreate()`, and the write that one of
+// them opened it for was lost. A lock of its own, so that the two never
+// nest
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn open_at(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let _opening = OPENING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
     migrate(&mut conn)?;
     Ok(conn)
 }
@@ -982,6 +994,39 @@ mod tests {
 
     fn heard(tracker: &mut ListenTracker) -> Option<u64> {
         tracker.finish(0).map(|listen| listen.heard)
+    }
+
+    // Two threads open a new plays.db at once, each for a write, a few
+    // times over
+    #[test]
+    fn two_threads_open_a_new_plays_db_at_once() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-plays-open-XXXXXX")).unwrap();
+        let mut failed = Vec::new();
+        for round in 0..10 {
+            let path = dir.join(format!("plays-{round}.db"));
+            let barrier = Arc::new(Barrier::new(2));
+            let threads: Vec<_> = (0..2)
+                .map(|thread| {
+                    let (path, barrier) = (path.clone(), Arc::clone(&barrier));
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        open_at(&path)?.execute(
+                            "INSERT INTO favorites (uri, added) VALUES (?1, 0)",
+                            [format!("file:///{thread}")],
+                        )
+                    })
+                })
+                .collect();
+            for thread in threads {
+                if let Err(e) = thread.join().unwrap() {
+                    failed.push(format!("round {round}: {e}"));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(failed, Vec::<String>::new());
     }
 
     #[test]

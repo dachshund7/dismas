@@ -247,8 +247,11 @@ fn open() -> rusqlite::Result<Connection> {
 // again, rather than leaving the album grid empty for good; the files of
 // the covers are kept. What it can't read again from the files is lost:
 // the files it has had, so when the files that came in later were added,
-// and which were new, see `seen`
+// and which were new, see `seen`. One thread at a time, see `OPENING`
 pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
+    let _opening = OPENING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match open_at(path) {
         Err(e)
             if matches!(
@@ -294,11 +297,18 @@ pub(super) fn add_search_indexes(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SEARCH_INDEXES)
 }
 
+// The scan's thread and one of the UI's opened the library at once, at
+// the first start: switching a new database to WAL takes a lock that the
+// other thread's switch fails on at once, without waiting, and its scan or
+// its albums failed with it. A damaged library made again by both threads
+// at once could leave one on a file the other one deleted
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // The scan writes while the UI reads
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
     add_functions(&conn)?;
 
