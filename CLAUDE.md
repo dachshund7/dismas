@@ -18,7 +18,6 @@ meson devenv -C _build ./src/dismas    # run uninstalled
 
 - `meson setup` writes the gitignored `src/config.rs`, which Cargo, rustfmt and clippy need, so a plain `cargo build` fails until Meson has run.
 - The default profile builds `--release` into `_build/src/`. `RUST_LOG` (e.g. `dismas=debug`) replaces the default log level rather than adding to it.
-- After editing a `.blp`, run `ninja` a second time: the gresource bundle doesn't track the compiled `.ui` files.
 - Run time: gtk4 ≥ 4.19.5, libadwaita ≥ 1.8, GStreamer ≥ 1.20 (incl. plugins-bad), the glycin loaders (plus `bwrap` outside Flatpak). Build time: `blueprint-compiler`, `msgfmt`, and the development files of SQLite ≥ 3.45.3, libseccomp and fontconfig.
 - The two Flatpak manifests (regular and `.Devel`) differ only in the app ID, the profile and its variables; keep the rest the same. They share both `xdg-music:ro` and `~/Music:ro`, as `xdg-music` shares nothing without `XDG_MUSIC_DIR`. A portal file's host path (`utils::ATTRIBUTE_HOST_PATH`) only names it; it can't be opened.
 
