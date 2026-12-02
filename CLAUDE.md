@@ -69,7 +69,7 @@ Files in the music folders can be crafted and are scanned at every start, so a r
 
 ### Library and search
 
-- **The library** (`library/`, SQLite) is a cache that a schema bump drops and the scan reads again, except `library/seen.rs`, a row per file it has had (renames, when files were added, which are new), never dropped. Deleting `library.db` loses it.
+- **The library** (`library/`, SQLite) is a cache that a schema bump drops and the scan reads again, except `library/seen.rs`, a row per file it has had (renames, when files were added, which are new), never dropped. Deleting `library.db` loses it; a damaged one is made again by the scan's thread, carrying what can be read of it (`library/rebuild.rs`).
 - **`plays.db`** (`play_stats.rs`) holds what can't be read again: the listens and the favorites. Its tables are never dropped; a new version changes them in place, and a version newer than the build is left alone. `print_moves` is a dry run of moving the stats of renamed files, on copies of the user's files.
 - **The search syntax** (`search_query.rs`) is one grammar for the search boxes and the smart playlists' rules (`Mode::Rule`, strict, so that a saved rule keeps its meaning), run in Rust and in SQL (`dismas_match(...)`). `Query::to_text` must parse back to the same query.
 - **Smart playlists** (`library/rules.rs`; following them in `window/following.rs`): anything that replaces or empties the queue's tracks ends the following through `Window::clear_queue()`, and code that numbers files holds `seen::Numbering` meanwhile. The queue's tracks that a rule put in carry `Track::picked_by`, the name of its smart playlist, which `store_queue()` keeps in `picked/queue.m3u8`; removing the last of them ends the following too.

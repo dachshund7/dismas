@@ -98,6 +98,258 @@ fn a_damaged_database_is_made_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Overwrites `count` leaf pages of a table, from the middle of its pages,
+// as a disk error would, after writing the WAL into the file
+fn damage_pages_of(path: &Path, table: &str, count: usize) {
+    const PAGE: usize = 4096;
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let root: i64 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let root = usize::try_from(root).unwrap();
+    drop(conn);
+    let mut bytes = std::fs::read(path).unwrap();
+    // An interior page of a table: its cells start with the pages they lead
+    // to, and the last one is in its header
+    let page = &bytes[(root - 1) * PAGE..root * PAGE];
+    assert_eq!(page[0], 0x05, "{table} has more than one page");
+    let at = |i: usize| u32::from_be_bytes(page[i..i + 4].try_into().unwrap()) as usize;
+    let cells = usize::from(u16::from_be_bytes([page[3], page[4]]));
+    let mut leaves: Vec<usize> = (0..cells)
+        .map(|i| {
+            at(usize::from(u16::from_be_bytes([
+                page[12 + 2 * i],
+                page[13 + 2 * i],
+            ])))
+        })
+        .chain([at(8)])
+        .collect();
+    leaves.sort_unstable();
+    let middle = leaves.len() / 2;
+    for leaf in &leaves[middle..middle + count] {
+        bytes[(leaf - 1) * PAGE..*leaf * PAGE].fill(0xa5);
+    }
+    std::fs::write(path, &bytes).unwrap();
+}
+
+// A library with what a rebuild carries: `seen` files, each with a track,
+// numbered and added in order, and a file whose time added was kept
+// through a new version of the schema; its state, covers and folders
+// read. The tracks have `search` text of `track_size` bytes, to take pages
+fn seed_library(path: &Path, seen: usize, track_size: usize) {
+    let mut conn = super::open_at(path).unwrap();
+    let conn = conn.transaction().unwrap();
+    for i in 1..=seen {
+        let file = format!("/music/{i:05}/{}.flac", "x".repeat(150)).into_bytes();
+        let i = i as i64;
+        conn.execute(
+            "INSERT INTO seen_files (path, inode, created, mtime, size, added, arrival)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![file, 100 + i, 200 + i, 300 + i, 400 + i, 500 + i, i],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tracks (path, file, mtime, ctime, size, added, search)
+             VALUES (?1, ?1, 0, 0, 0, ?2, ?3)",
+            rusqlite::params![file, 500 + i, "x".repeat(track_size)],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(&format!(
+        "UPDATE library_state SET library_id = 'the-id', last_scan = 1000, last_arrival = {seen};
+         INSERT INTO covers VALUES ('a', '/covers/a.jpg', 'key'), ('b', NULL, NULL);
+         INSERT INTO added_times VALUES (x'2f6f6c64', 7);
+         INSERT INTO read_folders VALUES (x'2f6d75736963');"
+    ))
+    .unwrap();
+    // As at each new version of the schema
+    super::seen::fill(&conn).unwrap();
+    conn.commit().unwrap();
+}
+
+fn rows_of(conn: &rusqlite::Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+const SEEN_ROWS: &str = "SELECT path, inode, created, mtime, size, added, arrival
+    FROM seen_files ORDER BY path";
+const KEPT_ROWS: [&str; 4] = [
+    "SELECT library_id, last_scan, last_arrival FROM library_state",
+    "SELECT * FROM covers ORDER BY album_id",
+    "SELECT * FROM added_times ORDER BY file",
+    "SELECT * FROM read_folders",
+];
+
+// A library damaged past its header opened, but the scan failed at its
+// first read, and nothing made it again: the grid stayed empty for good
+#[test]
+fn a_library_damaged_past_its_header_is_made_again() {
+    use super::rebuild::{Salvage, rebuild_at};
+
+    let dir = test_dir("rebuilt");
+    let path = dir.join("library.db");
+    seed_library(&path, 100, 3000);
+    let before = super::open_at(&path).unwrap();
+    let seen = rows_of(&before, SEEN_ROWS);
+    let kept: Vec<_> = KEPT_ROWS.iter().map(|sql| rows_of(&before, sql)).collect();
+    drop(before);
+    damage_pages_of(&path, "tracks", 4);
+
+    let conn = super::open_or_recreate(&path).unwrap();
+    let read = conn.query_row(
+        "SELECT COUNT(*) FROM (SELECT file, MIN(added) FROM tracks GROUP BY file)",
+        [],
+        |row| row.get::<_, i64>(0),
+    );
+    assert!(
+        read.as_ref().is_err_and(super::rebuild::is_damage),
+        "{read:?}"
+    );
+    drop(conn);
+
+    let salvage = rebuild_at(&path).unwrap();
+    assert_eq!(
+        salvage,
+        Some(Salvage {
+            seen_files: 101,
+            seen_lost: false,
+            state: true,
+            covers: 2,
+            added_times: 1,
+            read_folders: 1,
+        })
+    );
+    let conn = super::open_or_recreate(&path).unwrap();
+    let tracks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+        .unwrap();
+    let after = (
+        rows_of(&conn, SEEN_ROWS),
+        KEPT_ROWS
+            .iter()
+            .map(|sql| rows_of(&conn, sql))
+            .collect::<Vec<_>>(),
+    );
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    drop(conn);
+    let damaged = dir.join("library.db.damaged").exists();
+    let rebuilt = dir.join("library.db.rebuilt").exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(tracks, 0);
+    assert_eq!(after.1, kept);
+    assert_eq!(after.0.len(), seen.len());
+    assert!(after.0 == seen);
+    assert_eq!(check, "ok");
+    assert!(damaged && !rebuilt);
+}
+
+// With pages of `seen_files` damaged, its rows on them are read from its
+// indexes, without the times, which the tracks give again
+#[test]
+fn a_library_whose_seen_files_are_damaged_keeps_them_from_its_indexes() {
+    use rusqlite::types::Value;
+
+    let dir = test_dir("rebuilt-seen");
+    let path = dir.join("library.db");
+    seed_library(&path, 2000, 0);
+    let before = super::open_at(&path).unwrap();
+    let seen = rows_of(&before, SEEN_ROWS);
+    drop(before);
+    damage_pages_of(&path, "seen_files", 2);
+
+    let salvage = super::rebuild::rebuild_at(&path).unwrap().unwrap();
+    let conn = super::open_or_recreate(&path).unwrap();
+    let after = rows_of(&conn, SEEN_ROWS);
+    let state = rows_of(&conn, KEPT_ROWS[0]);
+    let added_times: i64 = conn
+        .query_row("SELECT COUNT(*) FROM added_times", [], |row| row.get(0))
+        .unwrap();
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(salvage.seen_lost);
+    assert_eq!(salvage.seen_files, 2001);
+    assert_eq!(after.len(), seen.len());
+    let mut partly = 0;
+    for (after, before) in after.iter().zip(&seen) {
+        // The path, the identity and the number
+        for i in [0, 1, 2, 6] {
+            assert_eq!(after[i], before[i]);
+        }
+        if after[3..6] == [Value::Null, Value::Null, Value::Null] {
+            partly += 1;
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+    assert!(partly > 0);
+    // The last scan isn't kept, so that the files whose time added was lost
+    // don't come in as new
+    assert_eq!(
+        state,
+        [vec![
+            Value::Text("the-id".into()),
+            Value::Null,
+            Value::Integer(2000)
+        ]]
+    );
+    assert_eq!(added_times, 2001);
+}
+
+#[test]
+fn a_library_that_is_not_damaged_is_left_as_it_is() {
+    let dir = test_dir("rebuilt-sound");
+    let path = dir.join("library.db");
+    seed_library(&path, 10, 0);
+    assert_eq!(super::rebuild::rebuild_at(&path).unwrap(), None);
+    let damaged = dir.join("library.db.damaged").exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!damaged);
+}
+
+// Other threads have the damaged library open when it's made again: they
+// see that it moved, and their old connections leave the WAL of the new
+// one alone when they close
+#[test]
+fn connections_to_a_library_made_again_leave_the_new_one_alone() {
+    let dir = test_dir("rebuilt-swap");
+    let path = dir.join("library.db");
+    seed_library(&path, 100, 3000);
+    damage_pages_of(&path, "tracks", 4);
+    let old = super::open_or_recreate(&path).unwrap();
+    assert!(!super::rebuild::has_moved(&old));
+
+    super::rebuild::rebuild_at(&path).unwrap().unwrap();
+    assert!(super::rebuild::has_moved(&old));
+    let new = super::open_or_recreate(&path).unwrap();
+    new.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    new.execute("INSERT INTO read_folders VALUES (x'2f6e6577')", [])
+        .unwrap();
+    drop(old);
+    let wal = dir.join("library.db-wal").exists();
+    let other = super::open_at(&path).unwrap();
+    let folders = rows_of(&other, "SELECT * FROM read_folders").len();
+    drop((new, other));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(wal);
+    assert_eq!(folders, 2);
+    let memory = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(!super::rebuild::has_moved(&memory));
+}
+
 // Two threads open the library at once, as `LibraryView::run_scan()` does
 // with `reload()` and `library::scan()`, a few times over, each time on
 // a new file or one with `contents`; the ids of the library each thread

@@ -166,7 +166,7 @@ pub(crate) fn scan(
     let roots = roots(folders);
     debug!("Library: reading {roots:?}");
     let mut trees = read_roots(&roots);
-    let paths = trees
+    let paths: Vec<PathBuf> = trees
         .iter_mut()
         .flat_map(|tree| std::mem::take(&mut tree.files))
         .filter_map(|file| file.path())
@@ -175,23 +175,34 @@ pub(crate) fn scan(
         .iter_mut()
         .flat_map(|tree| std::mem::take(&mut tree.unread))
         .collect();
-    let mut result = with_connection(|conn| {
-        let (mut result, stale_albums) =
-            scan_with(conn, &roots, paths, &unread, started, changes_after, sender)?;
-        let made = update_covers(
-            conn,
-            &covers_dir(),
-            &stale_albums,
-            &roots.unavailable,
-            thumbnail_sizes,
-            sender,
-        )?;
-        result.covers_changed = made.count > 0;
-        result.reread.extend(uris(&made.tracks_with_new_cover));
-        result.reread_without_cover = uris(&made.tracks_of_new_albums);
-        Ok(result)
-    })
-    .unwrap_or_else(|e| {
+    // A library that a query found damaged is made again first, and one
+    // that the scan finds damaged is made again and read whole
+    rebuild::rebuild_if_damaged(None);
+    let scan_once = |paths: Vec<PathBuf>| {
+        with_connection(|conn| {
+            let (mut result, stale_albums) =
+                scan_with(conn, &roots, paths, &unread, started, changes_after, sender)?;
+            let made = update_covers(
+                conn,
+                &covers_dir(),
+                &stale_albums,
+                &roots.unavailable,
+                thumbnail_sizes,
+                sender,
+            )?;
+            result.covers_changed = made.count > 0;
+            result.reread.extend(uris(&made.tracks_with_new_cover));
+            result.reread_without_cover = uris(&made.tracks_of_new_albums);
+            Ok(result)
+        })
+    };
+    let mut result = scan_once(paths.clone());
+    if let Err(e) = &result
+        && rebuild::rebuild_if_damaged(Some(e))
+    {
+        result = scan_once(paths);
+    }
+    let mut result = result.unwrap_or_else(|e| {
         warn!("Unable to scan the library: {e}");
         ScanResult {
             failed: true,

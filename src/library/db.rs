@@ -152,16 +152,26 @@ thread_local! {
     static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
 }
 
+// A query that finds the library damaged has the scan make it again, see
+// `rebuild`. A thread whose library was made again since opens the new one
 pub(super) fn with_connection<T>(
     query: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
     CONNECTION.with_borrow_mut(|connection| {
+        if connection.as_ref().is_some_and(rebuild::has_moved) {
+            *connection = None;
+        }
         let conn = match connection {
             Some(conn) => conn,
             None => connection.insert(open()?),
         };
-        query(conn)
+        query(conn).inspect_err(|e| rebuild::report(conn, e))
     })
+}
+
+// Closes this thread's connection, which the next query opens again
+pub(super) fn close_connection() {
+    CONNECTION.take();
 }
 
 // Puts a library in memory in place of the user's, as the connection of
@@ -238,9 +248,12 @@ pub(super) fn query_or_none<T>(
 }
 
 fn open() -> rusqlite::Result<Connection> {
-    let dir = data_dir();
-    glib::mkdir_with_parents(&dir, 0o700);
-    open_or_recreate(&dir.join("library.db"))
+    glib::mkdir_with_parents(data_dir(), 0o700);
+    open_or_recreate(&library_path())
+}
+
+pub(super) fn library_path() -> PathBuf {
+    data_dir().join("library.db")
 }
 
 // The database is mostly a cache of the tags, so a damaged one is made
@@ -249,28 +262,24 @@ fn open() -> rusqlite::Result<Connection> {
 // the files it has had, so when the files that came in later were added,
 // and which were new, see `seen`. One thread at a time, see `OPENING`
 pub(super) fn open_or_recreate(path: &Path) -> rusqlite::Result<Connection> {
-    let _opening = OPENING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _opening = opening();
     match open_at(path) {
-        Err(e)
-            if matches!(
-                e.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
-            ) =>
-        {
+        Err(e) if rebuild::is_damage(&e) => {
             warn!("The library database is damaged, making it again: {e}");
-            for suffix in ["", "-wal", "-shm"] {
-                let mut file = path.as_os_str().to_owned();
-                file.push(suffix);
-                if let Err(e) = utils::remove_if_exists(Path::new(&file)) {
-                    warn!("Unable to remove {file:?}: {e}");
-                }
+            if let Err(e) = rebuild::set_aside(path, false) {
+                warn!("Unable to set the damaged library database aside: {e}");
             }
             open_at(path)
         }
         result => result,
     }
+}
+
+// Holds `OPENING`, which isn't reentrant
+pub(super) fn opening() -> std::sync::MutexGuard<'static, ()> {
+    OPENING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // The indexes that the queue's search reads what the library keeps of the
@@ -301,7 +310,8 @@ pub(super) fn add_search_indexes(conn: &Connection) -> rusqlite::Result<()> {
 // the first start: switching a new database to WAL takes a lock that the
 // other thread's switch fails on at once, without waiting, and its scan or
 // its albums failed with it. A damaged library made again by both threads
-// at once could leave one on a file the other one deleted
+// at once could leave one on a file the other one deleted. The rebuild of
+// a damaged library holds it too, see `rebuild`
 static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(super) fn open_at(path: &Path) -> rusqlite::Result<Connection> {

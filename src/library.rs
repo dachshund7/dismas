@@ -15,6 +15,7 @@ mod db;
 mod filter;
 mod folders;
 mod people;
+mod rebuild;
 mod rules;
 mod scan;
 mod seen;
