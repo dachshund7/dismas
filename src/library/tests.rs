@@ -1027,6 +1027,15 @@ fn only_uuids_are_musicbrainz_ids() {
     assert!(!is_mbid(""));
     assert!(!is_mbid("../../Pictures/photo"));
     assert!(!is_mbid("/home/user/Pictures/photo"));
+    // Nothing else of hex digits and hyphens: a run too long to name a
+    // thumbnail, or ids that many albums could share
+    assert!(!is_mbid(&"a".repeat(300)));
+    assert!(!is_mbid("-"));
+    assert!(!is_mbid("0"));
+    assert!(!is_mbid("9e8f8d6e3a1c4b4f9b0c2f1d6a5e7c3b"));
+    assert!(!is_mbid("9e8f8d6e-3a1c-4b4f-9b0c-2f1d6a5e7c3b-0"));
+    assert!(!is_mbid("9e8f8d6e-3a1c-4b4f-9b0c-2f1d6a5e7c3"));
+    assert!(!is_mbid("9e8f8d6e-3a1c-4b4f-9b0c-2f1d6a5e7c3g"));
 }
 
 // The grid's covers were PNG files of 480 pixels; made for another

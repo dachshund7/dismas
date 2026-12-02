@@ -594,10 +594,17 @@ fn query_track_album(
     .optional()
 }
 
-// MusicBrainz ids are UUIDs; the album id names the file of its cover, so
-// anything else in the tag, like a path, must not be used as one
+// MusicBrainz ids are UUIDs, written as groups of 8, 4, 4, 4 and 12 hex
+// digits. The album id names the file of its cover, so anything else in the
+// tag, like a path, a run of digits too long for a file name, or a "0" that
+// other albums' tags could also hold, must not be used as one
 pub(crate) fn is_mbid(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    let mut groups = s.split('-');
+    [8, 4, 4, 4, 12].into_iter().all(|len| {
+        groups
+            .next()
+            .is_some_and(|group| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && groups.next().is_none()
 }
 
 // Whether a folder holds a disc of an album, e.g. "CD 1", "Disc 2 - Live"

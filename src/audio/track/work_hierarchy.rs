@@ -1295,25 +1295,30 @@ mod tests {
         assert_eq!(number_ranges(&[u32::MAX, 1]), format!("{}, 1", u32::MAX));
     }
 
+    // MusicBrainz ids of composers, see `is_mbid()`
+    const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+
     #[test]
     fn composer_ids_are_read_from_the_performed_works() {
         let json = serde_json::json!({
             "version": 1,
             "segments": [
                 { "path": [
-                    { "id": "w1", "composers": [{ "id": "aaaa", "name": "A" }] },
-                    { "id": "w2", "composers": [{ "id": "bbbb", "name": "B" }] },
+                    { "id": "w1", "composers": [{ "id": A, "name": "A" }] },
+                    { "id": "w2", "composers": [{ "id": B, "name": "B" }] },
                 ] },
                 { "path": [
                     { "id": "w3", "composers": [
-                        { "id": "bbbb", "name": "B" }, { "id": "cccc", "name": "C" },
+                        { "id": B, "name": "B" }, { "id": C, "name": "C" },
                     ] },
                 ] },
             ],
         });
         assert_eq!(
             work_hierarchy_composer_ids(&json.to_string()),
-            Some(vec!["bbbb".to_string(), "cccc".to_string()])
+            Some(vec![B.to_string(), C.to_string()])
         );
 
         // Tags written before the plugin recorded composers
@@ -1384,15 +1389,15 @@ mod tests {
             "version": 1,
             "segments": [
                 { "path": [
-                    { "id": "opera", "composers": [{ "id": "aaaa" }] },
-                    { "id": "act", "composers": [{ "id": "bbbb" }] },
+                    { "id": "opera", "composers": [{ "id": A }] },
+                    { "id": "act", "composers": [{ "id": B }] },
                     { "id": "scene", "composers": null },
                     { "id": "number", "composers": [] },
                 ] },
                 // A work with its own composers keeps them
                 { "path": [
-                    { "id": "suite", "composers": [{ "id": "aaaa" }] },
-                    { "id": "dance", "composers": [{ "id": "cccc" }] },
+                    { "id": "suite", "composers": [{ "id": A }] },
+                    { "id": "dance", "composers": [{ "id": C }] },
                 ] },
                 // And one with none anywhere adds nothing
                 { "path": [{ "id": "song", "composers": [] }] },
@@ -1400,7 +1405,7 @@ mod tests {
         });
         assert_eq!(
             work_hierarchy_composer_ids(&json.to_string()),
-            Some(vec!["bbbb".to_string(), "cccc".to_string()])
+            Some(vec![B.to_string(), C.to_string()])
         );
     }
 
