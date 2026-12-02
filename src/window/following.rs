@@ -689,10 +689,17 @@ impl Window {
 
     // The tracks marked as picked by the smart playlist `name` say
     // `new_name` once it's renamed, in the file too, which keeps them while
-    // a saved playlist is selected
+    // a saved playlist is selected, and has those of the queue's tracks
+    // while they're read, which are marked from it once they're in, see
+    // `mark_reloaded_picks()`. Meanwhile the queue's marks aren't saved, as
+    // the file would lose those of the tracks not in yet
     fn rename_picks(&self, name: &str, new_name: &str) {
-        if !self.selected_playlist().is_empty() {
+        let reading = self.imp().loads.get() > 0;
+        let queue_selected = self.selected_playlist().is_empty();
+        if reading || !queue_selected {
             playlists::rename_picked(name, new_name);
+        }
+        if !queue_selected {
             return;
         }
         let tracks = self.marked_tracks();
@@ -702,7 +709,9 @@ impl Window {
             .collect();
         if !renamed.is_empty() {
             mark_picked(renamed, new_name);
-            self.save_queue_picks();
+            if !reading {
+                self.save_queue_picks();
+            }
         }
     }
 
