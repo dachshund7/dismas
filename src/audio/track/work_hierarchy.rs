@@ -160,11 +160,25 @@ fn is_catch_all(disambiguation: &str) -> bool {
 #[derive(Debug, Deserialize)]
 pub(super) struct WorkHierarchy {
     version: u64,
+    #[serde(deserialize_with = "at_most::<MAX_SEGMENTS, _, _>")]
     segments: Vec<HierarchySegment>,
 }
 
+// The largest tag read. The plugin writes a few kilobytes, while one of
+// lofty's 16 MiB would take a hundred times its size once parsed, as every
+// field of a work is optional: `{},` is 3 bytes of JSON and a work of 320
+const MAX_HIERARCHY_SIZE: usize = 1024 * 1024;
+// The most segments, works in a path, and items in each of a work's lists
+// that are kept, the rest being read past, see `at_most()`: a track
+// performs a work or a few, a path goes down a few levels, and the lists
+// are of names, as a work's aliases in several languages
+const MAX_SEGMENTS: usize = 32;
+const MAX_PATH_LEN: usize = 32;
+const MAX_LIST_LEN: usize = 256;
+
 #[derive(Debug, Deserialize)]
 struct HierarchySegment {
+    #[serde(deserialize_with = "at_most::<MAX_PATH_LEN, _, _>")]
     path: Vec<HierarchyWork>,
     // The work of the path that the plugin picked; tags from older
     // versions of the plugin don't have it
@@ -175,7 +189,7 @@ struct HierarchySegment {
     excerpt: Option<String>,
     // How MusicBrainz links the recording to the work, e.g. "live" or
     // "partial"
-    #[serde(default)]
+    #[serde(default, deserialize_with = "at_most::<MAX_LIST_LEN, _, _>")]
     attributes: Vec<String>,
 }
 
@@ -193,13 +207,14 @@ struct HierarchyWork {
     #[serde(default, deserialize_with = "lenient_number")]
     position: Option<u64>,
     // `None` if the plugin didn't record them
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
     composers: Option<Vec<HierarchyComposer>>,
     // How MusicBrainz links the work to its parent, e.g. "act"
-    #[serde(default)]
+    #[serde(default, deserialize_with = "at_most::<MAX_LIST_LEN, _, _>")]
     part_attributes: Vec<String>,
     // The collections MusicBrainz puts the work in, without making it a
     // part of them
-    #[serde(default)]
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
     collections: Option<Vec<HierarchyLink>>,
     // What tells it from works with the same title, e.g. "for two pianos,
     // Busoni"
@@ -209,6 +224,7 @@ struct HierarchyWork {
     // Its other names, in any language, e.g. "Trout Quintet" for
     // "Quintett A-Dur, D. 667 „Forellenquintett“", from version 0.6 of the
     // plugin; null when it didn't look them up
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
     aliases: Option<Vec<String>>,
 }
 
@@ -222,6 +238,55 @@ struct HierarchyLink {
 struct HierarchyComposer {
     id: Option<String>,
     name: Option<String>,
+}
+
+// The first `N` items of a list, the others being read past without being
+// kept, so that a list of any length takes the room of `N` items
+fn at_most<'de, const N: usize, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct FirstItems<const N: usize, T>(std::marker::PhantomData<T>);
+
+    impl<'de, const N: usize, T: Deserialize<'de>> serde::de::Visitor<'de> for FirstItems<N, T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a list")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while items.len() < N {
+                match seq.next_element()? {
+                    Some(item) => items.push(item),
+                    None => return Ok(items),
+                }
+            }
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(items)
+        }
+    }
+
+    deserializer.deserialize_seq(FirstItems::<N, T>(std::marker::PhantomData))
+}
+
+// The same for a list that can be null
+fn some_at_most<'de, const N: usize, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<const N: usize, T>(Vec<T>);
+
+    impl<'de, const N: usize, T: Deserialize<'de>> Deserialize<'de> for List<N, T> {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            at_most::<N, _, _>(deserializer).map(List)
+        }
+    }
+
+    Ok(Option::<List<N, T>>::deserialize(deserializer)?.map(|list| list.0))
 }
 
 // A number, or none if the field holds anything else, as one odd field
@@ -261,12 +326,22 @@ impl HierarchyWork {
 }
 
 impl WorkHierarchy {
-    // The tag, if it's a version this reads
+    // The tag, if it's a version this reads, and isn't too large, see
+    // `MAX_HIERARCHY_SIZE`
     pub(super) fn parse(json: &str) -> Option<Self> {
+        if json.len() > MAX_HIERARCHY_SIZE {
+            warn!("Skipping a WORK_HIERARCHY tag of {} bytes", json.len());
+            return None;
+        }
         match serde_json::from_str::<Self>(json) {
             Ok(hierarchy) => (hierarchy.version == 1).then_some(hierarchy),
             Err(e) => {
-                warn!("Invalid WORK_HIERARCHY tag: {e}");
+                // Which can quote a value of the tag, of any length
+                let e = e.to_string();
+                warn!(
+                    "Invalid WORK_HIERARCHY tag: {}",
+                    search::text_start(&e, 200)
+                );
                 None
             }
         }
@@ -1239,6 +1314,60 @@ mod tests {
         // Or by a lookup that failed
         let json = r#"{"version":1,"segments":[{"path":[{"id":"w1","composers":null}]}]}"#;
         assert_eq!(work_hierarchy_composer_ids(json), None);
+    }
+
+    // A crafted tag takes the room of a few works, whatever its length:
+    // the lists keep their first items, and a tag that's too large isn't
+    // read
+    #[test]
+    fn a_hierarchy_of_any_length_keeps_a_few_works() {
+        let list = |item: &str, n: usize| vec![item; n].join(",");
+        let json = format!(
+            r#"{{"version":1,"segments":[{{"path":[{}]}}]}}"#,
+            list("{}", 10_000)
+        );
+        let hierarchy = WorkHierarchy::parse(&json).unwrap();
+        assert_eq!(hierarchy.segments[0].path.len(), MAX_PATH_LEN);
+
+        let json = format!(
+            r#"{{"version":1,"segments":[{}]}}"#,
+            list(r#"{"path":[]}"#, 1000)
+        );
+        assert_eq!(
+            WorkHierarchy::parse(&json).unwrap().segments.len(),
+            MAX_SEGMENTS
+        );
+
+        // A work's lists, which can be null
+        let json = format!(
+            r#"{{"version":1,"segments":[{{"attributes":[{names}],"path":[{{"id":"w1",
+                "aliases":[{names}],"composers":[{composers}],"part_attributes":[{names}],
+                "collections":null}}]}}]}}"#,
+            names = list(r#""a""#, 10_000),
+            composers = list(r#"{"id":"c1"}"#, 10_000),
+        );
+        let hierarchy = WorkHierarchy::parse(&json).unwrap();
+        let segment = &hierarchy.segments[0];
+        assert_eq!(segment.attributes.len(), MAX_LIST_LEN);
+        let work = &segment.path[0];
+        assert_eq!(work.id.as_deref(), Some("w1"));
+        assert_eq!(work.aliases.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
+        assert_eq!(work.composers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
+        assert_eq!(work.part_attributes.len(), MAX_LIST_LEN);
+        assert!(work.collections.is_none());
+
+        // What's read past is still JSON, or the tag isn't read
+        let json = format!(
+            r#"{{"version":1,"segments":[{{"path":[{},{{"id":}}]}}]}}"#,
+            list("{}", 100)
+        );
+        assert!(WorkHierarchy::parse(&json).is_none());
+
+        let json = format!(
+            r#"{{"version":1,"segments":[],"x":"{}"}}"#,
+            "a".repeat(MAX_HIERARCHY_SIZE)
+        );
+        assert!(WorkHierarchy::parse(&json).is_none());
     }
 
     #[test]
