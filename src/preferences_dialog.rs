@@ -61,6 +61,8 @@ mod imp {
         // A folder in the list was added again, e.g. one whose access was
         // taken back and given again, so they're read again all the same
         pub(crate) rescan: Cell<bool>,
+        // The changes to the folders still on their way, see `FolderChange`
+        pub(crate) folder_changes: super::Pending,
         // The paths of the folders that are missing or empty, which their
         // rows say
         pub(crate) unavailable: RefCell<HashSet<PathBuf>>,
@@ -140,11 +142,79 @@ impl Default for PreferencesDialog {
     }
 }
 
+// Work under way, and what waits for the last of it to end
+#[derive(Default)]
+pub(crate) struct Pending {
+    count: Cell<usize>,
+    waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("count", &self.count.get())
+            .field("waiting", &self.waiting.borrow().len())
+            .finish()
+    }
+}
+
+impl Pending {
+    fn start(&self) {
+        self.count.set(self.count.get() + 1);
+    }
+
+    fn end(&self) {
+        let count = self.count.get().saturating_sub(1);
+        self.count.set(count);
+        if count == 0 {
+            // Taken first, as one can wait again
+            for waiting in self.waiting.take() {
+                waiting();
+            }
+        }
+    }
+
+    // Runs `f` once nothing is under way, at once if nothing is
+    fn when_done(&self, f: impl FnOnce() + 'static) {
+        if self.count.get() == 0 {
+            f();
+        } else {
+            self.waiting.borrow_mut().push(Box::new(f));
+        }
+    }
+}
+
+// A change to the music folders that waits for the user to pick a folder,
+// and for the disk to resolve it, until it's stored or given up. The
+// dialog can be closed meanwhile, as through the portal or on a mount that
+// hangs this can take a while: the window waits for the last change before
+// it compares the folders, see `PreferencesDialog::when_folders_settle()`
+struct FolderChange(PreferencesDialog);
+
+impl FolderChange {
+    fn start(dialog: &PreferencesDialog) -> Self {
+        dialog.imp().folder_changes.start();
+        FolderChange(dialog.clone())
+    }
+}
+
+impl Drop for FolderChange {
+    fn drop(&mut self) {
+        self.0.imp().folder_changes.end();
+    }
+}
+
 impl PreferencesDialog {
     // Whether the music folders should be read again even if they're the
     // same
     pub(crate) fn rescan_requested(&self) -> bool {
         self.imp().rescan.get()
+    }
+
+    // Runs `f` once the changes to the folders under way are stored or
+    // given up, see `FolderChange`
+    pub(crate) fn when_folders_settle(&self, f: impl FnOnce() + 'static) {
+        self.imp().folder_changes.when_done(f);
     }
 
     fn settings(&self) -> &gio::Settings {
@@ -498,6 +568,7 @@ impl PreferencesDialog {
     }
 
     async fn add_folder(&self) {
+        let _change = FolderChange::start(self);
         let file_dialog = gtk::FileDialog::builder()
             .title(i18n("Add Music Folder"))
             .modal(true)
@@ -587,6 +658,7 @@ impl PreferencesDialog {
         row: &adw::ExpanderRow,
         leave_out: &adw::ButtonRow,
     ) {
+        let _change = FolderChange::start(self);
         let folder = item.borrow::<MusicFolder>().clone();
         let file_dialog = gtk::FileDialog::builder()
             .title(i18n("Leave Out a Folder"))
@@ -757,4 +829,37 @@ fn folder_name(path: &Path) -> String {
     path.file_name()
         .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use super::Pending;
+
+    // The window compares the folders once the last change to them ends,
+    // or at once with none under way
+    #[test]
+    fn what_waits_runs_once_the_last_change_ends() {
+        let pending = Pending::default();
+        let ran = Rc::new(Cell::new(0));
+        let count = |ran: &Rc<Cell<i32>>| {
+            let ran = ran.clone();
+            move || ran.set(ran.get() + 1)
+        };
+        pending.when_done(count(&ran));
+        assert_eq!(ran.get(), 1);
+
+        pending.start();
+        pending.start();
+        pending.when_done(count(&ran));
+        pending.end();
+        assert_eq!(ran.get(), 1, "a change is still under way");
+        pending.end();
+        assert_eq!(ran.get(), 2);
+        // Once
+        pending.start();
+        pending.end();
+        assert_eq!(ran.get(), 2);
+    }
 }

@@ -1779,7 +1779,8 @@ impl Window {
 
     // The music folders are read again once the dialog is closed, if they
     // or the folders they leave out changed: a scan can't be stopped, so a
-    // folder added by mistake and removed again isn't read in the meantime
+    // folder added by mistake and removed again isn't read in the meantime.
+    // A folder picked before the dialog closed can be stored after it
     fn show_preferences(&self) -> PreferencesDialog {
         let folders = |win: &Self| library::music_folders(&win.imp().settings);
         let before = folders(self);
@@ -1790,9 +1791,18 @@ impl Window {
                 #[weak(rename_to = win)]
                 self,
                 move |dialog| {
-                    if dialog.rescan_requested() || folders(&win) != before {
-                        win.imp().library_view.start_scan(false);
-                    }
+                    let before = before.clone();
+                    dialog.when_folders_settle(clone!(
+                        #[weak]
+                        win,
+                        #[weak]
+                        dialog,
+                        move || {
+                            if dialog.rescan_requested() || folders(&win) != before {
+                                win.imp().library_view.start_scan(false);
+                            }
+                        }
+                    ));
                 }
             ),
         );
