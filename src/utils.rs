@@ -501,6 +501,35 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    // A deep tree is read with no more folders open at once than a few,
+    // however deep it goes. Other tests open files meanwhile, so the count
+    // has room for them
+    #[test]
+    fn a_deep_tree_is_read_without_keeping_its_folders_open() {
+        let root = std::env::temp_dir().join(format!("dismas-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let depth = 400;
+        let deepest = (0..depth).fold(root.clone(), |path, _| path.join("d"));
+        std::fs::create_dir_all(&deepest).unwrap();
+        std::fs::write(deepest.join("a.flac"), "").unwrap();
+
+        let open = || std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
+        let before = open();
+        let most = std::cell::Cell::new(before);
+        let tree = read_folder_tree(&gio::File::for_path(&root), true, &|_| {
+            most.set(most.get().max(open()));
+            true
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(tree.files.len(), 1);
+        assert!(tree.unread.is_empty());
+        assert!(
+            most.get() < before + depth / 4,
+            "{} open",
+            most.get() - before
+        );
+    }
+
     #[test]
     fn playlists_are_not_audio_but_webm_files_can_be() {
         use std::path::Path;

@@ -264,6 +264,10 @@ struct FolderWalk<'a> {
 }
 
 impl FolderWalk<'_> {
+    // The folder's children are gathered, and the folder closed, before
+    // any of them is read: a tree of a thousand levels would otherwise keep
+    // as many folders open, and every other file the process opens would
+    // fail meanwhile, once that's as many as it may have open
     fn read_folder(&mut self, folder: &gio::File) {
         self.tree.folders.push(folder.clone());
         let mut enumerator = match folder.enumerate_children(
@@ -278,17 +282,23 @@ impl FolderWalk<'_> {
                 return;
             }
         };
+        let mut children = Vec::new();
         loop {
-            let info = match enumerator.next() {
-                Some(Ok(info)) => info,
+            match enumerator.next() {
+                Some(Ok(info)) => children.push((enumerator.child(&info), info)),
                 Some(Err(e)) => {
                     warn!("Unable to read the whole of {}: {e}", folder.uri());
                     self.unread(folder, &e);
                     break;
                 }
                 None => break,
-            };
-            let child = enumerator.child(&info);
+            }
+        }
+        if let (_, Some(e)) = enumerator.close(None::<&gio::Cancellable>) {
+            warn!("Unable to close {}: {e}", folder.uri());
+        }
+        drop(enumerator);
+        for (child, info) in children {
             if child.path().is_some_and(|path| !(self.keep)(&path)) {
                 continue;
             }
