@@ -274,7 +274,8 @@ impl SortDates {
     }
 }
 
-fn days_in(year: u16, month: u8) -> u8 {
+// The number of days of a month
+pub(crate) fn days_in(year: u16, month: u8) -> u8 {
     match month {
         2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
             29

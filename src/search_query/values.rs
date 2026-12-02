@@ -13,7 +13,11 @@ use std::{
 use gtk::glib;
 
 use super::{Field, Kind, Op, ProblemKind, Test};
-use crate::{audio::normalize_search_text, catalogue, tag_date::TagDate};
+use crate::{
+    audio::normalize_search_text,
+    catalogue,
+    tag_date::{TagDate, days_in},
+};
 
 // Numbers between two bounds, both included; a missing one is open
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,23 +400,28 @@ fn local_zone() -> glib::TimeZone {
 // The times from the start of a year, a month or a day until the start of
 // the next one, in local time; None for a month or a day that doesn't exist
 fn span(date: TagDate) -> Option<(i64, i64)> {
-    let zone = local_zone();
-    let start = glib::DateTime::new(
-        &zone,
-        date.year.into(),
-        date.month.unwrap_or(1).into(),
-        date.day.unwrap_or(1).into(),
-        0,
-        0,
-        0.0,
-    )
-    .ok()?;
+    span_in(date, &local_zone())
+}
+
+// The same in `zone`. Each end is the next one's midnight, not the start
+// moved on by a day: where a clock change skips a midnight, as summer time
+// began in São Paulo, the day starts at 01:00, and a day later would be
+// 01:00 of the next one, which the day would overlap
+fn span_in(date: TagDate, zone: &glib::TimeZone) -> Option<(i64, i64)> {
+    let midnight = |year: u16, month: u8, day: u8| {
+        glib::DateTime::new(zone, year.into(), month.into(), day.into(), 0, 0, 0.0).ok()
+    };
+    let start = midnight(date.year, date.month.unwrap_or(1), date.day.unwrap_or(1))?;
+    let next_year = || midnight(date.year.checked_add(1)?, 1, 1);
     let end = match (date.month, date.day) {
-        (None, _) => start.add_years(1),
-        (Some(_), None) => start.add_months(1),
-        (Some(_), Some(_)) => start.add_days(1),
-    }
-    .ok()?;
+        (None, _) | (Some(12), None) => next_year(),
+        (Some(month), None) => midnight(date.year, month + 1, 1),
+        (Some(month), Some(day)) if day < days_in(date.year, month) => {
+            midnight(date.year, month, day + 1)
+        }
+        (Some(12), Some(_)) => next_year(),
+        (Some(month), Some(_)) => midnight(date.year, month + 1, 1),
+    }?;
     Some((start.to_unix(), end.to_unix()))
 }
 
@@ -703,6 +712,41 @@ mod tests {
         assert!(period("26").is_none());
         assert!(period("2026-2").is_none());
         assert!(period("2026-13").is_none());
+    }
+
+    // Each day, month and year ends as the next one starts, where a clock
+    // change skips a midnight too: summer time began at midnight on 4
+    // November 2018 in São Paulo, whose day then started at 01:00
+    #[test]
+    fn periods_end_as_the_next_ones_start() {
+        for name in ["America/Sao_Paulo", "Europe/London", "UTC"] {
+            let zone = glib::TimeZone::from_identifier(Some(name)).unwrap();
+            let covers = |text: &str| span_in(TagDate::parse(text).unwrap(), &zone).unwrap();
+            let mut day = glib::DateTime::new(&zone, 2018, 1, 1, 12, 0, 0.0).unwrap();
+            for _ in 0..366 {
+                let next = day.add_days(1).unwrap();
+                let text = |day: &glib::DateTime| day.format("%Y-%m-%d").unwrap().to_string();
+                assert_eq!(
+                    covers(&text(&day)).1,
+                    covers(&text(&next)).0,
+                    "{name} {}",
+                    text(&day)
+                );
+                day = next;
+            }
+            let months: Vec<String> = (1..=12)
+                .map(|month| format!("2018-{month:02}"))
+                .chain(["2019-01".to_string()])
+                .collect();
+            for pair in months.windows(2) {
+                let (this, next) = (&pair[0], &pair[1]);
+                assert_eq!(covers(this).1, covers(next).0, "{name} {this}");
+            }
+            assert_eq!(covers("2018").1, covers("2019").0, "{name}");
+        }
+        let sao_paulo = glib::TimeZone::from_identifier(Some("America/Sao_Paulo")).unwrap();
+        let fourth = span_in(TagDate::parse("2018-11-04").unwrap(), &sao_paulo).unwrap();
+        assert_eq!(fourth.1 - fourth.0, 23 * 3600);
     }
 
     #[test]
