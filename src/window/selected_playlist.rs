@@ -586,13 +586,20 @@ impl Window {
         );
     }
 
+    // Renaming and deleting wait for the tracks being read, as Save Queue
+    // as Playlist does: a playlist can be switched to while the dialog is
+    // up, from the command line or over D-Bus, and would be selected by a
+    // name that's gone once it's read
     pub(super) fn show_rename_playlist_dialog(&self, name: &str) {
         let old_name = name.to_string();
         self.show_playlist_name_dialog(
             &i18n("Rename Playlist"),
             &i18n("_Rename"),
             name,
-            move |win, new_name| win.rename_playlist(&old_name, new_name),
+            move |win, new_name| {
+                let (name, new_name) = (old_name.clone(), new_name.to_string());
+                win.after_loads(move |win| win.rename_playlist(&name, &new_name));
+            },
         );
     }
 
@@ -767,7 +774,10 @@ impl Window {
     pub(super) fn show_delete_playlist_dialog(&self, name: &str) {
         let body = i18n("The playlist is moved to the trash. Its tracks stay where they are.");
         let deleted = name.to_string();
-        self.show_delete_dialog(name, &body, move |win| win.delete_playlist(&deleted));
+        self.show_delete_dialog(name, &body, move |win| {
+            let deleted = deleted.clone();
+            win.after_loads(move |win| win.delete_playlist(&deleted));
+        });
     }
 
     // Asks before a playlist or a smart playlist is moved to the trash,
