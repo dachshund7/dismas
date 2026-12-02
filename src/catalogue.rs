@@ -141,7 +141,8 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
 
 // The parts of a number to put it in order by: the number before a "/",
 // which gives another one, cut at its dots and colons, each with its
-// digits, or its Roman numeral, and what follows them
+// digits, or its Roman numeral, and what follows them, as the letter of
+// Hoboken's group "XXVIa"
 fn number_order(number: &str) -> Vec<(u32, String)> {
     let number = number.trim_end_matches(['.', ':']);
     let number = number.split('/').next().unwrap_or(number);
@@ -154,13 +155,28 @@ fn number_order(number: &str) -> Vec<(u32, String)> {
                 let value = part[..digits].parse::<u64>().unwrap_or(u64::MAX);
                 let value = u32::try_from(value).unwrap_or(u32::MAX);
                 (value, part[digits..].to_lowercase())
-            } else if let Some(value) = roman_value(part) {
-                (value, String::new())
+            } else if let Some(group) = roman_group(part) {
+                group
             } else {
                 (0, part.to_lowercase())
             }
         })
         .collect()
+}
+
+// A group in Roman numerals and the lowercase letters after it, as
+// Hoboken's "XXVIa" or "Ic", which are groups 26 and 1, not "C" read as a
+// numeral; or a numeral in lowercase, as in "hob. xvi"
+fn roman_group(part: &str) -> Option<(u32, String)> {
+    let split = part
+        .find(|c: char| c.is_lowercase())
+        .filter(|&at| at > 0)
+        .unwrap_or(part.len());
+    let (numeral, letters) = part.split_at(split);
+    if !letters.chars().all(char::is_lowercase) {
+        return None;
+    }
+    Some((roman_value(numeral)?, letters.to_string()))
 }
 
 // The value of a Roman numeral, as in the groups of Hoboken's catalogue
@@ -225,6 +241,15 @@ mod tests {
                 "Piano Sonata in E-flat major, Hob. XVI:52",
                 vec![number("hob", &[(16, ""), (52, "")])],
             ),
+            // A lettered group, which goes after the group of its number
+            (
+                "Ich liebe dich, Hob. XXVIa:1",
+                vec![number("hob", &[(26, "a"), (1, "")])],
+            ),
+            (
+                "Symphony, Hob. Ic:1",
+                vec![number("hob", &[(1, "c"), (1, "")])],
+            ),
             (
                 "Concerto in C major, op. 8 no. 12, RV 178",
                 vec![
@@ -254,6 +279,17 @@ mod tests {
         ] {
             assert_eq!(catalogue_numbers(name), numbers, "{name}");
         }
+    }
+
+    // Haydn's songs, group XXVIa, come after group I and its Ia, on the
+    // Works page, rather than first
+    #[test]
+    fn lettered_groups_go_after_their_group() {
+        let order = |name: &str| catalogue_numbers(name).remove(0);
+        assert!(order("Hob. I:1") < order("Hob. Ia:1"));
+        assert!(order("Hob. Ia:1") < order("Hob. II:1"));
+        assert!(order("Hob. XXVI:1") < order("Hob. XXVIa:1"));
+        assert!(order("Hob. XVI:52") < order("Hob. XXVIa:1"));
     }
 
     #[test]

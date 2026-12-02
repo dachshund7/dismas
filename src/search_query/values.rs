@@ -583,9 +583,16 @@ fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, Proble
         }));
     }
     if let Some(number) = catalogue::catalogue_numbers(value).into_iter().next() {
+        // Folded, as the fields keep the numbers, with the kinds of dashes
+        // made one: "BWV 1001–1006" with an en dash
+        let order = number
+            .order
+            .into_iter()
+            .map(|(value, rest)| (value, normalize_search_text(&rest)))
+            .collect();
         return Ok(Test::Catalogue(CatalogueTest {
             catalogue: number.catalogue,
-            number: CatalogueNumberTest::Starts(number.order),
+            number: CatalogueNumberTest::Starts(order),
         }));
     }
     let catalogue = catalogue::catalogue_name(value).ok_or_else(error)?;
@@ -742,6 +749,18 @@ mod tests {
         assert!(test("bwv1046..1051").matches("bwv 1050"));
         assert!(!test("bwv1046..1051").matches("bwv 1052"));
         assert!(test("bwv1046..").matches("bwv 1080"));
+        // As the fields keep a number, folded, whatever the dash typed
+        let kept = |name: &str| {
+            normalize_search_text(&catalogue::catalogue_numbers(name)[0].search_text())
+        };
+        let partitas = kept("Sonatas and Partitas, BWV 1001\u{2013}1006");
+        assert!(test("BWV 1001\u{2013}1006").matches(&partitas));
+        assert!(test("BWV 1001-1006").matches(&partitas));
+        // A lettered group is found by its group and its letter
+        let song = kept("Hob. XXVIa:1");
+        assert!(test("Hob. XXVIa:1").matches(&song));
+        assert!(test("hob.XXVIa").matches(&song));
+        assert!(!test("Hob. XXVI:1").matches(&song));
         assert!(catalogue(Op::Contains, "nothing", None).is_err());
         assert_eq!(
             catalogue(Op::Contains, "bwv1051..1046", None),
