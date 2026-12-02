@@ -89,9 +89,61 @@ fn after_track_number(rest: &str, bare_space: impl FnOnce() -> bool) -> Option<&
 }
 
 // Whether another name in the folder of `path` starts with a number padded
-// with zeros to `width` digits, e.g. "09 Song"
+// with zeros to `width` digits, e.g. "09 Song". A single digit isn't
+// padded, as "0 A.D." is a title. The name of `path` itself is never one
+// that's asked about, as one that starts with a zero and more digits is a
+// track number without this, see `without_track_number()`, so the answer
+// is the folder's, and is kept for it, see `PADDED`
 fn has_padded_numbers(path: &Path, width: usize) -> bool {
-    let Some(entries) = path.parent().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+    if width < 2 {
+        return false;
+    }
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let changed = std::fs::metadata(folder).and_then(|metadata| metadata.modified());
+    // Not while it changes, as a time is only as fine as the filesystem's
+    // clock, two seconds for FAT, and a change in the same tick would be
+    // missed
+    let Some(changed) = changed.ok().filter(|changed| {
+        changed
+            .elapsed()
+            .is_ok_and(|elapsed| elapsed >= SETTLED_FOLDER)
+    }) else {
+        return lists_padded_numbers(folder, width);
+    };
+    let key = (folder.to_path_buf(), width);
+    let padded_numbers = || {
+        PADDED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(&(when, padded)) = padded_numbers().get(&key)
+        && when == changed
+    {
+        return padded;
+    }
+    let padded = lists_padded_numbers(folder, width);
+    let mut kept = padded_numbers();
+    if kept.len() >= MAX_PADDED_FOLDERS {
+        kept.clear();
+    }
+    kept.insert(key, (changed, padded));
+    padded
+}
+
+// The answers of `has_padded_numbers()`, by folder and width, with the
+// time the folder last changed, which a file added, removed or renamed in
+// it changes: a folder of thousands of untitled files would otherwise be
+// listed again for each of them, by the scan and by the loader alike
+static PADDED: std::sync::LazyLock<std::sync::Mutex<PaddedFolders>> =
+    std::sync::LazyLock::new(Default::default);
+type PaddedFolders = HashMap<(PathBuf, usize), (std::time::SystemTime, bool)>;
+const MAX_PADDED_FOLDERS: usize = 1024;
+const SETTLED_FOLDER: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn lists_padded_numbers(folder: &Path, width: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return false;
     };
     entries.flatten().any(|entry| {
@@ -107,6 +159,39 @@ fn has_padded_numbers(path: &Path, width: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A number of one digit isn't padded, and the answer is the folder's,
+    // kept until it changes
+    #[test]
+    fn padded_numbers_are_those_of_the_folder_as_it_is() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = std::env::temp_dir().join(format!("dismas-padded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let add = |name: &str, ago: u64| {
+            std::fs::write(dir.join(name), b"").unwrap();
+            let when = SystemTime::now() - Duration::from_secs(ago);
+            std::fs::File::open(&dir)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        };
+        let title = |name: &str| title_from_file_name(&dir.join(name));
+
+        add("0 A.D..flac", 3600);
+        add("7 Seconds.flac", 3600);
+        assert_eq!(title("0 A.D..flac"), "0 A.D.");
+        assert_eq!(title("7 Seconds.flac"), "7 Seconds");
+        add("10 Song.flac", 3600);
+        assert_eq!(title("10 Song.flac"), "10 Song");
+        // Kept while the folder is as it was, and read again once it changed
+        add("09 Other.flac", 1800);
+        assert_eq!(title("10 Song.flac"), "Song");
+        std::fs::remove_file(dir.join("09 Other.flac")).unwrap();
+        // While it changes, it's read each time
+        assert_eq!(title("10 Song.flac"), "10 Song");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_names_lose_only_their_track_numbers() {
