@@ -60,11 +60,13 @@ enum Among<'a> {
     All,
     // Those of the files that came into the library numbered past `after`,
     // and up to `up_to` if it's given, when it's the library of
-    // `library_id`, see `rule_arrivals()`
+    // `library_id`, and short of those of the music folders that are `away`,
+    // see `rule_arrivals()`
     ArrivedAfter {
         library_id: &'a str,
         after: i64,
         up_to: Option<i64>,
+        away: &'a [PathBuf],
     },
     // All the library's, but the units with what the queue has
     Lacking(Lacked<'a>),
@@ -219,11 +221,18 @@ pub(crate) struct Arrivals {
 // such as one made again, nor from one whose numbers are behind `after`,
 // such as one put back from a backup, as their numbers don't go with the
 // queue's; nor for a rule with a limit, as a newcomer would have to push
-// another track out. None when the library can't be read. This blocks
+// another track out. The `hidden` folders' tracks are left out, and while a
+// music folder among them is `away`, as a drive that isn't plugged in, the
+// tracks come in only up to the first number of a file there, or of a
+// change there, which is the number given back: what's past it waits until
+// the folder is back, or is no longer a music folder. The tracks of a
+// folder that's away can't come in, and if the number went past them, they
+// never would, while the tracks taken past them would come back after the
+// user removed them. None when the library can't be read. This blocks
 pub(crate) fn rule_arrivals(
     query: &Query,
     sources: Option<&SearchSources>,
-    hidden: &[PathBuf],
+    (hidden, away): (&[PathBuf], &[PathBuf]),
     library_id: &str,
     after: i64,
     up_to: Option<i64>,
@@ -233,6 +242,7 @@ pub(crate) fn rule_arrivals(
             library_id,
             after,
             up_to,
+            away,
         };
         query_rule_arrivals(
             conn,
@@ -370,6 +380,9 @@ fn read_rule(
     // The numbers the files that came in and changed go by, see
     // `with_changed()`
     let mut numbers = None;
+    // The number given back when a folder that's away stops the tracks
+    // that come in, see `rule_arrivals()`
+    let mut stopped = None;
     let arriving = match among {
         Among::All | Among::Lacking(_) => None,
         // Nothing came in, or the numbers aren't the queue's
@@ -380,8 +393,14 @@ fn read_rule(
         } if kept != library_id || after >= last_arrival || query.directives().is_limited() => {
             Some(HashSet::new())
         }
-        Among::ArrivedAfter { after, up_to, .. } => {
-            let up_to = up_to.map_or(last_arrival, |up_to| up_to.min(last_arrival));
+        Among::ArrivedAfter {
+            after, up_to, away, ..
+        } => {
+            let mut up_to = up_to.map_or(last_arrival, |up_to| up_to.min(last_arrival));
+            if let Some(owed) = first_owed(conn, away, after, up_to)? {
+                up_to = owed - 1;
+                stopped = Some(up_to);
+            }
             numbers = Some((after, up_to));
             Some(arriving_tracks(conn, after, up_to)?)
         }
@@ -428,7 +447,7 @@ fn read_rule(
         stats: Arc::clone(&reading.stats),
         now: context.now,
         library_id,
-        last_arrival,
+        last_arrival: stopped.unwrap_or(last_arrival),
         arriving: None,
     };
     if finds_nothing {
@@ -549,6 +568,40 @@ fn arriving_tracks(
     )?;
     stmt.query_map([after, up_to], |row| Ok(path_from_bytes(row.get(0)?)))?
         .collect()
+}
+
+// The first number past `after` and up to `up_to` that a file with tracks
+// in one of the music folders that are `away` came in with, or that a
+// track there changed with, see `rule_arrivals()`. The tracks of a folder
+// that's away stay in the library, hidden, until it's back
+fn first_owed(
+    conn: &Connection,
+    away: &[PathBuf],
+    after: i64,
+    up_to: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let mut first: Option<i64> = None;
+    for folder in away {
+        let (start, end) = folder_range(folder);
+        let owed: Option<i64> = conn.query_row(
+            "SELECT MIN(number) FROM (
+                 SELECT MIN(s.arrival) AS number FROM seen_files s
+                 WHERE s.path >= ?3 AND s.path < ?4
+                   AND s.arrival > MAX(?1, 0) AND s.arrival <= ?2
+                   AND EXISTS (SELECT 1 FROM tracks t WHERE t.file = s.path)
+                 UNION ALL
+                 SELECT MIN(number) FROM changed_tracks
+                 WHERE path >= ?3 AND path < ?4 AND number > ?1 AND number <= ?2
+             )",
+            rusqlite::params![after, up_to, start, end],
+            |row| row.get(0),
+        )?;
+        first = match (first, owed) {
+            (Some(first), Some(owed)) => Some(first.min(owed)),
+            (first, owed) => first.or(owed),
+        };
+    }
+    Ok(first)
 }
 
 // The tracks that a scan in the middle of its chunks has written, as the

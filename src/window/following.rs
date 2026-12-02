@@ -366,20 +366,22 @@ impl Drop for OfferAdding {
 enum Arriving {
     // The run ends once this is dropped
     Run { taken: Following, _run: ArrivalsRun },
-    Offered { whole: bool, _adding: OfferAdding },
+    Offered { covered: i64, _adding: OfferAdding },
 }
 
 // The files of the tracks that wait to be added, see `Following::offered`,
 // as the run that found them read them, or as they were read again for
-// their numbers, see `Window::read_offer()`; and whether every music folder
-// was there then. While one is away, as a drive that isn't plugged in, the
-// tracks on it are left out, see `hidden_folders()`, and still wait once
-// the others are added, until the end of a scan reads them again, see
-// `Window::read_offer_after_scan()`
+// their numbers, see `Window::read_offer()`; and the number up to which
+// they're all of them. While a music folder is away, as a drive that isn't
+// plugged in, the tracks read again come in only up to its first file, see
+// `library::rule_arrivals()`, and those past it still wait once the others
+// are added, until the end of a scan reads them again, see
+// `Window::read_offer_after_scan()`. A run's are all of them, as its number
+// stops where they do
 pub(super) struct Offer {
     following: Following,
     files: Vec<gio::File>,
-    whole: bool,
+    covered: i64,
 }
 
 impl Offer {
@@ -387,6 +389,13 @@ impl Offer {
     // whatever its name
     fn is_for(&self, following: &Following) -> bool {
         self.following.offered == following.offered && self.following.same_rule_as(following)
+    }
+
+    // Whether they're those of all the tracks that wait
+    fn whole(&self) -> bool {
+        self.following
+            .offered
+            .is_none_or(|(_, last)| self.covered >= last)
     }
 }
 
@@ -924,23 +933,23 @@ impl Window {
             self,
             async move {
                 let arrivals = gio::spawn_blocking(move || {
-                    let (hidden, whole) = hidden_folders(&folders);
+                    let (hidden, away) = hidden_folders(&folders);
                     let mut arrivals = library::rule_arrivals(
                         &query,
                         Some(&sources),
-                        &hidden,
+                        (&hidden, &away),
                         &library_id,
                         after,
                         None,
                     )?;
                     arrivals.paths = lacked_by_queue(arrivals.paths);
-                    Some((arrivals, whole))
+                    Some(arrivals)
                 })
                 .await
                 .ok()
                 .flatten();
-                if let Some((arrivals, whole)) = arrivals {
-                    win.took_arrivals(following, arrivals, whole, run).await;
+                if let Some(arrivals) = arrivals {
+                    win.took_arrivals(following, arrivals, run).await;
                 }
             }
         ));
@@ -1192,14 +1201,14 @@ impl Window {
             self,
             async move {
                 let found = gio::spawn_blocking(move || {
-                    let (hidden, _) = hidden_folders(&folders);
+                    let (hidden, away) = hidden_folders(&folders);
                     followings
                         .into_iter()
                         .filter_map(|(playlist, following)| {
                             let arrivals = library::rule_arrivals(
                                 &following.query(),
                                 Some(&sources),
-                                &hidden,
+                                (&hidden, &away),
                                 &following.library_id,
                                 following.last_arrival,
                                 None,
@@ -1324,14 +1333,11 @@ impl Window {
     // becomes the library's, also when nothing came in, or when the library
     // isn't the one its number was of, whose numbers the tracks that waited
     // were known by. Past `MAX_ARRIVALS`, the tracks are only offered, once.
-    // `whole` is whether every music folder was there, see `Offer`
-    async fn took_arrivals(
-        &self,
-        read: Following,
-        arrivals: Arrivals,
-        whole: bool,
-        run: ArrivalsRun,
-    ) {
+    // While some wait to be added, those that come in join them, so that
+    // the numbers they wait between, `Following::offered`, are those of the
+    // tracks that wait, which they're read again by after a restart: added
+    // in between, those the user removed since would be offered again
+    async fn took_arrivals(&self, read: Following, arrivals: Arrivals, run: ArrivalsRun) {
         // Renamed, sorted or replaced while they were found: taken again as
         // things are now, unless it stopped
         let following = self.following();
@@ -1357,13 +1363,13 @@ impl Window {
             if taken != read {
                 self.set_following(Some(&taken));
             }
-        } else if files.len() <= MAX_ARRIVALS {
+        } else if files.len() <= MAX_ARRIVALS && taken.offered.is_none() {
             self.add_arrivals(read, Arriving::Run { taken, _run: run }, files)
                 .await;
         } else {
             // Another library gives no new tracks, so these came in past
             // the number that was read
-            self.offer_arrivals(taken, read.last_arrival, files, whole);
+            self.offer_arrivals(taken, read.last_arrival, files);
         }
     }
 
@@ -1460,7 +1466,7 @@ impl Window {
         };
         match arriving {
             Arriving::Run { taken, .. } => self.set_following(Some(taken)),
-            Arriving::Offered { whole, .. } => self.offered_added(read, files, *whole),
+            Arriving::Offered { covered, .. } => self.offered_added(read, files, *covered),
         }
         if added > 0 {
             self.add_arrivals_toast(&following, added);
@@ -1530,32 +1536,32 @@ impl Window {
     // how many, with Add. When the files of those that waited aren't read,
     // as after a restart, the toast waits for them, see `offer_read()`, so
     // that it counts them all, as the menu does. `taken` is what the queue
-    // follows with its number past them, `after` its number before, and
-    // `whole` whether every music folder was there, see `Offer`
-    fn offer_arrivals(&self, mut taken: Following, after: i64, files: Vec<gio::File>, whole: bool) {
+    // follows with its number past them, up to which they're all of them,
+    // see `Offer`, and `after` its number before
+    fn offer_arrivals(&self, mut taken: Following, after: i64, files: Vec<gio::File>) {
         let imp = self.imp();
-        // With the files of those that waited, if they're read; otherwise
-        // all of them are read again, see `read_offer()`
+        // With the files of those that waited, if they're read, and all of
+        // them; otherwise all of them are read again, see `read_offer()`
         let waited = imp
             .offered_arrivals
             .take()
-            .filter(|offer| offer.is_for(&taken));
+            .filter(|offer| offer.is_for(&taken) && offer.whole());
         let offer = match (taken.offered, waited) {
-            (None, _) => Some((files, whole)),
+            (None, _) => Some(files),
             (Some(_), Some(waited)) => {
                 let more = playlists::missing_files(&waited.files, &files);
-                Some(([waited.files, more].concat(), waited.whole && whole))
+                Some([waited.files, more].concat())
             }
             (Some(_), None) => None,
         };
         let first = taken.offered.map_or(after, |(first, _)| first);
         taken.offered = Some((first, taken.last_arrival));
-        let n_files = offer.as_ref().map(|(files, _)| files.len());
-        if let Some((files, whole)) = offer {
+        let n_files = offer.as_ref().map(Vec::len);
+        if let Some(files) = offer {
             imp.offered_arrivals.replace(Some(Offer {
                 following: taken.clone(),
                 files,
-                whole,
+                covered: taken.last_arrival,
             }));
         }
         imp.offer_toast_asked.set(n_files.is_none());
@@ -1625,44 +1631,49 @@ impl Window {
             self,
             async move {
                 let read = gio::spawn_blocking(move || {
-                    let (hidden, whole) = hidden_folders(&folders);
+                    let (hidden, away) = hidden_folders(&folders);
                     let arrivals = library::rule_arrivals(
                         &query,
                         Some(&sources),
-                        &hidden,
+                        (&hidden, &away),
                         &library_id,
                         after,
                         Some(up_to),
-                    );
-                    (
-                        arrivals.map(|arrivals| lacked_by_queue(arrivals.paths)),
-                        whole,
-                    )
+                    )?;
+                    // Short of `up_to` when a folder that's away stopped
+                    // them; another library gives none, and nothing waits
+                    let covered = if arrivals.library_id == library_id {
+                        arrivals.last_arrival.min(up_to)
+                    } else {
+                        up_to
+                    };
+                    Some((lacked_by_queue(arrivals.paths), covered))
                 })
-                .await;
-                let (paths, whole) = read.unwrap_or((None, false));
+                .await
+                .ok()
+                .flatten();
                 // Asked again, as at the end of a scan, or read in the
                 // middle of one
                 if win.imp().reading_offer.finish() || win.library_scanning() {
                     win.read_offer();
                     return;
                 }
-                let files = paths.map(files_of);
-                win.offer_read(&following, files, whole);
+                let files = read.map(|(paths, covered)| (files_of(paths), covered));
+                win.offer_read(&following, files);
             }
         ));
     }
 
     // At the end of a scan, which can have found a drive that was away: the
-    // tracks that wait are read again, unless every music folder was there
-    // when they were read, see `Offer`
+    // tracks that wait are read again, unless they're all of them, see
+    // `Offer`
     pub(super) fn read_offer_after_scan(&self) {
         let imp = self.imp();
         let partial = imp
             .offered_arrivals
             .borrow()
             .as_ref()
-            .is_some_and(|offer| !offer.whole);
+            .is_some_and(|offer| !offer.whole());
         if partial {
             imp.offered_arrivals.take();
             self.show_following();
@@ -1671,14 +1682,14 @@ impl Window {
     }
 
     // The files read for the tracks that wait for `read`, see
-    // `read_offer()`, none when the library couldn't be read, and whether
-    // every music folder was there, see `Offer`. Without any while every
-    // one is, as when the queue has them all, or the rule no longer gives
-    // them, nothing waits any more, so the rule isn't carried out again
-    // after every scan. While one is away, an empty offer is kept, and the
-    // end of a scan reads them again. The toast that waited for them, see
-    // `offer_arrivals()`, shows now
-    fn offer_read(&self, read: &Following, files: Option<Vec<gio::File>>, whole: bool) {
+    // `read_offer()`, none when the library couldn't be read, with the
+    // number up to which they're all of them, see `Offer`. Without any when
+    // they're all of them, as when the queue has them all, or the rule no
+    // longer gives them, nothing waits any more, so the rule isn't carried
+    // out again after every scan. While a folder that's away stopped them,
+    // an empty offer is kept, and the end of a scan reads them again. The
+    // toast that waited for them, see `offer_arrivals()`, shows now
+    fn offer_read(&self, read: &Following, files: Option<(Vec<gio::File>, i64)>) {
         let imp = self.imp();
         let Some(mut following) = self.following() else {
             return;
@@ -1690,20 +1701,21 @@ impl Window {
         }
         let toast = imp.offer_toast_asked.take();
         // Read again after a change to what the queue follows, or a scan
-        let Some(files) = files else {
+        let Some((files, covered)) = files else {
             return;
         };
-        if files.is_empty() && whole {
+        let offer = Offer {
+            following: read.clone(),
+            files,
+            covered,
+        };
+        if offer.files.is_empty() && offer.whole() {
             following.offered = None;
             self.set_following(Some(&following));
             return;
         }
-        let n_files = files.len();
-        imp.offered_arrivals.replace(Some(Offer {
-            following: read.clone(),
-            files,
-            whole,
-        }));
+        let n_files = offer.files.len();
+        imp.offered_arrivals.replace(Some(offer));
         self.show_following();
         if toast && n_files > 0 {
             self.offer_toast(&following, n_files);
@@ -1719,14 +1731,14 @@ impl Window {
         else {
             return;
         };
-        let (files, whole) = match &*self.imp().offered_arrivals.borrow() {
+        let (files, covered) = match &*self.imp().offered_arrivals.borrow() {
             Some(offer) if offer.is_for(&following) && !offer.files.is_empty() => {
-                (offer.files.clone(), offer.whole)
+                (offer.files.clone(), offer.covered)
             }
             _ => return,
         };
         let arriving = Arriving::Offered {
-            whole,
+            covered,
             _adding: OfferAdding::new(self),
         };
         glib::spawn_future_local(clone!(
@@ -1739,42 +1751,40 @@ impl Window {
     }
 
     // Those that waited for `read`, `files`, are in the queue, or its file,
-    // now: nothing waits any more, unless more came in meanwhile, which
-    // still do, or a music folder was away when they were read, `whole`
-    // being false, see `Offer`. Then they're read again, without those
-    // added, as the queue's file has them now
-    fn offered_added(&self, read: &Following, files: &[gio::File], whole: bool) {
+    // now, and they were all of them up to `covered`, see `Offer`: what
+    // waits goes on from there, as tracks the user removed from the queue
+    // since would otherwise be offered again when what waits is read again,
+    // see `lacked_by_queue()`. Nothing waits any more, unless more came in
+    // meanwhile, which still do, or a music folder was away when they were
+    // read, which stopped them short; then what's past them is read again
+    fn offered_added(&self, read: &Following, files: &[gio::File], covered: i64) {
         let imp = self.imp();
         let Some(mut following) = self.following() else {
             return;
         };
-        let mut whole = whole;
-        if following.offered != read.offered {
-            let mut offered = imp.offered_arrivals.borrow_mut();
-            // Being read, maybe from before those were added: read again
-            // once it's over, see `read_offer()`
-            let Some(offer) = offered.as_mut().filter(|offer| offer.is_for(&following)) else {
-                drop(offered);
-                self.read_offer();
-                return;
-            };
+        let Some((first, last)) = following.offered else {
+            return;
+        };
+        // What came in meanwhile, read with those that were added, unless
+        // it's being read, maybe from before they were
+        let more = following.offered != read.offered;
+        let waiting = imp
+            .offered_arrivals
+            .take()
+            .filter(|offer| more && offer.is_for(&following));
+        following.offered = still_offered((first, last), covered);
+        if let Some(mut offer) = waiting {
             let added: HashSet<glib::GString> = files.iter().map(FileExt::uri).collect();
             offer.files.retain(|file| !added.contains(&file.uri()));
-            whole &= offer.whole;
-            if !offer.files.is_empty() {
-                drop(offered);
-                self.show_following();
-                return;
+            if offer.files.is_empty() && offer.whole() {
+                following.offered = None;
+            } else {
+                offer.following = following.clone();
+                imp.offered_arrivals.replace(Some(offer));
             }
         }
-        imp.offered_arrivals.take();
-        if whole {
-            following.offered = None;
-            self.set_following(Some(&following));
-        } else {
-            self.show_following();
-            self.read_offer();
-        }
+        // Which reads what still waits, unless it's read
+        self.set_following(Some(&following));
     }
 
     // Shows a toast about new tracks, in place of the one before. There's
@@ -1873,14 +1883,22 @@ fn pick_again(then: u64, now: u64, settling: bool) -> Option<PickAgain> {
     }
 }
 
+// The numbers the tracks wait between, see `Following::offered`, once
+// those that waited between `offered` are added, which were all of them up
+// to `covered`, see `Offer`: none once that's all of them
+fn still_offered((first, last): (i64, i64), covered: i64) -> Option<(i64, i64)> {
+    (covered < last).then_some((first.max(covered), last))
+}
+
 // The folders whose tracks a rule leaves out, as the next reload of the
-// albums leaves them out, and whether none of them is a music folder
-// that's away, as a drive that isn't plugged in, whose tracks come back
-// with it; the folders left out of the library on purpose don't count.
-// This blocks, see `library::roots()`
-fn hidden_folders(folders: &[library::MusicFolder]) -> (Vec<PathBuf>, bool) {
+// albums leaves them out, and among them, the music folders that are away,
+// as a drive that isn't plugged in, whose tracks come back with it, which
+// the tracks that come in wait for, see `library::rule_arrivals()`; the
+// folders left out of the library on purpose don't count. This blocks, see
+// `library::roots()`
+fn hidden_folders(folders: &[library::MusicFolder]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let roots = library::roots(folders);
-    (roots.hidden(), roots.unavailable.is_empty())
+    (roots.hidden(), roots.unavailable)
 }
 
 // The paths, among those of the tracks that came in, of the tracks that
@@ -2298,7 +2316,7 @@ mod tests {
         let offer = Offer {
             following: waiting.clone(),
             files: Vec::new(),
-            whole: true,
+            covered: 400,
         };
         assert!(offer.is_for(&waiting));
         assert!(offer.is_for(&Following {
@@ -2321,6 +2339,26 @@ mod tests {
         }));
     }
 
+    // Once the tracks that wait are added, those up to the number they were
+    // all of them up to don't wait any more: only those past it, which a
+    // folder that was away when they were read stopped short
+    #[test]
+    fn what_still_waits_once_the_tracks_that_waited_are_added() {
+        assert_eq!(still_offered((7, 400), 400), None);
+        assert_eq!(still_offered((7, 400), 250), Some((250, 400)));
+        assert_eq!(still_offered((7, 400), 7), Some((7, 400)));
+        let offer = |covered| Offer {
+            following: Following {
+                offered: Some((7, 400)),
+                ..following("Bach", "composer:bach by:track")
+            },
+            files: Vec::new(),
+            covered,
+        };
+        assert!(offer(400).whole());
+        assert!(!offer(250).whole());
+    }
+
     // The tracks that wait are all read while every music folder is there.
     // One that's away, as a drive that isn't plugged in, or empty, as its
     // mount point, leaves the tracks on it waiting; a folder left out of
@@ -2339,15 +2377,18 @@ mod tests {
 
         assert_eq!(
             hidden_folders(std::slice::from_ref(&left_out)),
-            (vec![there.join("Left out")], true)
+            (vec![there.join("Left out")], Vec::new())
         );
         let away = library::MusicFolder::new(dir.join("away"));
         assert_eq!(
             hidden_folders(&[left_out.clone(), away]),
-            (vec![dir.join("away"), there.join("Left out")], false)
+            (
+                vec![dir.join("away"), there.join("Left out")],
+                vec![dir.join("away")]
+            )
         );
-        let (_, whole) = hidden_folders(&[left_out, library::MusicFolder::new(empty)]);
-        assert!(!whole);
+        let (_, away) = hidden_folders(&[left_out, library::MusicFolder::new(empty.clone())]);
+        assert_eq!(away, [empty]);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

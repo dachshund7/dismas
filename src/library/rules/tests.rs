@@ -1910,16 +1910,28 @@ fn arrivals_up_to(
     after: i64,
     up_to: Option<i64>,
 ) -> Arrivals {
+    arrivals_while_away(conn, text, id, (after, up_to), &[])
+}
+
+// The same while the music folders `away` are away, and hidden
+fn arrivals_while_away(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    id: &str,
+    (after, up_to): (i64, Option<i64>),
+    away: &[PathBuf],
+) -> Arrivals {
     let query = Query::parse(text, Mode::Rule);
     assert!(!query.has_errors(), "{text}: {:?}", query.problems());
     let run = RuleRun {
         query: &query,
         sources: None,
-        hidden: &[],
+        hidden: away,
         among: Among::ArrivedAfter {
             library_id: id,
             after,
             up_to,
+            away,
         },
         context: Context { now: NOW },
     };
@@ -2410,4 +2422,57 @@ fn a_new_file_mid_scan_leaves_a_retagged_album_coming_in() {
     drop(numbering);
     let after = arrivals(&mut conn, "bach by:whole-album", &id, mid.last_arrival);
     assert_eq!(arrival_names(&after), ["A3"]);
+}
+
+// A new file in a music folder that's away when a run happens, B1, can't
+// come in: the run stops just below it, and so does its number, so that B1,
+// and the file of another folder that came in after it, A2, both come in
+// once B is back. Had the number gone past B1, it would never come in
+#[test]
+fn the_new_tracks_wait_for_a_music_folder_that_is_away() {
+    let rows = [Row::new("A", 1), Row::new("B", 1), Row::new("A", 2)];
+    let mut conn = library(&rows);
+    arrived(
+        &conn,
+        &[(&rows[0].path, 1), (&rows[1].path, 2), (&rows[2].path, 3)],
+    );
+    let id = library_id(&conn);
+    let b = [PathBuf::from("/music/B")];
+    let away = arrivals_while_away(&mut conn, "by:track", &id, (1, None), &b);
+    assert!(away.paths.is_empty());
+    assert_eq!(away.last_arrival, 1);
+    // Read again for an offer, it stops at the same place
+    let offer = arrivals_while_away(&mut conn, "by:track", &id, (0, Some(3)), &b);
+    assert_eq!(arrival_names(&offer), ["A1"]);
+    assert_eq!(offer.last_arrival, 1);
+
+    let back = arrivals(&mut conn, "by:track", &id, away.last_arrival);
+    assert_eq!(arrival_names(&back), ["A2", "B1"]);
+    assert_eq!(back.last_arrival, 3);
+    // Another folder away, without a new file, stops nothing
+    let other = [PathBuf::from("/music/C")];
+    let run = arrivals_while_away(&mut conn, "by:track", &id, (1, None), &other);
+    assert_eq!(arrival_names(&run), ["A2", "B1"]);
+}
+
+// The same for a track of the folder that changed before it went away:
+// the change is numbered, and the run stops below it too
+#[test]
+fn a_change_in_a_music_folder_that_is_away_waits_for_it() {
+    let rows = [
+        Row::new("A", 1).found_by("bach"),
+        Row::new("B", 1).found_by("bach"),
+    ];
+    let mut conn = library(&rows);
+    arrived(&conn, &[(&rows[0].path, 1), (&rows[1].path, 2)]);
+    let id = library_id(&conn);
+    // B1 was retagged to bach at 3, and A1 at 4
+    changed(&conn, &rows[1], 3, "all b1");
+    changed(&conn, &rows[0], 4, "all a1");
+    let b = [PathBuf::from("/music/B")];
+    let away = arrivals_while_away(&mut conn, "bach by:track", &id, (2, None), &b);
+    assert!(away.paths.is_empty());
+    assert_eq!(away.last_arrival, 2);
+    let back = arrivals(&mut conn, "bach by:track", &id, away.last_arrival);
+    assert_eq!(arrival_names(&back), ["A1", "B1"]);
 }
