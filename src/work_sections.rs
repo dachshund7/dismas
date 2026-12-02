@@ -26,6 +26,10 @@ mod imp {
         // Whether an item is in the same section as the one before it, in
         // place of `same_section()`
         pub(crate) same_section: RefCell<Option<SameSection>>,
+        // Where each section past the first starts, in order: kept as the
+        // items change, so that a long run of tracks that aren't movements,
+        // one section, isn't walked for each of its rows
+        pub(crate) starts: RefCell<Vec<u32>>,
     }
 
     #[glib::object_subclass]
@@ -68,29 +72,41 @@ mod imp {
             if position >= n_items {
                 return (n_items, u32::MAX);
             }
-
-            let custom = self.same_section.borrow();
-            let same = |position: u32| match custom.as_ref() {
-                Some(same) => match (model.item(position - 1), model.item(position)) {
-                    (Some(previous), Some(item)) => same(&previous, &item),
-                    _ => false,
-                },
-                None => same_section(model, position),
-            };
-
-            let mut start = position;
-            while start > 0 && same(start) {
-                start -= 1;
-            }
-
-            let mut end = position + 1;
-            while end < n_items && same(end) {
-                end += 1;
-            }
-
-            (start, end)
+            super::section_around(&self.starts.borrow(), position, n_items)
         }
     }
+}
+
+// The section an item is in, `[start, end)`, from where the sections start
+// past the first
+fn section_around(starts: &[u32], position: u32, n_items: u32) -> (u32, u32) {
+    let after = starts.partition_point(|&start| start <= position);
+    let start = after.checked_sub(1).map_or(0, |before| starts[before]);
+    let end = starts.get(after).copied().unwrap_or(n_items).min(n_items);
+    (start, end)
+}
+
+// Puts where the sections start in step with a change of the items, from
+// `position` on, `removed` of them for `added`: the starts before it stay,
+// those after it move with their items, and those of the items added and
+// of the one after them, which comes after another item now, are found
+// with `starts_section`
+fn update_starts(
+    starts: &mut Vec<u32>,
+    (position, removed, added): (u32, u32, u32),
+    n_items: u32,
+    starts_section: impl Fn(u32) -> bool,
+) {
+    let first = starts.partition_point(|&start| start < position);
+    let past = starts.partition_point(|&start| start <= position + removed);
+    let moved: Vec<u32> = starts[past..]
+        .iter()
+        .map(|&start| start - removed + added)
+        .collect();
+    starts.truncate(first);
+    let last = (position + added).min(n_items.saturating_sub(1));
+    starts.extend((position.max(1)..=last).filter(|&position| starts_section(position)));
+    starts.extend(moved);
 }
 
 glib::wrapper! {
@@ -123,6 +139,7 @@ impl WorkSectionModel {
             #[weak]
             res,
             move |_, position, removed, added| {
+                res.update_starts(position, removed, added);
                 res.items_changed(position, removed, added);
 
                 // Changing items can merge or split the sections around them
@@ -136,6 +153,7 @@ impl WorkSectionModel {
         ));
 
         res.imp().model.replace(Some(model.clone()));
+        res.find_all_starts();
         res
     }
 
@@ -144,7 +162,35 @@ impl WorkSectionModel {
     pub(crate) fn with_same_section(model: &impl IsA<gio::ListModel>, same: SameSection) -> Self {
         let res = Self::new(model);
         res.imp().same_section.replace(Some(same));
+        res.find_all_starts();
         res
+    }
+
+    fn find_all_starts(&self) {
+        self.imp().starts.borrow_mut().clear();
+        self.update_starts(0, 0, self.n_items());
+    }
+
+    fn update_starts(&self, position: u32, removed: u32, added: u32) {
+        let imp = self.imp();
+        let model = imp.model.borrow();
+        let Some(model) = model.as_ref() else {
+            return;
+        };
+        let custom = imp.same_section.borrow();
+        let starts_section = |position: u32| match custom.as_ref() {
+            Some(same) => match (model.item(position - 1), model.item(position)) {
+                (Some(previous), Some(item)) => !same(&previous, &item),
+                _ => true,
+            },
+            None => !same_section(model, position),
+        };
+        update_starts(
+            &mut imp.starts.borrow_mut(),
+            (position, removed, added),
+            model.n_items(),
+            starts_section,
+        );
     }
 }
 
@@ -409,4 +455,69 @@ pub(crate) fn work_header_factory(
     });
 
     factory.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    use super::{section_around, update_starts};
+
+    // The sections of items that are in the same section as the one before
+    // them when they're equal, walked from each item, as `section()` was
+    fn walked(items: &[u8], position: usize) -> (u32, u32) {
+        let mut start = position;
+        while start > 0 && items[start - 1] == items[start] {
+            start -= 1;
+        }
+        let mut end = position + 1;
+        while end < items.len() && items[end - 1] == items[end] {
+            end += 1;
+        }
+        (start as u32, end as u32)
+    }
+
+    // Splices of every size, anywhere, keep the starts as finding them
+    // all again would, and each item's section is the one walked
+    #[test]
+    fn the_sections_kept_are_the_ones_walked() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut items: Vec<u8> = Vec::new();
+        let mut starts = Vec::new();
+        for _ in 0..2000 {
+            let len = items.len();
+            let position = rng.random_range(0..=len);
+            let removed = rng.random_range(0..=(len - position).min(4));
+            let added = rng.random_range(0..5);
+            // Few kinds, so that sections merge and split
+            let new: Vec<u8> = (0..added).map(|_| rng.random_range(0..3)).collect();
+            items.splice(position..position + removed, new);
+            let n_items = items.len() as u32;
+            let change = (position as u32, removed as u32, added as u32);
+            update_starts(&mut starts, change, n_items, |at| {
+                items[at as usize - 1] != items[at as usize]
+            });
+
+            let mut all = Vec::new();
+            update_starts(&mut all, (0, 0, n_items), n_items, |at| {
+                items[at as usize - 1] != items[at as usize]
+            });
+            assert_eq!(starts, all, "{items:?}");
+            for at in 0..items.len() {
+                assert_eq!(
+                    section_around(&starts, at as u32, n_items),
+                    walked(&items, at),
+                    "{items:?} at {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_of_one_section_has_no_starts() {
+        let mut starts = Vec::new();
+        update_starts(&mut starts, (0, 0, 20_000), 20_000, |_| false);
+        assert!(starts.is_empty());
+        assert_eq!(section_around(&starts, 12_345, 20_000), (0, 20_000));
+    }
 }
