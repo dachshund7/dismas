@@ -167,11 +167,18 @@ fn lyrics_file_texts(audio_file: &Path) -> impl Iterator<Item = String> {
     })
 }
 
-// The text of a file, unless it's too large to be lyrics
+// The text of a file, unless it's too large to be lyrics, or reports no
+// size: an empty file has none to show, and the files of `/proc` all
+// report none, so that a link to `/proc/self/environ` in an album's folder
+// would show the environment as lyrics, and send it to MPRIS clients
 fn read_text_file(path: &Path) -> Option<String> {
     // Not a named pipe, which would wait for something to write to it
     let file = utils::open_regular_file(path).ok()?;
-    if file.metadata().ok()?.len() > MAX_LYRICS_FILE_SIZE {
+    let size = file.metadata().ok()?.len();
+    if size == 0 {
+        return None;
+    }
+    if size > MAX_LYRICS_FILE_SIZE {
         debug!("Not reading {path:?}, which is too large to be lyrics");
         return None;
     }
@@ -952,6 +959,16 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_link_to_a_file_of_proc_isnt_read() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-lyrics-proc-XXXXXX")).unwrap();
+        let audio = dir.join("Track.flac");
+        std::os::unix::fs::symlink("/proc/self/environ", audio.with_extension("lrc")).unwrap();
+        let found = find(&audio, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, None);
     }
 
     #[test]
