@@ -596,7 +596,9 @@ fn cmp_names(a: &Path, b: &Path) -> Ordering {
     utils::cmp_file_names(&name(a), &name(b))
 }
 
-// The ".cue" files in a folder that split audio files, in order
+// The ".cue" files in a folder that split audio files, in order: those
+// the library has, and not a hidden one, which the user may have hidden to
+// keep it from splitting its file, see `library::is_library_entry()`
 pub(crate) fn folder_sheets(dir: &Path) -> Vec<Arc<SplitSheet>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -604,7 +606,9 @@ pub(crate) fn folder_sheets(dir: &Path) -> Vec<Arc<SplitSheet>> {
     let mut cues: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| is_cue_path(path) && path.is_file())
+        .filter(|path| {
+            is_cue_path(path) && crate::library::is_library_entry(path) && path.is_file()
+        })
         .collect();
     cues.sort_by(|a, b| cmp_names(a, b));
     let folders = FolderFiles::default();
@@ -1100,6 +1104,27 @@ FILE "Elgar - Enigma Variations.wav" WAVE
             assert_eq!(claims.sheet_of(&flac), Some(sheet.as_path()));
             assert_eq!(claims.tracks_of(sheet).len(), 3);
         }
+    }
+
+    // The library leaves out a hidden sheet, but the queue split the file
+    // with it
+    #[test]
+    fn a_hidden_sheet_splits_no_file() {
+        let dir = std::env::temp_dir().join(format!("dismas-cue-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("Album.wav");
+        crate::utils::write_test_wav(&wav, 4);
+        let text = "FILE \"Album.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+                    TRACK 02 AUDIO\nINDEX 01 00:02:00\n";
+        std::fs::write(dir.join(".Album.cue"), text).unwrap();
+        let hidden = folder_sheets(&dir).len();
+        let track = track_of_file(&wav, 1, &mut FolderSheets::default());
+        std::fs::write(dir.join("Album.cue"), text).unwrap();
+        let shown = folder_sheets(&dir).len();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(hidden, 0);
+        assert_eq!(track, track_location(&wav, 1));
+        assert_eq!(shown, 1);
     }
 
     // A sheet in one album's folder split a file of another's, which the
