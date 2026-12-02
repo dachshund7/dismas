@@ -175,6 +175,7 @@ const MAX_HIERARCHY_SIZE: usize = 1024 * 1024;
 const MAX_SEGMENTS: usize = 32;
 const MAX_PATH_LEN: usize = 32;
 const MAX_LIST_LEN: usize = 256;
+const _: () = assert!(MAX_LIST_LEN <= credits::MAX_CREDITS);
 
 #[derive(Debug, Deserialize)]
 struct HierarchySegment {
@@ -372,10 +373,14 @@ impl WorkHierarchy {
                             number: work.number.and_then(|n| u32::try_from(n).ok()),
                             position: work.position.and_then(|n| u32::try_from(n).ok()),
                             numeral: work.numeral.as_deref(),
+                            // As much of each name as the other tags keep,
+                            // see `MAX_NAMES_LEN`; there are no more of
+                            // them than `MAX_CREDITS`, see `MAX_LIST_LEN`
                             composers: work.composers.as_ref().map(|composers| {
                                 composers
                                     .iter()
                                     .filter_map(|composer| composer.name.as_deref())
+                                    .map(|name| search::text_start(name, credits::MAX_NAMES_LEN))
                                     .collect()
                             }),
                             collection: work

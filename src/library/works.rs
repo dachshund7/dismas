@@ -340,9 +340,10 @@ fn listed_under<'a>(
             of_movements.insert(&row.work);
         }
     }
+    // Through a set, as a work's composers can be many
     let share_a_composer = |a: &WorkInfo, b: &WorkInfo| {
-        a.composer_keys()
-            .any(|key| b.composer_keys().contains(&key))
+        let of_b: HashSet<&str> = b.composer_keys().collect();
+        a.composer_keys().any(|key| of_b.contains(key))
     };
 
     let mut parents: HashMap<&str, &str> = HashMap::new();

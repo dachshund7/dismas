@@ -369,7 +369,7 @@ pub(super) fn query_performers(
     // time in a classical library. The tracks of an album that come apart
     // only put them in again
     let mut last_album = String::new();
-    let mut album_composed: Vec<String> = Vec::new();
+    let mut album_composed: HashSet<String> = HashSet::new();
     let mut short = String::new();
     read_entries_with(
         conn,
@@ -454,8 +454,8 @@ pub(super) fn query_performers(
                     .into_iter()
                     .flatten()
                 {
-                    if !album_composed.iter().any(|k| k == key) && !performs(key) {
-                        album_composed.push(key.to_owned());
+                    if !album_composed.contains(key) && !performs(key) {
+                        album_composed.insert(key.to_owned());
                     }
                 }
             }
@@ -557,9 +557,9 @@ pub(super) fn query_performers(
 fn add_composed(
     composed: &mut HashMap<String, HashSet<String>>,
     album: &str,
-    keys: &mut Vec<String>,
+    keys: &mut HashSet<String>,
 ) {
-    for key in keys.drain(..) {
+    for key in keys.drain() {
         insert_str(composed.entry(key).or_default(), album);
     }
 }

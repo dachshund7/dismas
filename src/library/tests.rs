@@ -408,6 +408,44 @@ fn performers_are_kept_with_their_kinds_and_roles() {
     );
 }
 
+// A Work Hierarchy tag's composers are held to as many, each as long, as
+// those of the other tags: 500 names of 4 KiB, see `MAX_CREDITS` and
+// `MAX_NAMES_LEN`. A line of `work_composers` has a key, a name and a sort
+// name
+#[test]
+fn the_composers_of_a_work_hierarchy_are_held_to_the_limits() {
+    use lofty::tag::{ItemKey, Tag, TagType};
+
+    let work_composers = |composers: Vec<serde_json::Value>| {
+        let hierarchy = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0,
+            "path": [
+                { "id": "w", "title": "W", "name": "W", "composers": composers },
+                { "id": "w-1", "title": "W: I", "name": "I", "position": 1 },
+            ] }] });
+        let extra = super::ExtraComments::with_work_hierarchy(&hierarchy.to_string());
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::TrackTitle, "W: I".to_string());
+        let path = Path::new("/music/Crafted/01.flac");
+        super::TrackTags::from_tag(&tag, super::TrackPlace::File(path), &extra, (None, None))
+            .work
+            .unwrap()
+            .composers
+            .unwrap()
+    };
+    let long = work_composers(vec![serde_json::json!({ "name": "x".repeat(100_000) })]);
+    assert!(long.len() <= 3 * 4096 + 16, "{} bytes", long.len());
+    let many = work_composers(
+        (0..2000)
+            .map(|i| serde_json::json!({ "name": format!("Composer {i}") }))
+            .collect(),
+    );
+    assert!(
+        many.lines().count() <= 500,
+        "{} lines",
+        many.lines().count()
+    );
+}
+
 #[test]
 fn tracks_are_searched_by_the_names_in_the_work_hierarchy() {
     use lofty::tag::{ItemKey, Tag, TagType};
