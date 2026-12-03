@@ -396,7 +396,9 @@ impl PlaylistStore {
     // what it followed after them: a crash in between leaves marks without
     // a following, which the next start drops, rather than a following
     // whose tracks lost theirs. One that doesn't hold as it's put back, as
-    // when its rule changed meanwhile, drops them as it ends
+    // when its rule changed meanwhile, drops them as it ends. One that this
+    // version can't read, as a newer Dismas started, was kept all along,
+    // see `end_following()`, and gets them back too
     pub(crate) fn put_back_queue(&self, queue: &QueueFiles, followed: bool) {
         match &queue.unshuffled {
             Some(files) => {
@@ -411,9 +413,16 @@ impl PlaylistStore {
             Some(point) => points.set("", point.clone()),
             None => points.remove(""),
         });
-        if followed {
+        if followed || self.follows_unread("") {
             save_picked_in(&self.dir, &queue.picks);
         }
+    }
+
+    // Whether a playlist, empty for the queue, follows something that this
+    // version can't read
+    fn follows_unread(&self, name: &str) -> bool {
+        let followings = self.followings();
+        followings.has(name) && followings.get(name).is_none()
     }
 
     // Where playback was in a playlist, empty for the queue
@@ -765,6 +774,35 @@ mod tests {
         assert_eq!(store.end_following(""), None);
         assert!(store.followings().has(""));
         assert!(picks(&store).is_empty());
+    }
+
+    // The queue that playing dropped tracks replaced, which followed what
+    // a newer version wrote, comes back with its marks, as the following
+    // they belong to stayed
+    #[test]
+    fn a_replaced_queue_that_followed_what_this_version_cannot_read_gets_its_marks_back() {
+        let store = store();
+        filled(&store, "");
+        store.update_followings(|followings| {
+            followings.set_entry(
+                "",
+                [("smart-playlist".to_string(), 3_u8.to_variant())].into(),
+            );
+        });
+        let replaced = store.replaced_queue(|| panic!("the file can be read"));
+
+        // The dropped tracks, then their Undo, which ends what they
+        // followed, see `Window::undo_replace()`
+        store.end_following("");
+        save_in(&store.dir, "", &files(&["x"]));
+        assert_eq!(store.end_following(""), None);
+
+        store.put_back_queue(&replaced, false);
+        assert!(store.followings().has(""));
+        assert_eq!(
+            picks(&store),
+            [("Bach".to_string(), files(&["a"])[0].uri().to_string())]
+        );
     }
 
     fn point(uri: &str) -> ResumePoint {
