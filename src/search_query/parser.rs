@@ -154,13 +154,20 @@ impl Parser {
     // A directive among the terms of a branch is fine, as the printed rule
     // puts the directives after the last one, "bach OR handel by:album"
     fn nested_directives(&mut self, at: &[Range<usize>]) {
-        // From the last, so that the places of the others stay
-        let mut spans: Vec<Range<usize>> = Vec::new();
-        for at in at.iter().rev() {
-            spans.splice(0..0, self.directive_spans.drain(at.clone()));
-        }
-        for span in spans {
-            self.problem(span, ProblemKind::NestedDirective);
+        // In one pass from the first, as a pasted rule can have thousands
+        // of branches: the places are in order
+        let Some(from) = at.first().map(|at| at.start) else {
+            return;
+        };
+        let mut nested = at.iter().peekable();
+        let after = self.directive_spans.split_off(from);
+        for (place, span) in (from..).zip(after) {
+            while nested.next_if(|range| range.end <= place).is_some() {}
+            if nested.peek().is_some_and(|range| range.contains(&place)) {
+                self.problem(span, ProblemKind::NestedDirective);
+            } else {
+                self.directive_spans.push(span);
+            }
         }
     }
 

@@ -642,6 +642,9 @@ fn a_pasted_text_tells_each_problem_once() {
     assert_eq!(count(&deep, ProblemKind::TooDeep), 1);
     let directives = search(&format!("{lone}{}", "sort:-plays ".repeat(n)));
     assert_eq!(count(&directives, ProblemKind::DirectiveInSearch), 1);
+    // Each branch of a long OR of directives, in one pass
+    let branches = rule(&vec!["by:album"; 50 * n].join(" OR "));
+    assert_eq!(count(&branches, ProblemKind::NestedDirective), 50 * n);
     let name = "a".repeat(10 * n);
     let query = search(&format!("{name}:x"));
     assert_eq!(kinds(&query), []);
@@ -836,6 +839,16 @@ fn a_rule_refuses_directives_under_a_minus_not_or_or() {
             .map(|p| p.span.clone())
             .collect::<Vec<_>>(),
         [0..8, 12..22]
+    );
+    // Not one among the terms of a branch, in the middle of them
+    let query = rule("by:album OR bach per:album OR sort:title");
+    assert_eq!(
+        query
+            .problems()
+            .iter()
+            .map(|p| p.span.clone())
+            .collect::<Vec<_>>(),
+        [0..8, 30..40]
     );
     for text in [
         "bach OR handel by:album",
