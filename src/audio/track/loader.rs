@@ -10,9 +10,11 @@ use super::*;
 // file as it is now, so that files of the same name and tags, as tracks
 // ripped without tags in two folders, don't share one, and a file replaced
 // under its name gets one of its own, the old one ageing out of the cache.
-// The tracks of a CUE sheet share their file, and are told apart by their
-// `number`
-fn track_uuid(path: &Path, stamp: FileStamp, number: Option<u32>) -> String {
+// The tracks of a CUE sheet share their file, and are told apart by the
+// `part` of it they play, from where to where, if not to its end: another
+// sheet of the file can number its tracks otherwise, and a sheet can be
+// edited without the file
+fn track_uuid(path: &Path, stamp: FileStamp, part: Option<(Duration, Option<Duration>)>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.as_os_str().as_encoded_bytes());
     // Which a path never has, so that it ends there
@@ -20,8 +22,9 @@ fn track_uuid(path: &Path, stamp: FileStamp, number: Option<u32>) -> String {
     hasher.update(stamp.size.to_le_bytes());
     hasher.update(stamp.modified.0.to_le_bytes());
     hasher.update(stamp.modified.1.to_le_bytes());
-    if let Some(number) = number {
-        hasher.update(number.to_le_bytes());
+    if let Some((start, end)) = part {
+        hasher.update(start.as_nanos().to_le_bytes());
+        hasher.update(end.map_or(u128::MAX, |end| end.as_nanos()).to_le_bytes());
     }
     utils::hex(&hasher.finalize())
 }
@@ -448,7 +451,7 @@ impl TrackData {
         let length = track.length(cue_file.duration);
         let uuid = cue_file
             .stamp
-            .map(|stamp| track_uuid(&cue_file.path, stamp, Some(track.number)));
+            .map(|stamp| track_uuid(&cue_file.path, stamp, Some((track.start, track.end))));
         let mut details = cue_file.details.clone();
         details.replay_gain = ReplayGain::from_tag(&tag);
 
@@ -572,6 +575,40 @@ mod tests {
         });
         assert_eq!(reasons, [vec![Some(Missing::Unreadable)], vec![None]]);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The cache of a waveform goes by the part of the file a track plays,
+    // as another sheet of the file can number its tracks otherwise, and a
+    // sheet can be edited without the file
+    #[test]
+    fn the_tracks_of_a_sheet_are_told_apart_by_the_part_they_play() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cue-uuid-XXXXXX")).unwrap();
+        crate::utils::write_test_wav(&dir.join("Album.wav"), 4);
+        let sheet = |name: &str, indexes: &[&str]| {
+            let path = dir.join(name);
+            let mut text = "FILE \"Album.wav\" WAVE\n".to_string();
+            for (i, index) in indexes.iter().enumerate() {
+                text.push_str(&format!("TRACK {:02} AUDIO\nINDEX 01 {index}\n", i + 1));
+            }
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let one = sheet("One.cue", &["00:00:00", "00:02:00"]);
+        let other = sheet("Other.cue", &["00:00:00", "00:01:00", "00:02:00"]);
+        // Each read alone, as the file is one sheet's in a read
+        let uuids = |sheet: &Path| -> Vec<String> {
+            load(&[sheet], false)[0]
+                .iter()
+                .map(|t| t.uuid.clone().unwrap())
+                .collect()
+        };
+        let (one, other) = (uuids(&one), uuids(&other));
+        assert_eq!(other.len(), 3);
+        assert_ne!(one[0], other[0]);
+        assert_ne!(one[1], other[1]);
+        // The same part, from 2 s to the end
+        assert_eq!(one[1], other[2]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
