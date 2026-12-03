@@ -242,6 +242,11 @@ impl CoverReader {
         });
         self.shared.ready.notify_all();
     }
+
+    // Whether a thread reads the cover of `cover`'s album
+    fn is_reading(&self, cover: &AlbumCover) -> bool {
+        self.shared.jobs().is_claimed(cover)
+    }
 }
 
 impl Drop for CoverReader {
@@ -262,11 +267,20 @@ struct Waiting {
     // Whether a row asked for it, or only watched for it, see `watch()`
     asked: bool,
     // The player's ask, which is always answered, while it waits for it
-    player: Option<PlayerAsk>,
+    player: Option<PlayerWait>,
     // The files of its tracks that couldn't be read
     failed: Vec<PathBuf>,
     // Shared with its jobs, see `CoverJob::wanted`
     wanted: Arc<AtomicBool>,
+}
+
+// The player's ask for a slot, with its track, whose file is tried once
+// another's failed, see `Covers::read()`, though no row shows it: its own
+// job is dropped while a row's reads the slot
+#[derive(Debug)]
+struct PlayerWait {
+    ask: PlayerAsk,
+    track: glib::WeakRef<Track>,
 }
 
 type Listener = Rc<dyn Fn(&CoverRead)>;
@@ -370,7 +384,12 @@ impl Covers {
             let entry = Self::entry(&mut waiting, track, &cover);
             let ask = player.is_some() || !(entry.asked || entry.player.is_some());
             match player {
-                Some(player) => entry.player = Some(player.clone()),
+                Some(player) => {
+                    entry.player = Some(PlayerWait {
+                        ask: player.clone(),
+                        track: track.downgrade(),
+                    });
+                }
                 None => entry.asked = true,
             }
             (ask, entry.wanted.clone())
@@ -429,8 +448,9 @@ impl Covers {
             } else {
                 // From the file of another track that waits for it, once
                 // each, as that file can still be there, before the rows'
-                // covers if the player waits for it too. A read from before
-                // the tracks bound now asked doesn't make them ask
+                // covers if the player waits for it too, whose track is
+                // tried first. A read from before the tracks bound now
+                // asked doesn't make them ask
                 let entry = entry.get_mut();
                 if !entry.asked && entry.player.is_none() {
                     drop(waiting);
@@ -439,15 +459,17 @@ impl Covers {
                 }
                 entry.failed.push(read.path.clone());
                 let retry = entry
-                    .tracks
+                    .player
                     .iter()
+                    .map(|player| &player.track)
+                    .chain(&entry.tracks)
                     .filter_map(glib::WeakRef::upgrade)
                     .filter(|track| track.album_cover().is_some_and(|c| c.same(&entry.cover)))
                     .filter_map(|track| track.audio_file().path())
                     .find(|path| !entry.failed.contains(path));
                 let (cover, player, wanted) = (
                     entry.cover.clone(),
-                    entry.player.clone(),
+                    entry.player.as_ref().map(|player| player.ask.clone()),
                     entry.wanted.clone(),
                 );
                 if let Some(path) = retry {
@@ -516,8 +538,19 @@ pub(crate) fn unwant(track: &Track, cover: &AlbumCover) {
     Covers::get().unwant(track, cover);
 }
 
-// Whether the cover was asked for and isn't read yet
+// Whether the cover was asked for and isn't read yet, or is being read: a
+// read that no track waits for anymore, once the rows that asked show
+// others, still sets the slot, from the file as it was then
 pub(crate) fn is_waiting(cover: &AlbumCover) -> bool {
+    is_asked(cover)
+        || Covers::get()
+            .reader
+            .get()
+            .is_some_and(|reader| reader.is_reading(cover))
+}
+
+// Whether the cover was asked for and isn't read yet
+fn is_asked(cover: &AlbumCover) -> bool {
     Covers::get()
         .waiting
         .borrow()
@@ -828,12 +861,12 @@ mod tests {
         let ask = PlayerAsk::new();
         playing.want_cover_now(&ask);
         super::take_back(&cover, &ask);
-        assert!(!playing.cover_waiting());
+        assert!(!super::is_asked(&cover));
         bound.watch_cover();
         let ask = PlayerAsk::new();
         playing.want_cover_now(&ask);
         super::take_back(&cover, &ask);
-        assert!(!bound.cover_waiting());
+        assert!(!super::is_asked(&cover));
 
         // Asked for once the row is drawn; the player's jobs were read
         // only if they were taken before they were taken back
@@ -924,8 +957,8 @@ mod tests {
         one.unwant_cover();
         assert!(two.cover_waiting());
         two.unwant_cover();
-        assert!(!one.cover_waiting());
-        assert!(!two.cover_waiting());
+        // A job taken before can still be read, see `is_waiting()`
+        assert!(!super::is_asked(&one.album_cover().unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -950,7 +983,105 @@ mod tests {
         track.want_cover_now(&PlayerAsk::new());
         super::take_read();
         assert_eq!(*answers.borrow(), [true]);
+        assert!(!super::is_asked(&track.album_cover().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Starts the reader of the test's thread with reads of `gated` that
+    // say they began and wait until the gate given goes; the others read
+    // as the app's do
+    fn gated_reader(
+        gated: PathBuf,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        use std::sync::{Mutex, mpsc};
+
+        let (began, started) = mpsc::channel();
+        let (gate, opened) = mpsc::channel::<()>();
+        let opened = Mutex::new(opened);
+        let dir = crate::audio::cover_cache::cache_dir();
+        let (reader, receiver) = CoverReader::new(move |job| {
+            if job.path == gated {
+                let _ = began.send(());
+                let _ = opened.lock().unwrap().recv();
+            }
+            crate::audio::CoverCache::read_cover(&job.cover, &job.path, &dir)
+        });
+        let covers = super::Covers::get();
+        covers.reader.set(reader).unwrap();
+        covers.receive(receiver);
+        (started, gate)
+    }
+
+    // A row's read goes on once no row shows its album, and sets its slot
+    // from the file as it was then, so a scan meanwhile still reads the
+    // album's other tracks again, see `Window::reload_tracks()`
+    #[test]
+    fn a_cover_no_row_waits_for_is_waited_for_while_it_is_read() {
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let path = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let track = track(&path);
+        let (started, gate) = gated_reader(path);
+
+        track.watch_cover();
+        track.want_cover();
+        started.recv().unwrap();
+        track.unwant_cover();
+        assert!(track.cover_waiting());
+        assert!(track.may_lack_cover());
+
+        drop(gate);
+        super::take_read();
         assert!(!track.cover_waiting());
+        assert_eq!(track.cover_known(), Some(true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The player's job for an album that a row's job reads is dropped, so
+    // once the row's file fails, the player's track is tried, though its
+    // row shows another track by then
+    #[test]
+    fn the_players_track_is_tried_once_a_rows_read_of_its_album_failed() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (shown, playing) = (track(&first), track(&second));
+        std::fs::remove_file(&first).unwrap();
+        let (started, gate) = gated_reader(first);
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let answered = answers.clone();
+        super::connect_read(move |read| {
+            answered
+                .borrow_mut()
+                .push((read.now, read.texture.is_some()));
+        });
+
+        shown.watch_cover();
+        shown.want_cover();
+        started.recv().unwrap();
+        playing.watch_cover();
+        playing.want_cover_now(&PlayerAsk::new());
+        let reader = super::Covers::get().reader.get().unwrap().shared.clone();
+        while !reader.jobs().now.is_empty() {
+            std::thread::yield_now();
+        }
+        playing.unwant_cover();
+
+        // The player isn't answered by the failed read, but by its own
+        drop(gate);
+        super::take_read();
+        assert_eq!(*answers.borrow(), [(false, false)]);
+        assert!(playing.cover_waiting());
+        super::take_read();
+        assert_eq!(*answers.borrow(), [(false, false), (true, true)]);
+        assert_eq!(playing.cover_known(), Some(true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
