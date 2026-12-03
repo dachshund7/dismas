@@ -307,11 +307,13 @@ impl Window {
 
                 // The Undo of a queue replaced earlier would drop these
                 // tracks along with those that replaced it, so it goes; not
-                // for a playlist switched to, as the Undo switches back to
-                // the queue. The new tracks of the smart playlist the queue
-                // follows come in another way, and belong to the queue that
-                // the Undo takes away
-                if !tracks.is_empty() && switch_to.is_none() {
+                // for a playlist switched to, nor for tracks added to a
+                // saved playlist that's selected, as the Undo switches back
+                // to the queue and leaves that one's file alone. The new
+                // tracks of the smart playlist the queue follows come in
+                // another way, and belong to the queue that the Undo takes
+                // away
+                if !tracks.is_empty() && switch_to.is_none() && win.selected_playlist().is_empty() {
                     win.dismiss_replaced_toast();
                 }
 
@@ -650,7 +652,7 @@ impl Window {
         self.imp().replaced_undo.replace(Some(replaced));
     }
 
-    fn dismiss_replaced_toast(&self) {
+    pub(super) fn dismiss_replaced_toast(&self) {
         let toast = self
             .imp()
             .replaced_undo

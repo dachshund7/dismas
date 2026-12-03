@@ -175,6 +175,12 @@ impl Window {
         }
         match self.playlists().append(name, files) {
             Ok(()) => {
+                // The queue's file, while a saved playlist is selected: the
+                // Undo of a queue replaced earlier would drop them, see
+                // `start_load()`
+                if name.is_empty() && !files.is_empty() {
+                    self.dismiss_replaced_toast();
+                }
                 self.shown_playlist_added_to(name, files);
                 self.playlist_saved(name);
                 self.add_added_to_playlist_toast(name, files.len());
