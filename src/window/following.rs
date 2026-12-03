@@ -390,19 +390,15 @@ impl Window {
         mark_picked(&self.marked_tracks(), "");
     }
 
-    // The tracks marked as picked by the smart playlist `name` say
-    // `new_name` once it's renamed, in the file too, which keeps them while
-    // a saved playlist is selected, and has those of the queue's tracks
-    // while they're read, which are marked from it once they're in, see
-    // `mark_reloaded_picks()`. Meanwhile the queue's marks aren't saved, as
-    // the file would lose those of the tracks not in yet
+    // The queue's tracks marked as picked by the smart playlist `name` say
+    // `new_name` once it's renamed, as the file of marks does, which keeps
+    // them while a saved playlist is selected, and has those of the
+    // queue's tracks while they're read, which are marked from it once
+    // they're in, see `mark_reloaded_picks()`. Meanwhile the queue's marks
+    // aren't saved, as the file would lose those of the tracks not in yet
     fn rename_picks(&self, name: &str, new_name: &str) {
         let reading = self.imp().loads.get() > 0;
-        let queue_selected = self.selected_playlist().is_empty();
-        if reading || !queue_selected {
-            playlists::rename_picked(name, new_name);
-        }
-        if !queue_selected {
+        if !self.selected_playlist().is_empty() {
             return;
         }
         let tracks = self.marked_tracks();
@@ -529,22 +525,21 @@ impl Window {
     // when the queue follows another one, which took over from it, and so
     // do the following that a removal's Undo puts back, and the queue that
     // the Undo of a replaced queue does
-    pub(super) fn following_renamed(&self, name: &str, new_name: &str) {
-        if let Some(mut following) = self.following().filter(|following| following.name == name) {
-            following.name = new_name.to_string();
-            self.set_following(Some(&following));
+    // The store renamed what they follow, and the marks in the file, see
+    // `PlaylistStore::rename_smart()`, giving what the queue follows now
+    // if it followed it, `queue_following`
+    pub(super) fn following_renamed(
+        &self,
+        name: &str,
+        new_name: &str,
+        queue_following: Option<&Following>,
+    ) {
+        if queue_following.is_some() {
+            self.following_changed(queue_following);
         }
         self.rename_picks(name, new_name);
         self.removal_following_renamed(name, new_name);
         self.replaced_following_renamed(name, new_name);
-        self.playlists().update_followings(|followings| {
-            for (playlist, mut following) in followings.of_playlists() {
-                if following.name == name {
-                    following.name = new_name.to_string();
-                    followings.set(&playlist, Some(&following));
-                }
-            }
-        });
         self.show_following();
     }
 

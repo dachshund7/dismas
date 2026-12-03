@@ -249,6 +249,18 @@ impl Followings {
         }
     }
 
+    // The smart playlist `name` is called `new_name` now: the playlists
+    // that follow it, the queue too, follow it under its new name
+    pub(crate) fn rename_followed(&mut self, name: &str, new_name: &str) {
+        let playlists: Vec<String> = self.0.keys().cloned().collect();
+        for playlist in playlists {
+            if let Some(mut following) = self.get(&playlist).filter(|f| f.name == name) {
+                following.name = new_name.to_string();
+                self.set(&playlist, Some(&following));
+            }
+        }
+    }
+
     // Only the queue's and those of the playlists of `names` are kept, as
     // a playlist deleted outside the app would keep its number for good,
     // see `changes_after()`, and a playlist made later with its name would

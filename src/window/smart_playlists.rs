@@ -301,22 +301,24 @@ impl Window {
             rule,
         } = saved;
         if let Some(old_name) = old_name.as_deref().filter(|old_name| *old_name != name) {
-            if let Err(e) = rule_files::rename(old_name, &name) {
+            let renamed = match self.playlists().rename_smart(old_name, &name) {
+                Ok(renamed) => renamed,
                 // Another smart playlist took the name after it was checked,
                 // which the name's field now says
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     dialog.name_taken();
                     return;
                 }
-                log::warn!("Unable to rename the smart playlist '{old_name}': {e}");
-                dialog.toast(&i18n("Unable to rename the smart playlist"));
-                return;
-            }
+                Err(e) => {
+                    log::warn!("Unable to rename the smart playlist '{old_name}': {e}");
+                    dialog.toast(&i18n("Unable to rename the smart playlist"));
+                    return;
+                }
+            };
             dialog.renamed(&name);
             self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
-            self.following_renamed(old_name, &name);
-            let kept = self.playlists().rename_kept(old_name, &name);
-            self.kept_copy_renamed(old_name, &name, kept);
+            self.following_renamed(old_name, &name, renamed.queue_following.as_ref());
+            self.kept_copy_renamed(old_name, &name, renamed.kept);
         }
         if let Some(rule) = &rule {
             let written = match old_name {

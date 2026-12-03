@@ -402,10 +402,6 @@ fn file_text(rule: &SmartRule) -> std::io::Result<String> {
 
 // Renames a smart playlist's file; the new name has been checked with
 // `playlists::check_name()`
-pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
-    rename_in(&playlists::data_dir(), name, new_name)
-}
-
 pub(crate) fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let path = |name: &str| path_in(dir, name).ok_or_else(|| playlists::invalid_name(name));
     utils::rename_without_replacing(&path(name)?, &path(new_name)?)

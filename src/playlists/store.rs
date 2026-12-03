@@ -250,6 +250,24 @@ impl PlaylistStore {
         Ok(())
     }
 
+    // Renames a smart playlist's file, then what's kept by its name: what
+    // the playlists follow, the queue too, the marks in the file of the
+    // queue's tracks it put in, and its kept copy's record, see
+    // `rename_kept()`; the new name has been checked with `check_name()`.
+    // A smart playlist that took the new name since is kept, and nothing
+    // changes, which fails as `AlreadyExists`
+    pub(crate) fn rename_smart(&self, name: &str, new_name: &str) -> std::io::Result<SmartRenamed> {
+        crate::rule_files::rename_in(&self.dir, name, new_name)?;
+        let queue_followed = self.following("").is_some_and(|f| f.name == name);
+        self.update_followings(|followings| followings.rename_followed(name, new_name));
+        rename_picked_in(&self.dir, name, new_name);
+        let kept = self.rename_kept(name, new_name);
+        Ok(SmartRenamed {
+            kept,
+            queue_following: queue_followed.then(|| self.following("")).flatten(),
+        })
+    }
+
     // A playlist or a smart playlist was renamed: its copy is kept under
     // the new name, if it was, unless that's the name of another kept copy,
     // on drives that ignore case too. Then it's no longer kept, as it can't
@@ -381,6 +399,14 @@ pub(crate) enum KeptRename {
     Renamed,
     // No longer kept, as its new name is that of the copy of `other`
     Collided { other: String },
+}
+
+// What `PlaylistStore::rename_smart()` did: what became of the smart
+// playlist's kept copy, and what the queue follows now, if it followed it
+#[derive(Debug)]
+pub(crate) struct SmartRenamed {
+    pub(crate) kept: KeptRename,
+    pub(crate) queue_following: Option<Following>,
 }
 
 // What `PlaylistStore::delete()` did: whether the playlist deleted was
@@ -871,6 +897,65 @@ mod tests {
             resume_point(&store, "Gone").unwrap().uri,
             files(&["a"])[0].uri().as_str()
         );
+    }
+
+    fn smart_playlist(store: &PlaylistStore, name: &str) {
+        let path = store.dir.join(format!("playlists/{name}.rule"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+
+    #[test]
+    fn a_renamed_smart_playlist_is_followed_under_its_new_name() {
+        let store = store();
+        smart_playlist(&store, "Bach");
+        filled(&store, "");
+        filled(&store, "Mix");
+        create_in(&store.dir, "Other", &[]).unwrap();
+        store.set_following("Other", Some(&following("Händel")));
+        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
+            kept.push("Bach".to_string());
+        });
+
+        let renamed = store.rename_smart("Bach", "JS Bach").unwrap();
+        let js_bach = Some(Following {
+            name: "JS Bach".to_string(),
+            ..following("Bach")
+        });
+        assert!(!store.dir.join("playlists/Bach.rule").exists());
+        assert!(store.dir.join("playlists/JS Bach.rule").exists());
+        assert_eq!(renamed.queue_following, js_bach);
+        assert_eq!(store.following(""), js_bach);
+        assert_eq!(store.following("Mix"), js_bach);
+        assert_eq!(store.following("Other"), Some(following("Händel")));
+        assert_eq!(picks(&store)[0].0, "JS Bach");
+        assert_eq!(renamed.kept, KeptRename::Renamed);
+        assert_eq!(
+            kept_copies::kept_smart_playlists(&store.settings),
+            ["JS Bach"]
+        );
+
+        // The queue followed another one
+        let renamed = store.rename_smart("JS Bach", "Bach").unwrap();
+        assert!(renamed.queue_following.is_some());
+        store.set_following("", Some(&following("Händel")));
+        smart_playlist(&store, "Händel");
+        let renamed = store.rename_smart("Bach", "J. S. Bach").unwrap();
+        assert_eq!(renamed.queue_following, None);
+        assert_eq!(renamed.kept, KeptRename::Renamed);
+    }
+
+    #[test]
+    fn a_smart_playlist_renamed_onto_a_name_taken_since_keeps_all_it_had() {
+        let store = store();
+        smart_playlist(&store, "Bach");
+        smart_playlist(&store, "Taken");
+        filled(&store, "");
+        let error = store.rename_smart("Bach", "Taken").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(store.dir.join("playlists/Bach.rule").exists());
+        assert_eq!(store.following(""), Some(following("Bach")));
+        assert_eq!(picks(&store)[0].0, "Bach");
     }
 
     #[test]

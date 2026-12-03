@@ -505,11 +505,7 @@ fn append_picked_in(dir: &Path, by: &str, files: &[gio::File]) -> Result<(), gli
 }
 
 // The marks of the smart playlist `name` say `new_name` once it's renamed,
-// in the file, while the queue's tracks aren't loaded
-pub(crate) fn rename_picked(name: &str, new_name: &str) {
-    rename_picked_in(&data_dir(), name, new_name);
-}
-
+// in the file
 fn rename_picked_in(dir: &Path, name: &str, new_name: &str) {
     let Some(mut picks) = read_picked_in(dir) else {
         return;
