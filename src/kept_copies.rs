@@ -420,9 +420,9 @@ fn run(jobs: &mpsc::Receiver<Job>, reports: &async_channel::Sender<Report>, dir:
                     report(&name, Outcome::Collided { other, removed }, true, false);
                 }
             }
-            Job::Forget { names, config } => {
+            Job::Forget { names, .. } => {
                 for name in &names {
-                    forget_copy(name, &config, &mut records);
+                    forget_copy(name, &mut records);
                 }
             }
             Job::Flush(done) => {
@@ -736,9 +736,10 @@ fn remove_file_of(name: &str, record: &Record, config: &CopyConfig) -> bool {
 }
 
 // The copy, left in its folder, is the user's from then on, see
-// `Job::Forget`
-fn forget_copy(name: &str, config: &CopyConfig, records: &mut Records) {
-    records.take(name, config);
+// `Job::Forget`: whichever folder it was written to, as the one chosen
+// can be another, which it couldn't be written to yet
+fn forget_copy(name: &str, records: &mut Records) {
+    records.remove(name);
 }
 
 // Removes the copies of this folder that were to go while it couldn't be
@@ -933,7 +934,7 @@ mod tests {
         let mut records = Records::default();
         let files = [gio::File::for_path(dir.join("a.flac"))];
         write_text("Mix", &files, None, &config, &mut records, false);
-        forget_copy("Mix", &config, &mut records);
+        forget_copy("Mix", &mut records);
         assert!(records.get("Mix", &config).is_none());
         assert!(copy.is_file());
         let other = [gio::File::for_path(dir.join("b.flac"))];
@@ -1125,6 +1126,29 @@ mod tests {
         config.folder.path = first;
         remove_pending(&config, &mut records);
         assert!(!copy.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The same when the copy was written to another folder than the one
+    // chosen when it stopped being kept, as one that couldn't be reached:
+    // chosen again, its copy is still the user's
+    #[test]
+    fn a_copy_no_longer_kept_in_another_folder_is_the_users() {
+        let (dir, mut config, copy) = folder();
+        let mut records = Records::default();
+        let files = [gio::File::for_path(dir.join("a.flac"))];
+        write_text("Mix", &files, None, &config, &mut records, false);
+        let first = config.folder.path.clone();
+        config.folder.path = dir.join("Away");
+        forget_copy("Mix", &mut records);
+        config.folder.path = first;
+        assert!(records.get("Mix", &config).is_none());
+        let other = [gio::File::for_path(dir.join("b.flac"))];
+        assert_eq!(
+            write_text("Mix", &other, None, &config, &mut records, false),
+            Outcome::Conflict
+        );
+        assert!(copy.is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
