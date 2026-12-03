@@ -13,7 +13,10 @@
 // reports, for the rows, the toasts and the copies of the playlists
 
 use super::*;
-use crate::{kept_copies, resume_point::ResumePoints};
+use crate::{
+    kept_copies,
+    resume_point::{ResumePoint, ResumePoints},
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlaylistStore {
@@ -364,6 +367,51 @@ impl PlaylistStore {
         self.queue_started_over()
     }
 
+    // What playing dropped tracks is about to replace of the queue, for
+    // the Undo, see `put_back_queue()`: its tracks, from its file, which
+    // also has those that couldn't be read, or from `loaded` if it can't
+    // be read; its order from before a shuffle, the marks of the tracks
+    // its smart playlists put in, and where playback was in it
+    pub(crate) fn replaced_queue(
+        &self,
+        loaded: impl FnOnce() -> Option<Vec<gio::File>>,
+    ) -> QueueFiles {
+        QueueFiles {
+            files: load_in(&self.dir, "").or_else(loaded).unwrap_or_default(),
+            unshuffled: load_unshuffled_in(&self.dir, ""),
+            picks: load_picked_in(&self.dir),
+            point: ResumePoint::load(&self.settings, ""),
+        }
+    }
+
+    // Puts back the queue that playing dropped tracks replaced, once what
+    // it followed since ended, see `end_following()`: its order from
+    // before a shuffle first, so that a crash in between can't lose it,
+    // then its file, then where playback was in it, then, if it followed
+    // something, `followed`, the marks of its tracks. The window puts back
+    // what it followed after them: a crash in between leaves marks without
+    // a following, which the next start drops, rather than a following
+    // whose tracks lost theirs. One that doesn't hold as it's put back, as
+    // when its rule changed meanwhile, drops them as it ends
+    pub(crate) fn put_back_queue(&self, queue: &QueueFiles, followed: bool) {
+        match &queue.unshuffled {
+            Some(files) => {
+                if let Err(e) = save_unshuffled_in(&self.dir, "", files) {
+                    warn!("Unable to keep the order of the queue: {e}");
+                }
+            }
+            None => drop_unshuffled_in(&self.dir, ""),
+        }
+        save_in(&self.dir, "", &queue.files);
+        ResumePoints::update(&self.settings, |points| match &queue.point {
+            Some(point) => points.set("", point.clone()),
+            None => points.remove(""),
+        });
+        if followed {
+            save_picked_in(&self.dir, &queue.picks);
+        }
+    }
+
     // What the playlists follow, see `Followings`
     pub(crate) fn followings(&self) -> Followings {
         Followings::load(&self.settings)
@@ -440,6 +488,18 @@ pub(crate) struct SmartRenamed {
     pub(crate) queue_following: Option<Following>,
 }
 
+// What's kept of the queue besides what it follows, which playing dropped
+// tracks replaces, see `PlaylistStore::replaced_queue()`
+#[derive(Debug)]
+pub(crate) struct QueueFiles {
+    pub(crate) files: Vec<gio::File>,
+    // The order it had before it was shuffled, if it was
+    pub(crate) unshuffled: Option<Vec<gio::File>>,
+    // The tracks that the smart playlists put in, while it followed one
+    pub(crate) picks: Vec<Pick>,
+    pub(crate) point: Option<ResumePoint>,
+}
+
 // What `PlaylistStore::delete()` did: whether the playlist deleted was
 // the selected one and kept, and what it followed
 #[derive(Debug, Default)]
@@ -462,7 +522,6 @@ pub(crate) struct Emptied {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resume_point::ResumePoint;
 
     // A store in a folder of its own, with settings kept in memory
     fn store() -> PlaylistStore {
@@ -1008,6 +1067,68 @@ mod tests {
         assert!(kept(&store).is_empty());
         assert!(kept_copies::kept_smart_playlists(&store.settings).is_empty());
         assert!(!store.stop_keeping_all());
+    }
+
+    #[test]
+    fn a_replaced_queue_comes_back_with_all_it_had() {
+        let store = store();
+        filled(&store, "");
+        ResumePoints::update(&store.settings, |points| {
+            points.set("", point("file:///a"));
+        });
+        let replaced = store.replaced_queue(|| panic!("the file can be read"));
+        assert_eq!(uris(&replaced.files), uris(&files(&["a", "b"])));
+
+        // The dropped tracks, which followed nothing
+        store.end_following("");
+        save_in(&store.dir, "", &files(&["x"]));
+        drop_unshuffled_in(&store.dir, "");
+        ResumePoints::update(&store.settings, |points| points.remove(""));
+
+        store.put_back_queue(&replaced, true);
+        assert_eq!(
+            uris(&load_in(&store.dir, "").unwrap()),
+            uris(&files(&["a", "b"]))
+        );
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "").unwrap()),
+            uris(&files(&["a"]))
+        );
+        assert_eq!(resume_point(&store, "").unwrap().uri, "file:///a");
+        assert_eq!(picks(&store).len(), 1);
+        // What it followed is put back by the window, after the marks
+        assert_eq!(store.following(""), None);
+    }
+
+    #[test]
+    fn a_replaced_queue_that_followed_nothing_gets_no_marks_back() {
+        let store = store();
+        // A queue whose file can't be read, as a folder, is taken from the
+        // player
+        let path = path_in(&store.dir, "").unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let replaced = store.replaced_queue(|| Some(files(&["a"])));
+        assert_eq!(uris(&replaced.files), uris(&files(&["a"])));
+        assert_eq!(replaced.unshuffled, None);
+        assert_eq!(replaced.point, None);
+        std::fs::remove_dir(&path).unwrap();
+
+        // The dropped tracks were shuffled, and had a point
+        filled(&store, "");
+        ResumePoints::update(&store.settings, |points| {
+            points.set("", point("file:///b"));
+        });
+        store.put_back_queue(&replaced, false);
+        assert_eq!(
+            uris(&load_in(&store.dir, "").unwrap()),
+            uris(&files(&["a"]))
+        );
+        assert!(!is_shuffled_in(&store.dir, ""));
+        assert_eq!(resume_point(&store, "Mix"), None);
+        assert_eq!(resume_point(&store, ""), None);
+        // Those the dropped tracks' following left are ended by the window
+        // first, see `end_following()`
+        assert_eq!(picks(&store).len(), 1);
     }
 
     #[test]

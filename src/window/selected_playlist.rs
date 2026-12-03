@@ -420,17 +420,14 @@ impl Window {
     pub(super) fn replaced_queue(&self) -> ReplacedQueue {
         self.save_resume_point();
         let selected = self.selected_playlist();
-        let queue = playlists::load("")
-            .or_else(|| selected.is_empty().then(|| self.player().queue().files()))
-            .unwrap_or_default();
+        let queue = self
+            .playlists()
+            .replaced_queue(|| selected.is_empty().then(|| self.player().queue().files()));
         ReplacedQueue {
             toast: glib::WeakRef::new(),
             loses: true,
             selected,
             queue,
-            queue_unshuffled: playlists::load_unshuffled(""),
-            queue_picked: playlists::load_picked(),
-            queue_point: ResumePoint::load(&self.imp().settings, ""),
             following: self.following(),
         }
     }
@@ -458,30 +455,17 @@ impl Window {
         imp.pending_playlist.replace(Some(selected.to_string()));
         self.player().clear_queue();
 
-        // The order from before shuffling is kept first, so that a crash in
-        // between can't lose it
-        match &replaced.queue_unshuffled {
-            Some(files) => {
-                if let Err(e) = playlists::save_unshuffled("", files) {
-                    log::warn!("Unable to keep the order of the queue: {e}");
-                }
-            }
-            None => playlists::drop_unshuffled(""),
-        }
-        playlists::save("", &replaced.queue);
-        ResumePoints::update(&imp.settings, |points| match &replaced.queue_point {
-            Some(point) => points.set("", point.clone()),
-            None => points.remove(""),
-        });
-        // What it followed, which takes in what came while the toast was
-        // up, once the queue is loaded again, or into its file; and the
-        // tracks it put in, which the load marks again, unless it stopped
-        // as it was put back, as when its rule changed meanwhile
+        // What the dropped tracks followed ends, and their marks go, before
+        // the queue's are put back with its file, see
+        // `PlaylistStore::put_back_queue()`
         self.stop_following();
+        self.playlists()
+            .put_back_queue(&replaced.queue, replaced.following.is_some());
+        // Then what it followed, which takes in what came while the toast
+        // was up, once the queue is loaded again, or into its file. The
+        // load marks the tracks it put in again, unless it stopped as it
+        // was put back, as when its rule changed meanwhile
         self.put_back_following(replaced.following.as_ref());
-        if self.following().is_some() {
-            playlists::save_picked(&replaced.queue_picked);
-        }
         self.load_playlist(selected, false, None);
     }
 
@@ -1078,13 +1062,7 @@ pub(super) struct ReplacedQueue {
     pub(super) loses: bool,
     // The name of the playlist that was selected, empty for the queue
     selected: String,
-    queue: Vec<gio::File>,
-    // The order the queue had before it was shuffled, if it was
-    queue_unshuffled: Option<Vec<gio::File>>,
-    // The tracks of the queue that the smart playlists put in, while it
-    // followed one
-    queue_picked: Vec<playlists::Pick>,
-    queue_point: Option<ResumePoint>,
+    queue: playlists::QueueFiles,
     // The smart playlist the queue followed, if any
     following: Option<Following>,
 }
@@ -1093,7 +1071,7 @@ impl ReplacedQueue {
     // Whether playing the files in place of the queue loses some of its
     // tracks
     pub(super) fn loses_tracks(&self, files: &[gio::File]) -> bool {
-        loses_tracks(&self.queue, files)
+        loses_tracks(&self.queue.files, files)
     }
 
     // A smart playlist was renamed: the following and the tracks it put
@@ -1107,7 +1085,7 @@ impl ReplacedQueue {
         {
             following.name = new_name.to_string();
         }
-        for pick in &mut self.queue_picked {
+        for pick in &mut self.queue.picks {
             if pick.by == name {
                 pick.by = new_name.to_string();
             }
@@ -1150,10 +1128,12 @@ mod tests {
             toast: glib::WeakRef::new(),
             loses: true,
             selected: String::new(),
-            queue: files(queue),
-            queue_unshuffled: None,
-            queue_picked: Vec::new(),
-            queue_point: None,
+            queue: playlists::QueueFiles {
+                files: files(queue),
+                unshuffled: None,
+                picks: Vec::new(),
+                point: None,
+            },
             following: None,
         }
     }
@@ -1176,10 +1156,10 @@ mod tests {
         let mut replaced = replaced(&["a", "b", "c"]);
         replaced.following = Some(following("Bach"));
         // One that the queue followed before, which it took over from
-        replaced.queue_picked = vec![pick("Bach", "a"), pick("Händel", "b")];
+        replaced.queue.picks = vec![pick("Bach", "a"), pick("Händel", "b")];
 
         let picked_by = |replaced: &ReplacedQueue| -> Vec<String> {
-            replaced.queue_picked.iter().map(|p| p.by.clone()).collect()
+            replaced.queue.picks.iter().map(|p| p.by.clone()).collect()
         };
         replaced.following_renamed("Bach", "JS Bach");
         assert_eq!(replaced.following, Some(following("JS Bach")));

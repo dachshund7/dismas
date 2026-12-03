@@ -68,7 +68,7 @@ use crate::{
     preferences_dialog::PreferencesDialog,
     push_bin::PushBin,
     queue_row::QueueRow,
-    resume_point::{ResumePoint, ResumePoints},
+    resume_point::ResumePoint,
     rule_files,
     search::SearchFilter,
     slide_bin::SlideBin,

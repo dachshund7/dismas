@@ -31,7 +31,7 @@ mod followings;
 mod store;
 
 pub(crate) use followings::{Following, Followings};
-pub(crate) use store::{Emptied, KeptRename, PlaylistStore};
+pub(crate) use store::{Emptied, KeptRename, PlaylistStore, QueueFiles};
 
 const EXTENSION: &str = "m3u8";
 
@@ -1264,10 +1264,6 @@ fn relative_path(dir: &Path, to: &Path) -> PathBuf {
     let mut path: PathBuf = dir.components().skip(shared).map(|_| "..").collect();
     path.extend(to.components().skip(shared));
     path
-}
-
-pub(crate) fn save(name: &str, files: &[gio::File]) {
-    save_in(&data_dir(), name, files);
 }
 
 fn save_in(dir: &Path, name: &str, files: &[gio::File]) {
