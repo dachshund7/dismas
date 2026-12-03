@@ -741,23 +741,26 @@ pub(crate) struct ResolvedTheme {
 impl ResolvedTheme {
     pub(crate) fn for_scheme(theme: &CoverTheme, dark: bool) -> Self {
         let scheme = if dark { &DARK } else { &LIGHT };
-        let surfaces = theme.primary.map(|primary| {
-            let secondary = theme.secondary.unwrap_or(primary);
-            let tint =
-                |source: Oklch, target: Target, alpha: f32| surface(source, target).rgba(alpha);
-            Surfaces {
-                base: tint(primary, scheme.base, 1.0),
-                sidebar: tint(primary, scheme.sidebar, 1.0),
-                sidebar_backdrop: tint(primary, scheme.sidebar_backdrop, 1.0),
-                sidebar_border: tint(primary, scheme.shadow, scheme.border_alpha),
-                card: tint(primary, scheme.card, scheme.card_alpha),
-                shadow: tint(primary, scheme.shadow, scheme.shadow_alpha),
-                stage: [
-                    tint(primary, scheme.glow, 1.0),
-                    tint(secondary, scheme.secondary_glow, 1.0),
-                ],
-            }
-        });
+        // `from_clusters()` gives a secondary color with every primary one
+        let surfaces = theme
+            .primary
+            .zip(theme.secondary)
+            .map(|(primary, secondary)| {
+                let tint =
+                    |source: Oklch, target: Target, alpha: f32| surface(source, target).rgba(alpha);
+                Surfaces {
+                    base: tint(primary, scheme.base, 1.0),
+                    sidebar: tint(primary, scheme.sidebar, 1.0),
+                    sidebar_backdrop: tint(primary, scheme.sidebar_backdrop, 1.0),
+                    sidebar_border: tint(primary, scheme.shadow, scheme.border_alpha),
+                    card: tint(primary, scheme.card, scheme.card_alpha),
+                    shadow: tint(primary, scheme.shadow, scheme.shadow_alpha),
+                    stage: [
+                        tint(primary, scheme.glow, 1.0),
+                        tint(secondary, scheme.secondary_glow, 1.0),
+                    ],
+                }
+            });
 
         let accent = theme.accent.map(|accent| {
             let h = accent.h;

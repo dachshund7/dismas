@@ -99,8 +99,7 @@ mod imp {
         // The glow's colors, as `set_stage_colors` was last given them
         pub(super) stage: Cell<Option<Glow>>,
         // The glow's colors it fades from, and to, and how far it has
-        pub(super) glow_from: Cell<Option<Glow>>,
-        pub(super) glow_to: Cell<Option<Glow>>,
+        pub(super) glow_between: Cell<Option<(Glow, Glow)>>,
         pub(crate) glow_fade: Cell<f32>,
         pub(crate) glow_animation: RefCell<Option<adw::TimedAnimation>>,
     }
@@ -164,7 +163,7 @@ mod imp {
     impl CoverBackdrop {
         // The glow's colors as drawn now, if it has any
         pub(super) fn glow(&self) -> Option<Glow> {
-            let (from, to) = (self.glow_from.get()?, self.glow_to.get()?);
+            let (from, to) = self.glow_between.get()?;
             Some(mix(from, to, self.glow_fade.get()))
         }
 
@@ -265,29 +264,13 @@ impl CoverBackdrop {
         }
         imp.previous.replace(previous);
         imp.fade.set(0.0);
-
-        let target = adw::CallbackAnimationTarget::new(glib::clone!(
-            #[weak(rename_to = backdrop)]
-            self,
-            move |value| {
-                let imp = backdrop.imp();
-                imp.fade.set(value);
-                if value >= 1.0 {
-                    imp.previous.take();
-                }
-                backdrop.queue_draw();
+        self.fade(&imp.animation, adw::Easing::Ease, |backdrop, value| {
+            let imp = backdrop.imp();
+            imp.fade.set(value);
+            if value >= 1.0 {
+                imp.previous.take();
             }
-        ));
-        let animation = adw::TimedAnimation::builder()
-            .widget(self)
-            .value_from(0.0)
-            .value_to(1.0)
-            .duration(FADE_MS)
-            .easing(adw::Easing::Ease)
-            .target(&target)
-            .build();
-        imp.animation.replace(Some(animation.clone()));
-        animation.play();
+        });
     }
 
     // Fades the glow into the colors of the new cover, from those drawn,
@@ -312,21 +295,35 @@ impl CoverBackdrop {
             (None, Some(stage)) => (faded(stage), stage),
             (Some(drawn), None) => (drawn, faded(drawn)),
         };
-        imp.glow_from.set(Some(from));
-        imp.glow_to.set(Some(to));
+        imp.glow_between.set(Some((from, to)));
         imp.glow_fade.set(0.0);
-
-        let target = adw::CallbackAnimationTarget::new(glib::clone!(
-            #[weak(rename_to = backdrop)]
-            self,
-            move |value| {
+        self.fade(
+            &imp.glow_animation,
+            adw::Easing::EaseOutCubic,
+            |backdrop, value| {
                 let imp = backdrop.imp();
                 imp.glow_fade.set(value as f32);
                 // Faded out, there's nothing left to draw
                 if value >= 1.0 && imp.stage.get().is_none() {
-                    imp.glow_from.set(None);
-                    imp.glow_to.set(None);
+                    imp.glow_between.set(None);
                 }
+            },
+        );
+    }
+
+    // Plays a fade from 0 to 1 over `FADE_MS`, kept in `slot`, which
+    // `on_value` follows before the backdrop is drawn again
+    fn fade(
+        &self,
+        slot: &RefCell<Option<adw::TimedAnimation>>,
+        easing: adw::Easing,
+        on_value: impl Fn(&Self, f64) + 'static,
+    ) {
+        let target = adw::CallbackAnimationTarget::new(glib::clone!(
+            #[weak(rename_to = backdrop)]
+            self,
+            move |value| {
+                on_value(&backdrop, value);
                 backdrop.queue_draw();
             }
         ));
@@ -335,10 +332,10 @@ impl CoverBackdrop {
             .value_from(0.0)
             .value_to(1.0)
             .duration(FADE_MS)
-            .easing(adw::Easing::EaseOutCubic)
+            .easing(easing)
             .target(&target)
             .build();
-        imp.glow_animation.replace(Some(animation.clone()));
+        slot.replace(Some(animation.clone()));
         animation.play();
     }
 }

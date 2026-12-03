@@ -671,7 +671,7 @@ impl AudioPlayer {
             }
         }
         self.backend.set_upcoming(next, then);
-        self.read_next_cover(next_pos.and_then(|pos| self.queue.track_at(pos)));
+        self.read_next_cover();
         self.take_back_cover_asks();
     }
 
@@ -689,11 +689,7 @@ impl AudioPlayer {
             self.take_back_cover_asks();
             return;
         };
-        let shown = self
-            .shown_cover
-            .borrow()
-            .as_ref()
-            .is_some_and(|shown| shown.same(&cover));
+        let shown = self.shows_cover(&cover);
         let mut ask = false;
         if !shown || !(self.cover_pending.get() || self.state.cover().is_some()) {
             self.shown_cover.replace(Some(cover.clone()));
@@ -717,11 +713,7 @@ impl AudioPlayer {
 
         // The next track's is asked for first, as the player's asks are
         // read last first
-        let next = self
-            .queue
-            .peek_next_pos()
-            .and_then(|pos| self.queue.track_at(pos));
-        self.read_next_cover(next);
+        self.read_next_cover();
         if ask {
             self.ask_cover(track, &cover);
         }
@@ -732,8 +724,8 @@ impl AudioPlayer {
     // album isn't the one shown: the next album's cover then shows as its
     // first track starts, as it did when every cover was read as the queue
     // loaded
-    fn read_next_cover(&self, track: Option<Track>) {
-        let Some((track, cover)) = track.and_then(|track| {
+    fn read_next_cover(&self) {
+        let Some((track, cover)) = self.queue.peek_next_track().and_then(|track| {
             let cover = track.album_cover()?;
             Some((track, cover))
         }) else {
@@ -749,11 +741,7 @@ impl AudioPlayer {
         if current != self.state.track() {
             return;
         }
-        let shown = self
-            .shown_cover
-            .borrow()
-            .as_ref()
-            .is_some_and(|shown| shown.same(&cover));
+        let shown = self.shows_cover(&cover);
         let asked = self
             .next_cover
             .borrow()
@@ -764,6 +752,14 @@ impl AudioPlayer {
         }
         self.next_cover.replace(Some((cover.clone(), None)));
         self.ask_cover(&track, &cover);
+    }
+
+    // Whether the cover is the album's the player shows, or waits for
+    fn shows_cover(&self, cover: &AlbumCover) -> bool {
+        self.shown_cover
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| shown.same(cover))
     }
 
     fn ask_cover(&self, track: &Track, cover: &AlbumCover) {
@@ -822,11 +818,7 @@ impl AudioPlayer {
             }
         }
 
-        let shown = self
-            .shown_cover
-            .borrow()
-            .as_ref()
-            .is_some_and(|shown| shown.same(&read.cover));
+        let shown = self.shows_cover(&read.cover);
         // A cover that failed for the player can still come from a row's
         let missing = self.state.cover().is_none() && read.texture.is_some();
         if !shown || !answered || !(self.cover_pending.get() || missing) {

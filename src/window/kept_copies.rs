@@ -197,25 +197,11 @@ impl Window {
     }
 
     fn is_kept(&self, name: &str) -> bool {
-        !name.is_empty()
-            && copies::kept_playlists(&self.imp().settings)
-                .iter()
-                .any(|kept| kept == name)
-            || self.is_kept_smart(name)
+        copies::is_kept(&self.imp().settings, name)
     }
 
     fn is_kept_smart(&self, name: &str) -> bool {
-        copies::kept_smart_playlists(&self.imp().settings)
-            .iter()
-            .any(|kept| kept == name)
-    }
-
-    // The names of the kept copies of both kinds, which mustn't collide
-    fn all_kept(&self) -> Vec<String> {
-        let settings = &self.imp().settings;
-        let mut names = copies::kept_playlists(settings);
-        names.extend(copies::kept_smart_playlists(settings));
-        names
+        copies::is_kept_smart(&self.imp().settings, name)
     }
 
     // Writes the copies of the smart playlists kept, with the tracks their
@@ -562,7 +548,7 @@ impl Window {
             self.let_go_of_copy(name);
             return;
         }
-        if let Some(other) = copies::colliding_copy(&self.all_kept(), name, name) {
+        if let Some(other) = copies::colliding_copy(&copies::all_kept(settings), name, name) {
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` must be left unmodified; it is
                 // expanded to the name of a playlist

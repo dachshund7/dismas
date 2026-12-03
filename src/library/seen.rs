@@ -338,31 +338,17 @@ pub(super) struct FileStatus {
 // on Linux before 4.11 or in some containers, it's read as std reads it
 #[cfg(target_os = "linux")]
 pub(super) fn file_status(path: &Path) -> std::io::Result<FileStatus> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: statx is a C struct of integers, for which zeroes are a value
-    let mut buf: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: the path is a C string that outlives the call, and the buffer
-    // is a statx, which the call fills in
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_statx,
-            libc::AT_FDCWD,
-            c_path.as_ptr(),
-            libc::AT_STATX_SYNC_AS_STAT,
-            libc::STATX_BASIC_STATS | libc::STATX_BTIME,
-            &raw mut buf,
-        )
-    };
-    if result != 0 {
-        let error = std::io::Error::last_os_error();
-        if matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) {
+    let buf = match utils::statx(
+        path,
+        libc::AT_STATX_SYNC_AS_STAT,
+        libc::STATX_BASIC_STATS | libc::STATX_BTIME,
+    ) {
+        Ok(buf) => buf,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) => {
             return status_of_metadata(path);
         }
-        return Err(error);
-    }
+        Err(e) => return Err(e),
+    };
     let nanoseconds = |time: libc::statx_timestamp| {
         time.tv_sec
             .saturating_mul(NANOSECONDS)

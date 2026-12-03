@@ -121,6 +121,26 @@ pub(crate) fn kept_smart_playlists(settings: &gio::Settings) -> Vec<String> {
     settings.get::<Vec<String>>("kept-smart-playlists")
 }
 
+// Whether the copy of a playlist or a smart playlist is kept. The queue,
+// whose name is empty, is never a kept playlist
+pub(crate) fn is_kept(settings: &gio::Settings, name: &str) -> bool {
+    !name.is_empty() && kept_playlists(settings).iter().any(|kept| kept == name)
+        || is_kept_smart(settings, name)
+}
+
+pub(crate) fn is_kept_smart(settings: &gio::Settings, name: &str) -> bool {
+    kept_smart_playlists(settings)
+        .iter()
+        .any(|kept| kept == name)
+}
+
+// The names of the kept copies of both kinds, which mustn't collide
+pub(crate) fn all_kept(settings: &gio::Settings) -> Vec<String> {
+    let mut names = kept_playlists(settings);
+    names.extend(kept_smart_playlists(settings));
+    names
+}
+
 // Only the playlist store changes them, see `PlaylistStore::keep_copy()`
 pub(crate) fn update_kept_smart_playlists(
     settings: &gio::Settings,

@@ -1047,9 +1047,15 @@ impl Track {
     // The cover of the album was read, for this track if its album still
     // has that slot
     pub(crate) fn cover_read(&self, cover: &AlbumCover) {
-        if self.album_cover().is_some_and(|own| own.same(cover)) {
+        if self.has_cover_slot(cover) {
             self.notify_row_cover();
         }
+    }
+
+    // Whether its album has the slot of `cover`, which it no longer has
+    // once the track was read again with another cover
+    pub(crate) fn has_cover_slot(&self, cover: &AlbumCover) -> bool {
+        self.album_cover().is_some_and(|own| own.same(cover))
     }
 
     pub(crate) fn cover_cache_file(&self) -> Option<gio::File> {

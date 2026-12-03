@@ -111,7 +111,9 @@ impl FolderWatch {
             }
         }
         debug!("Watching {} folders", monitors.len());
-        let unwatched = lacks_watches(monitors.keys());
+        // Folders that all had a watch keep it, so they're only checked
+        // again once some have none, or there are new ones
+        let unwatched = (added || self.unwatched.get()) && lacks_watches(monitors.keys());
         if unwatched {
             warn!(
                 "Some music folders can't be watched for changes: there are too few inotify watches"
@@ -176,24 +178,7 @@ fn lacks_watches<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) -> bool {
 // of the mount that `path` is on, see `mount_devices()`, if the kernel
 // tells which that is
 fn watched_as(path: &Path, devices: &HashMap<u64, u64>) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: a statx only has integers, for which zero is a value
-    let mut info: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: the path is a C string, and `info` outlives the call
-    let found = unsafe {
-        libc::statx(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            0,
-            libc::STATX_INO | libc::STATX_MNT_ID,
-            &raw mut info,
-        )
-    };
-    if found != 0 {
-        return None;
-    }
+    let info = crate::utils::statx(path, 0, libc::STATX_INO | libc::STATX_MNT_ID).ok()?;
     let device = (info.stx_mask & libc::STATX_MNT_ID != 0)
         .then(|| devices.get(&info.stx_mnt_id).copied())
         .flatten()

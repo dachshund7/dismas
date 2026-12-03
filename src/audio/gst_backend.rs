@@ -193,41 +193,45 @@ impl Gapless {
     // out. Tracks are told apart by their id, as the player makes their
     // sources again at each change to the queue, with other gains or
     // `album_order`
-    fn chain(&self) -> Vec<&TrackSource> {
-        let mut chain: Vec<&TrackSource> = Vec::new();
+    fn chain(&self) -> impl Iterator<Item = &TrackSource> {
         let slots = [&self.current, &self.advanced, &self.handed, &self.next];
-        for track in slots.into_iter().flatten().chain(&self.then) {
-            if chain.last().is_none_or(|last| last.id != track.id) {
-                chain.push(track);
-            }
-        }
-        chain
+        let mut last: Option<&str> = None;
+        slots
+            .into_iter()
+            .flatten()
+            .chain(&self.then)
+            .filter(move |track| last.replace(&track.id) != Some(&track.id))
+    }
+
+    // The chain from the track of `id` on, if it's in it. It's walked for
+    // each buffer, so it isn't collected
+    fn chain_from<'s, 'i>(
+        &'s self,
+        id: &'i str,
+    ) -> impl Iterator<Item = &'s TrackSource> + use<'s, 'i> {
+        self.chain().skip_while(move |t| t.id != id)
     }
 
     // The track that `track` goes on to in its file, if it's queued
     fn follower_of(&self, track: &TrackSource) -> Option<&TrackSource> {
-        let chain = self.chain();
-        let at = chain.iter().position(|t| t.id == track.id)?;
-        chain
-            .get(at + 1)
-            .copied()
-            .filter(|next| next.goes_on_from(chain[at]))
+        let mut chain = self.chain_from(&track.id);
+        let at = chain.next()?;
+        chain.next().filter(|next| next.goes_on_from(at))
     }
 
     // The track whose audio is at `time` in the file, from `track` on
     // through the tracks that go on from it, as a buffer can span short
     // ones
     fn reached_from(&self, track: &TrackSource, time: gst::ClockTime) -> Option<&TrackSource> {
-        let chain = self.chain();
-        let mut at = chain.iter().position(|t| t.id == track.id)?;
-        while chain[at].end.is_some_and(|end| time >= end)
-            && chain
-                .get(at + 1)
-                .is_some_and(|next| next.goes_on_from(chain[at]))
-        {
-            at += 1;
+        let mut chain = self.chain_from(&track.id);
+        let mut at = chain.next()?;
+        for next in chain {
+            if !(at.end.is_some_and(|end| time >= end) && next.goes_on_from(at)) {
+                break;
+            }
+            at = next;
         }
-        Some(chain[at])
+        Some(at)
     }
 
     // Where the run of tracks that go on from each other in their file
@@ -988,6 +992,12 @@ impl GstBackend {
             return;
         };
         debug!("Dropping the audio past the end of the track, from {position}");
+        self.seek_quietly(position);
+    }
+
+    // Seeks without the seek being reported, as to where the track starts
+    // or past the run, see `Gapless::quiet_seek`
+    fn seek_quietly(&self, position: gst::ClockTime) {
         {
             let mut gapless = self.gapless();
             gapless.quiet_seek = true;
@@ -1134,12 +1144,7 @@ impl GstBackend {
         self.gst_player.play();
         // GstPlay seeks once the track is ready to play
         if let Some(position) = position {
-            {
-                let mut gapless = self.gapless();
-                gapless.quiet_seek = true;
-                gapless.seeking = true;
-            }
-            self.gst_player.seek(position);
+            self.seek_quietly(position);
         }
     }
 

@@ -82,11 +82,7 @@ impl PlaylistStore {
             return Err(invalid_name(name));
         }
         create_in(&self.dir, name, files)?;
-        let followed = self.following(name).is_some();
-        if followed {
-            self.set_following(name, None);
-        }
-        Ok(followed)
+        Ok(self.end_following(name).is_some())
     }
 
     // Makes a saved playlist of the queue's tracks, `files`, which goes on
@@ -168,14 +164,19 @@ impl PlaylistStore {
     // stays as it is. Gives whether it was kept
     pub(crate) fn stop_keeping(&self, name: &str) -> bool {
         let mut was_kept = false;
-        let mut drop = |kept: &mut Vec<String>| {
+        let drop = |kept: &mut Vec<String>| {
             let before = kept.len();
             kept.retain(|kept| kept != name);
             was_kept |= kept.len() != before;
         };
-        kept_copies::update_kept_playlists(&self.settings, &mut drop);
-        kept_copies::update_kept_smart_playlists(&self.settings, &mut drop);
+        self.update_all_kept(drop);
         was_kept
+    }
+
+    // Changes the records of the kept copies of both kinds alike
+    fn update_all_kept(&self, mut change: impl FnMut(&mut Vec<String>)) {
+        kept_copies::update_kept_playlists(&self.settings, &mut change);
+        kept_copies::update_kept_smart_playlists(&self.settings, &mut change);
     }
 
     // Puts the tracks that moved, by the URIs they had, in their places in
@@ -250,12 +251,10 @@ impl PlaylistStore {
     // without being asked. Gives whether some were kept
     pub(crate) fn stop_keeping_all(&self) -> bool {
         let mut was_kept = false;
-        let mut clear = |kept: &mut Vec<String>| {
+        self.update_all_kept(|kept| {
             was_kept |= !kept.is_empty();
             kept.clear();
-        };
-        kept_copies::update_kept_playlists(&self.settings, &mut clear);
-        kept_copies::update_kept_smart_playlists(&self.settings, &mut clear);
+        });
         kept_copies::store_export_folder(&self.settings, None);
         was_kept
     }
@@ -308,28 +307,20 @@ impl PlaylistStore {
     // the new name, if it was, unless that's the name of another kept copy,
     // on drives that ignore case too. Then it's no longer kept, as it can't
     // follow the playlist, and the copy goes, see `KeptRename::Collided`
-    pub(crate) fn rename_kept(&self, name: &str, new_name: &str) -> KeptRename {
-        let kept = kept_copies::kept_playlists(&self.settings);
-        let kept_smart = kept_copies::kept_smart_playlists(&self.settings);
-        let is_kept = !name.is_empty() && kept.iter().any(|kept| kept == name)
-            || kept_smart.iter().any(|kept| kept == name);
-        if !is_kept {
+    fn rename_kept(&self, name: &str, new_name: &str) -> KeptRename {
+        if !kept_copies::is_kept(&self.settings, name) {
             return KeptRename::NotKept;
         }
-        let all: Vec<String> = kept.into_iter().chain(kept_smart).collect();
+        let all = kept_copies::all_kept(&self.settings);
         if let Some(other) = kept_copies::colliding_copy(&all, name, new_name) {
-            let drop = |kept: &mut Vec<String>| kept.retain(|kept| kept != name);
-            kept_copies::update_kept_playlists(&self.settings, drop);
-            kept_copies::update_kept_smart_playlists(&self.settings, drop);
+            self.stop_keeping(name);
             return KeptRename::Collided { other };
         }
-        let rename = |kept: &mut Vec<String>| {
+        self.update_all_kept(|kept| {
             if let Some(kept) = kept.iter_mut().find(|kept| *kept == name) {
                 *kept = new_name.to_string();
             }
-        };
-        kept_copies::update_kept_playlists(&self.settings, rename);
-        kept_copies::update_kept_smart_playlists(&self.settings, rename);
+        });
         KeptRename::Renamed
     }
 
@@ -375,7 +366,8 @@ impl PlaylistStore {
     // the Undo, see `put_back_queue()`: its tracks, from its file, which
     // also has those that couldn't be read, or from `loaded` if it can't
     // be read; its order from before a shuffle, the marks of the tracks
-    // its smart playlists put in, and where playback was in it
+    // its smart playlists put in, whether it followed something, readable
+    // by this version or not, and where playback was in it
     pub(crate) fn replaced_queue(
         &self,
         loaded: impl FnOnce() -> Option<Vec<gio::File>>,
@@ -384,6 +376,7 @@ impl PlaylistStore {
             files: load_in(&self.dir, "").or_else(loaded).unwrap_or_default(),
             unshuffled: load_unshuffled_in(&self.dir, ""),
             picks: load_picked_in(&self.dir),
+            followed: self.followings().has(""),
             point: ResumePoint::load(&self.settings, ""),
         }
     }
@@ -392,14 +385,14 @@ impl PlaylistStore {
     // it followed since ended, see `end_following()`: its order from
     // before a shuffle first, so that a crash in between can't lose it,
     // then its file, then where playback was in it, then, if it followed
-    // something, `followed`, the marks of its tracks. The window puts back
+    // something, the marks of its tracks. The window puts back
     // what it followed after them: a crash in between leaves marks without
     // a following, which the next start drops, rather than a following
     // whose tracks lost theirs. One that doesn't hold as it's put back, as
     // when its rule changed meanwhile, drops them as it ends. One that this
     // version can't read, as a newer Dismas started, was kept all along,
     // see `end_following()`, and gets them back too
-    pub(crate) fn put_back_queue(&self, queue: &QueueFiles, followed: bool) {
+    pub(crate) fn put_back_queue(&self, queue: &QueueFiles) {
         match &queue.unshuffled {
             Some(files) => {
                 if let Err(e) = save_unshuffled_in(&self.dir, "", files) {
@@ -413,16 +406,9 @@ impl PlaylistStore {
             Some(point) => points.set("", point.clone()),
             None => points.remove(""),
         });
-        if followed || self.follows_unread("") {
+        if queue.followed {
             save_picked_in(&self.dir, &queue.picks);
         }
-    }
-
-    // Whether a playlist, empty for the queue, follows something that this
-    // version can't read
-    fn follows_unread(&self, name: &str) -> bool {
-        let followings = self.followings();
-        followings.has(name) && followings.get(name).is_none()
     }
 
     // Where playback was in a playlist, empty for the queue
@@ -478,6 +464,11 @@ impl PlaylistStore {
     // The marks of the queue's tracks that its smart playlists put in,
     // none when nothing keeps them
     pub(crate) fn picks(&self) -> Vec<Pick> {
+        // Only those of a following, readable by this version or not: the
+        // others are left by a crash, see `tidy_picks()`
+        if !self.followings().has("") {
+            return Vec::new();
+        }
         load_picked_in(&self.dir)
     }
 
@@ -545,7 +536,7 @@ impl PlaylistStore {
     }
 
     // Changes what the playlists follow, and keeps it, unless it's the same
-    pub(crate) fn update_followings(&self, change: impl FnOnce(&mut Followings)) {
+    fn update_followings(&self, change: impl FnOnce(&mut Followings)) {
         let mut followings = self.followings();
         let before = followings.variant();
         change(&mut followings);
@@ -619,6 +610,8 @@ pub(crate) struct QueueFiles {
     pub(crate) unshuffled: Option<Vec<gio::File>>,
     // The tracks that the smart playlists put in, while it followed one
     pub(crate) picks: Vec<Pick>,
+    // Whether it followed something, see `PlaylistStore::put_back_queue()`
+    pub(crate) followed: bool,
     pub(crate) point: Option<ResumePoint>,
 }
 
@@ -797,7 +790,7 @@ mod tests {
         save_in(&store.dir, "", &files(&["x"]));
         assert_eq!(store.end_following(""), None);
 
-        store.put_back_queue(&replaced, false);
+        store.put_back_queue(&replaced);
         assert!(store.followings().has(""));
         assert_eq!(
             picks(&store),
@@ -1316,7 +1309,7 @@ mod tests {
         drop_unshuffled_in(&store.dir, "");
         ResumePoints::update(&store.settings, |points| points.remove(""));
 
-        store.put_back_queue(&replaced, true);
+        store.put_back_queue(&replaced);
         assert_eq!(
             uris(&load_in(&store.dir, "").unwrap()),
             uris(&files(&["a", "b"]))
@@ -1349,7 +1342,7 @@ mod tests {
         ResumePoints::update(&store.settings, |points| {
             points.set("", point("file:///b"));
         });
-        store.put_back_queue(&replaced, false);
+        store.put_back_queue(&replaced);
         assert_eq!(
             uris(&load_in(&store.dir, "").unwrap()),
             uris(&files(&["a"]))

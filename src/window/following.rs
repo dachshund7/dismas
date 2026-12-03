@@ -475,9 +475,6 @@ impl Window {
             return;
         }
         let following = self.following();
-        if following.is_none() && !self.playlists().followings().has("") {
-            return;
-        }
         let followed = following.as_ref().map(|following| following.name.as_str());
         let picked: Vec<(String, String)> = self
             .playlists()

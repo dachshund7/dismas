@@ -116,12 +116,6 @@ pub(crate) fn rename_without_replacing(
     from: &std::path::Path,
     to: &std::path::Path,
 ) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let c_path = |path: &std::path::Path| {
-        std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-    };
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);
     // SAFETY: both paths are C strings that outlive the call
     let result = unsafe {
@@ -147,6 +141,45 @@ pub(crate) fn rename_without_replacing(
         return rename_after_looking(from, to);
     }
     Err(error)
+}
+
+#[cfg(target_os = "linux")]
+fn c_path(path: &std::path::Path) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+}
+
+// Reads a file's status with `statx`, by the system call itself rather
+// than libc's wrapper, which older glibcs and musl lack. Where there's no
+// such call, as on Linux before 4.11, it fails with ENOSYS, and with EPERM
+// from a seccomp filter that doesn't know it, as in some containers
+#[cfg(target_os = "linux")]
+pub(crate) fn statx(
+    path: &std::path::Path,
+    flags: libc::c_int,
+    mask: libc::c_uint,
+) -> std::io::Result<libc::statx> {
+    let c_path = c_path(path)?;
+    // SAFETY: statx is a C struct of integers, for which zeroes are a value
+    let mut buf: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is a C string that outlives the call, and the buffer
+    // is a statx, which the call fills in
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            flags,
+            mask,
+            &raw mut buf,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(buf)
 }
 
 #[cfg(not(target_os = "linux"))]

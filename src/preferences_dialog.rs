@@ -717,11 +717,7 @@ impl PreferencesDialog {
                 self.toast(&i18n("The folder is already left out"));
                 return;
             }
-            // The folders in it go, as it has them
-            folder
-                .excluded
-                .retain(|other| !other.starts_with(&relative));
-            folder.excluded.push(relative);
+            library::leave_out_as(&mut folder, Path::new(""), &[relative]);
         }
         self.fill_exclusions(item, row, leave_out);
         self.update_folder_subtitle(item, row);

@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{ErrorCode, OpenFlags, Row, types::ValueRef};
+use rusqlite::{ErrorCode, OpenFlags, Params, Row, types::ValueRef};
 
 use super::*;
 
@@ -271,23 +271,24 @@ fn carry(from: &Connection, to: &Connection) -> rusqlite::Result<Salvage> {
         last_arrival
     };
 
-    let mut insert = to.prepare(
+    salvage.seen_files = insert_all(
+        to,
         "INSERT OR IGNORE INTO seen_files (path, inode, created, mtime, size, added, arrival)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        seen.iter().map(|row| {
+            // A number the library hadn't given yet would come back
+            let arrival = row.arrival.filter(|arrival| *arrival <= last_arrival);
+            (
+                &row.path,
+                row.inode,
+                row.created,
+                row.mtime,
+                row.size,
+                row.added,
+                arrival,
+            )
+        }),
     )?;
-    for row in &seen {
-        // A number the library hadn't given yet would come back
-        let arrival = row.arrival.filter(|arrival| *arrival <= last_arrival);
-        salvage.seen_files += insert.execute(params![
-            row.path,
-            row.inode,
-            row.created,
-            row.mtime,
-            row.size,
-            row.added,
-            arrival
-        ])?;
-    }
 
     let (covers, _) = read_rows(
         from,
@@ -296,12 +297,13 @@ fn carry(from: &Connection, to: &Connection) -> rusqlite::Result<Salvage> {
         "album_id, path, cover_files",
         |row| Some((text(row, 1)?, text_or_null(row, 2)?, text_or_null(row, 3)?)),
     )?;
-    let mut insert = to.prepare(
+    salvage.covers = insert_all(
+        to,
         "INSERT OR IGNORE INTO covers (album_id, path, cover_files) VALUES (?1, ?2, ?3)",
+        covers
+            .values()
+            .map(|(album_id, cover, cover_files)| (album_id, cover, cover_files)),
     )?;
-    for (album_id, cover, cover_files) in covers.values() {
-        salvage.covers += insert.execute(params![album_id, cover, cover_files])?;
-    }
 
     let (added, _) = read_rows(
         from,
@@ -326,11 +328,11 @@ fn carry(from: &Connection, to: &Connection) -> rusqlite::Result<Salvage> {
             added_times.entry(file).or_insert(added);
         }
     }
-    let mut insert =
-        to.prepare("INSERT OR IGNORE INTO added_times (file, added) VALUES (?1, ?2)")?;
-    for (file, added) in &added_times {
-        salvage.added_times += insert.execute(params![file, added])?;
-    }
+    salvage.added_times = insert_all(
+        to,
+        "INSERT OR IGNORE INTO added_times (file, added) VALUES (?1, ?2)",
+        &added_times,
+    )?;
 
     let (read_folders, _) = read_rows(
         from,
@@ -339,11 +341,27 @@ fn carry(from: &Connection, to: &Connection) -> rusqlite::Result<Salvage> {
         "path",
         |row| blob(row, 1),
     )?;
-    let mut insert = to.prepare("INSERT OR IGNORE INTO read_folders (path) VALUES (?1)")?;
-    for path in read_folders.values() {
-        salvage.read_folders += insert.execute([path])?;
-    }
+    salvage.read_folders = insert_all(
+        to,
+        "INSERT OR IGNORE INTO read_folders (path) VALUES (?1)",
+        read_folders.values().map(|path| (path,)),
+    )?;
     Ok(salvage)
+}
+
+// Inserts the rows with a statement that ignores those already there, and
+// gives how many went in
+fn insert_all<P: Params>(
+    to: &Connection,
+    sql: &str,
+    rows: impl IntoIterator<Item = P>,
+) -> rusqlite::Result<usize> {
+    let mut insert = to.prepare(sql)?;
+    let mut inserted = 0;
+    for row in rows {
+        inserted += insert.execute(row)?;
+    }
+    Ok(inserted)
 }
 
 // The id of the library, when its last scan started, and its last arrival
@@ -358,8 +376,16 @@ fn read_state(conn: &Connection) -> rusqlite::Result<Option<(String, Option<i64>
         },
     );
     match state {
-        Ok(state) => Ok(state),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        state => Ok(tolerated(state)?.flatten()),
+    }
+}
+
+// What a statement gave, or None if it failed as the library is damaged or
+// lacks a table, column or index, see `is_older_schema()`
+fn tolerated<T>(result: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
         Err(e) if is_damage(&e) || is_older_schema(&e) => Ok(None),
         Err(e) => Err(e),
     }
@@ -443,10 +469,8 @@ fn read_rows<T>(
         return Ok((rows, count));
     };
     let sql = format!("SELECT rowid, {columns} FROM {table} WHERE rowid BETWEEN ?1 AND ?2");
-    let mut stmt = match conn.prepare(&sql) {
-        Ok(stmt) => stmt,
-        Err(e) if is_damage(&e) || is_older_schema(&e) => return Ok((rows, count)),
-        Err(e) => return Err(e),
+    let Some(mut stmt) = tolerated(conn.prepare(&sql))? else {
+        return Ok((rows, count));
     };
     let last = last.min(MAX_ROWID);
     let mut ranges: Vec<(i64, i64)> = (1..=last)
@@ -493,20 +517,16 @@ fn bounds(
     let sources = indexes.iter().map(|index| format!(" INDEXED BY {index}"));
     for source in sources.chain([String::new()]) {
         let sql = format!("SELECT max(rowid), count(*) FROM {table}{source}");
-        match conn.query_row(&sql, [], |row| {
+        let bounds = conn.query_row(&sql, [], |row| {
             Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?))
-        }) {
-            Ok((last, count)) => return Ok((last, usize::try_from(count).ok())),
-            Err(e) if is_damage(&e) || is_older_schema(&e) => (),
-            Err(e) => return Err(e),
+        });
+        if let Some((last, count)) = tolerated(bounds)? {
+            return Ok((last, usize::try_from(count).ok()));
         }
     }
     let sql = format!("SELECT max(rowid) FROM {table}");
-    match conn.query_row(&sql, [], |row| row.get::<_, Option<i64>>(0)) {
-        Ok(last) => Ok((last, None)),
-        Err(e) if is_damage(&e) || is_older_schema(&e) => Ok((None, None)),
-        Err(e) => Err(e),
-    }
+    let last = conn.query_row(&sql, [], |row| row.get::<_, Option<i64>>(0));
+    Ok((tolerated(last)?.flatten(), None))
 }
 
 // Whether a statement failed as the library, made by an older version,
@@ -528,10 +548,8 @@ fn read_index<T>(
     convert: impl Fn(&Row) -> Option<T>,
 ) -> rusqlite::Result<HashMap<i64, T>> {
     let mut values = HashMap::new();
-    let mut stmt = match conn.prepare(sql) {
-        Ok(stmt) => stmt,
-        Err(e) if is_damage(&e) || is_older_schema(&e) => return Ok(values),
-        Err(e) => return Err(e),
+    let Some(mut stmt) = tolerated(conn.prepare(sql))? else {
+        return Ok(values);
     };
     let mut rows = match stmt.query([]) {
         Ok(rows) => rows,

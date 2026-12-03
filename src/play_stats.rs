@@ -759,11 +759,8 @@ pub(crate) fn set_favorite_work(key: &str, favorite: bool) {
 pub(crate) fn unset_favorite_works(keys: &[String]) {
     let result = with_connection(|conn| {
         let tx = conn.transaction()?;
-        {
-            let mut delete = tx.prepare("DELETE FROM favorite_works WHERE key = ?1")?;
-            for key in keys {
-                delete.execute([key])?;
-            }
+        for key in keys {
+            set_work(&tx, key, false, 0)?;
         }
         tx.commit()
     });
@@ -775,12 +772,11 @@ pub(crate) fn unset_favorite_works(keys: &[String]) {
 // Marking one again keeps its place in the list, as for the tracks
 fn set_work(conn: &Connection, key: &str, favorite: bool, added: i64) -> rusqlite::Result<usize> {
     if favorite {
-        conn.execute(
-            "INSERT OR IGNORE INTO favorite_works (key, added) VALUES (?1, ?2)",
-            params![key, added],
-        )
+        conn.prepare_cached("INSERT OR IGNORE INTO favorite_works (key, added) VALUES (?1, ?2)")?
+            .execute(params![key, added])
     } else {
-        conn.execute("DELETE FROM favorite_works WHERE key = ?1", [key])
+        conn.prepare_cached("DELETE FROM favorite_works WHERE key = ?1")?
+            .execute([key])
     }
 }
 

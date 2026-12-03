@@ -459,8 +459,7 @@ impl Window {
         // the queue's are put back with its file, see
         // `PlaylistStore::put_back_queue()`
         self.stop_following();
-        self.playlists()
-            .put_back_queue(&replaced.queue, replaced.following.is_some());
+        self.playlists().put_back_queue(&replaced.queue);
         // Then what it followed, which takes in what came while the toast
         // was up, once the queue is loaded again, or into its file. The
         // load marks the tracks it put in again, unless it stopped as it
@@ -1132,6 +1131,7 @@ mod tests {
                 files: files(queue),
                 unshuffled: None,
                 picks: Vec::new(),
+                followed: false,
                 point: None,
             },
             following: None,

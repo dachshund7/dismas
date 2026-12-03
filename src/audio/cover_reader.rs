@@ -283,6 +283,18 @@ struct PlayerWait {
     track: glib::WeakRef<Track>,
 }
 
+impl Waiting {
+    // Its jobs are dropped, and it waits for a row to ask for it again,
+    // with new ones that try each file once more
+    fn rearm(&mut self) {
+        self.wanted.store(false, Ordering::Relaxed);
+        self.wanted = Arc::new(AtomicBool::new(true));
+        self.failed.clear();
+        self.asked = false;
+        self.player = None;
+    }
+}
+
 type Listener = Rc<dyn Fn(&CoverRead)>;
 
 // The main thread's side of the reader, which tracks aren't `Send` for:
@@ -416,9 +428,7 @@ impl Covers {
             entry.remove().wanted.store(false, Ordering::Relaxed);
         } else if !waits.asked {
             // Asked when one of the rows is drawn
-            waits.wanted.store(false, Ordering::Relaxed);
-            waits.wanted = Arc::new(AtomicBool::new(true));
-            waits.failed.clear();
+            waits.rearm();
         }
     }
 
@@ -438,69 +448,67 @@ impl Covers {
 
     fn read(self: &Rc<Self>, mut read: CoverRead) {
         let mut waiting = self.waiting.borrow_mut();
-        if let Entry::Occupied(mut entry) = waiting.entry(read.cover.id()) {
-            if read.cover.known().is_some() {
-                let tracks = entry.remove().tracks;
-                drop(waiting);
-                for track in tracks.iter().filter_map(glib::WeakRef::upgrade) {
-                    track.cover_read(&read.cover);
-                }
-            } else {
-                // From the file of another track that waits for it, once
-                // each, as that file can still be there, before the rows'
-                // covers if the player waits for it too, whose track is
-                // tried first. A read from before the tracks bound now
-                // asked doesn't make them ask
-                let entry = entry.get_mut();
-                if !entry.asked && entry.player.is_none() {
-                    drop(waiting);
-                    self.tell(&read);
-                    return;
-                }
-                entry.failed.push(read.path.clone());
-                let retry = entry
-                    .player
-                    .iter()
-                    .map(|player| &player.track)
-                    .chain(&entry.tracks)
-                    .filter_map(glib::WeakRef::upgrade)
-                    .filter(|track| track.album_cover().is_some_and(|c| c.same(&entry.cover)))
-                    .filter_map(|track| track.audio_file().path())
-                    .find(|path| !entry.failed.contains(path));
-                let (cover, player, wanted) = (
-                    entry.cover.clone(),
-                    entry.player.as_ref().map(|player| player.ask.clone()),
-                    entry.wanted.clone(),
-                );
-                if let Some(path) = retry {
-                    drop(waiting);
-                    // The player's ask isn't answered yet
-                    read.now = false;
-                    self.reader().want(cover, path, wanted, player.as_ref());
-                } else {
-                    // Asked again when a row shows one of them again, and
-                    // its tracks are still told if another reads it; the
-                    // player's ask is answered, even if a row's job read it
-                    wanted.store(false, Ordering::Relaxed);
-                    entry.tracks.retain(|track| {
-                        track.upgrade().is_some_and(|track| {
-                            track.album_cover().is_some_and(|c| c.same(&cover))
-                        })
-                    });
-                    if entry.tracks.is_empty() {
-                        waiting.remove(&cover.id());
-                    } else {
-                        entry.asked = false;
-                        entry.player = None;
-                        entry.failed.clear();
-                        entry.wanted = Arc::new(AtomicBool::new(true));
-                    }
-                    drop(waiting);
-                    read.now |= player.is_some();
-                }
-            }
-        } else {
+        let Entry::Occupied(mut entry) = waiting.entry(read.cover.id()) else {
             drop(waiting);
+            self.tell(&read);
+            return;
+        };
+        if read.cover.known().is_some() {
+            let tracks = entry.remove().tracks;
+            drop(waiting);
+            for track in tracks.iter().filter_map(glib::WeakRef::upgrade) {
+                track.cover_read(&read.cover);
+            }
+            self.tell(&read);
+            return;
+        }
+        // From the file of another track that waits for it, once each, as
+        // that file can still be there, before the rows' covers if the
+        // player waits for it too, whose track is tried first. A read from
+        // before the tracks bound now asked doesn't make them ask
+        let entry = entry.get_mut();
+        if !entry.asked && entry.player.is_none() {
+            drop(waiting);
+            self.tell(&read);
+            return;
+        }
+        entry.failed.push(read.path.clone());
+        let retry = entry
+            .player
+            .iter()
+            .map(|player| &player.track)
+            .chain(&entry.tracks)
+            .filter_map(glib::WeakRef::upgrade)
+            .filter(|track| track.has_cover_slot(&entry.cover))
+            .filter_map(|track| track.audio_file().path())
+            .find(|path| !entry.failed.contains(path));
+        let (cover, player, wanted) = (
+            entry.cover.clone(),
+            entry.player.as_ref().map(|player| player.ask.clone()),
+            entry.wanted.clone(),
+        );
+        if let Some(path) = retry {
+            drop(waiting);
+            // The player's ask isn't answered yet
+            read.now = false;
+            self.reader().want(cover, path, wanted, player.as_ref());
+        } else {
+            // Asked again when a row shows one of them again, and its
+            // tracks are still told if another reads it; the player's ask
+            // is answered, even if a row's job read it
+            wanted.store(false, Ordering::Relaxed);
+            entry.tracks.retain(|track| {
+                track
+                    .upgrade()
+                    .is_some_and(|track| track.has_cover_slot(&cover))
+            });
+            if entry.tracks.is_empty() {
+                waiting.remove(&cover.id());
+            } else {
+                entry.rearm();
+            }
+            drop(waiting);
+            read.now |= player.is_some();
         }
         self.tell(&read);
     }
