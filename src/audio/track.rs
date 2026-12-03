@@ -40,7 +40,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     audio::{
         cover_cache::{AlbumCover, CoverCache, CoverInfo},
-        cover_reader,
+        cover_reader::{self, PlayerAsk},
     },
     cue_sheet::{self, Claims, CueTrack, SplitSheet},
     i18n::{i18n, i18n_f},
@@ -859,7 +859,7 @@ impl Track {
             self.watch();
         }
         if imp.row_asked.get() && self.cover_known().is_none() {
-            self.ask_cover(false);
+            self.ask_cover(None);
         }
 
         // A track found where it moved has another file
@@ -988,24 +988,29 @@ impl Track {
     pub(crate) fn want_cover(&self) {
         self.imp().row_asked.set(true);
         if self.cover_known().is_none() {
-            self.ask_cover(false);
+            self.ask_cover(None);
         }
     }
 
     // Asks for the cover of the player's track, before the rows' covers,
     // and with the large texture, which is read again for an album that's
     // read already, see `AudioPlayer::show_cover()`
-    pub(crate) fn want_cover_now(&self) {
-        self.ask_cover(true);
+    pub(crate) fn want_cover_now(&self, ask: &PlayerAsk) {
+        self.ask_cover(Some(ask));
     }
 
-    fn ask_cover(&self, now: bool) {
+    fn ask_cover(&self, player: Option<&PlayerAsk>) {
         let Some(cover) = self.album_cover() else {
             return;
         };
         if let Some(path) = self.audio_file().path() {
-            cover_reader::want(self, cover, path, now);
+            cover_reader::want(self, cover, path, player);
         }
+    }
+
+    // Whether a row is bound to the track
+    pub(crate) fn has_rows(&self) -> bool {
+        self.imp().rows.get() > 0
     }
 
     // Tells the track once its cover is read, for a row bound to it that

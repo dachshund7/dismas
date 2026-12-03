@@ -22,7 +22,7 @@ use crate::{
         Controller, GstBackend, InhibitController, MprisController, PlayerState, Queue, RemovedRun,
         SleepTimer, Track, TrackSource, WaveformGenerator,
         cover_cache::{AlbumCover, CoverInfo},
-        cover_reader::{self, CoverRead},
+        cover_reader::{self, CoverRead, PlayerAsk},
         is_muted, same_volume,
     },
     play_stats::{self, Listen, ListenTracker},
@@ -419,6 +419,8 @@ pub(crate) struct AudioPlayer {
     // The next track's album, whose cover is read ahead with its large
     // texture, which is none until it's read
     next_cover: RefCell<Option<(AlbumCover, Option<gdk::Texture>)>>,
+    // The asks for the covers of those two, see `take_back_cover_asks()`
+    cover_asks: RefCell<Vec<(AlbumCover, PlayerAsk)>>,
 }
 
 // The colors of an album's cover, once it's read
@@ -504,12 +506,14 @@ impl AudioPlayer {
             shown_cover: RefCell::default(),
             cover_pending: Cell::new(false),
             next_cover: RefCell::default(),
+            cover_asks: RefCell::default(),
         });
 
         let player = Rc::downgrade(&res);
         cover_reader::connect_read(move |read| {
             if let Some(player) = player.upgrade() {
                 player.cover_read(read);
+                player.take_back_cover_asks();
             }
         });
 
@@ -620,6 +624,7 @@ impl AudioPlayer {
         }
         self.backend.set_upcoming(next, then);
         self.read_next_cover(next_pos.and_then(|pos| self.queue.track_at(pos)));
+        self.take_back_cover_asks();
     }
 
     // Shows the cover of the player's track. The large texture isn't kept
@@ -633,6 +638,7 @@ impl AudioPlayer {
             self.shown_cover.take();
             self.cover_pending.set(false);
             self.state.set_cover(None, None);
+            self.take_back_cover_asks();
             return;
         };
         let shown = self
@@ -669,8 +675,9 @@ impl AudioPlayer {
             .and_then(|pos| self.queue.track_at(pos));
         self.read_next_cover(next);
         if ask {
-            track.want_cover_now();
+            self.ask_cover(track, &cover);
         }
+        self.take_back_cover_asks();
     }
 
     // Reads the next track's cover ahead, with its large texture, when its
@@ -707,8 +714,45 @@ impl AudioPlayer {
         if shown || asked || cover.known() == Some(false) {
             return;
         }
-        self.next_cover.replace(Some((cover, None)));
-        track.want_cover_now();
+        self.next_cover.replace(Some((cover.clone(), None)));
+        self.ask_cover(&track, &cover);
+    }
+
+    fn ask_cover(&self, track: &Track, cover: &AlbumCover) {
+        let ask = PlayerAsk::new();
+        self.cover_asks
+            .borrow_mut()
+            .push((cover.clone(), ask.clone()));
+        track.want_cover_now(&ask);
+    }
+
+    // Takes back the asks for the covers the player doesn't wait for
+    // anymore, as when Next is held down: those of the tracks it went past
+    // would otherwise each be read before the rows' covers, and the one it
+    // stops at after them
+    fn take_back_cover_asks(&self) {
+        let shown = self
+            .shown_cover
+            .borrow()
+            .clone()
+            .filter(|_| self.cover_pending.get());
+        let next = self
+            .next_cover
+            .borrow()
+            .as_ref()
+            .filter(|(_, texture)| texture.is_none())
+            .map(|(cover, _)| cover.clone());
+        let waits =
+            |cover: &AlbumCover| [&shown, &next].into_iter().flatten().any(|c| c.same(cover));
+        let (kept, gone): (Vec<_>, Vec<_>) = self
+            .cover_asks
+            .take()
+            .into_iter()
+            .partition(|(cover, _)| waits(cover));
+        self.cover_asks.replace(kept);
+        for (cover, ask) in gone {
+            cover_reader::take_back(&cover, &ask);
+        }
     }
 
     // A cover was read, which can be the player's or the next track's. A
