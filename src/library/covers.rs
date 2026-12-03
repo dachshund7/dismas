@@ -58,6 +58,10 @@ struct CoverJob {
     // thumbnail, "" when there are none
     cover_files: String,
     listed: Listed,
+    // Whether its row is made again only as its tracks changed, which the
+    // next scan doesn't know: if it can't be written, the row goes, see
+    // `Made::Unsaved`
+    for_tracks: bool,
 }
 
 // Creates the thumbnails of the albums that don't have one yet, or whose
@@ -140,13 +144,12 @@ pub(super) fn update_covers(
         // is tried again, as it was before keys were kept; the thumbnail is
         // made from the first track
         let retried = has_row && cover.is_none() && !first_files.is_empty();
-        if !has_row
+        let made_again = !has_row
             || update == ThumbnailUpdate::Remake
             || removed
             || listed != Listed::No
-            || retried
-            || stale_albums.contains(&id)
-        {
+            || retried;
+        if made_again || stale_albums.contains(&id) {
             // A track that's gone since the scan would leave its album
             // without a cover for good
             if cue_sheet::real_path(&first_track).is_file() {
@@ -156,6 +159,7 @@ pub(super) fn update_covers(
                     larger: None,
                     cover_files,
                     listed,
+                    for_tracks: !made_again,
                 });
             }
         } else if let (ThumbnailUpdate::Shrink(size), Some(cover)) = (update, cover) {
@@ -165,6 +169,7 @@ pub(super) fn update_covers(
                 larger: Some((PathBuf::from(cover), size)),
                 cover_files,
                 listed: Listed::No,
+                for_tracks: false,
             });
         } else if has_row && kept_files.is_none() {
             unknown.push((id, cover_files));
@@ -183,6 +188,7 @@ pub(super) fn update_covers(
         let mut upsert = tx.prepare(
             "INSERT OR REPLACE INTO covers (album_id, path, cover_files) VALUES (?1, ?2, ?3)",
         )?;
+        let mut delete = tx.prepare("DELETE FROM covers WHERE album_id = ?1")?;
         let total = missing.len();
         if total > 0 {
             let _ = sender.try_send(ScanEvent::Covers(0, total));
@@ -231,8 +237,16 @@ pub(super) fn update_covers(
                 // A thumbnail that couldn't be made smaller is kept as it is
                 Made::NoCover => job.larger.as_ref().map(|(thumbnail, _)| thumbnail.clone()),
                 // The album's row stays as it was, or missing, so that the
-                // next scan makes it again
-                Made::Unsaved => return Ok(()),
+                // next scan makes it again. One made again as its tracks
+                // changed would stay as it was for good, with the cover
+                // from before, as the next scan finds the tracks unchanged:
+                // it goes, as for an album new to the library
+                Made::Unsaved => {
+                    if job.for_tracks {
+                        delete.execute([&job.id])?;
+                    }
+                    return Ok(());
+                }
             };
             let cover = cover.map(|path| path.to_string_lossy().to_string());
             upsert.execute(params![job.id, cover, job.cover_files])?;

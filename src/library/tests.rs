@@ -1288,6 +1288,82 @@ fn a_thumbnail_that_could_not_be_written_is_made_at_the_next_scan() {
     assert!(after.iter().all(Option::is_some), "{after:?}");
 }
 
+// A thumbnail made again as an album's tracks changed, as when the cover in
+// their tags was replaced, that couldn't be written left the album's row
+// with the cover from before, which the next scan kept, as it found the
+// tracks unchanged
+#[test]
+fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
+    use lofty::{
+        id3::v2::Id3v2Tag,
+        picture::{MimeType, Picture, PictureType},
+        tag::Accessor,
+    };
+    use rusqlite::OptionalExtension;
+
+    use crate::utils::{write_test_id3v2, write_test_wav};
+
+    let music = test_dir("unwritten-changed-cover");
+    let covers = test_dir("unwritten-changed-cover-thumbnails");
+    let track = music.join("1.wav");
+    write_test_wav(&track, 1);
+    let tag_with = |image: image::DynamicImage| {
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut tag = Id3v2Tag::new();
+        tag.set_album("Album".into());
+        tag.set_artist("Artist".into());
+        tag.insert_picture(
+            Picture::unchecked(png)
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
+        write_test_id3v2(&track, &tag, false);
+    };
+    let sizes = ThumbnailSizes {
+        wanted: 240,
+        scale_2: 480,
+    };
+    let (sender, _receiver) = async_channel::unbounded();
+    let roots = roots_of(&[&music]);
+    let scan = |conn: &mut rusqlite::Connection| {
+        let (_, stale) = scan_roots(conn, &roots, &sender).unwrap();
+        super::update_covers(conn, &covers, &stale, &[], sizes, &sender)
+            .unwrap()
+            .count
+    };
+    let thumbnail = |conn: &rusqlite::Connection| -> Option<(String, Option<String>)> {
+        conn.query_row("SELECT album_id, path FROM covers", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()
+        .unwrap()
+    };
+    let mut conn = test_db();
+
+    // Opaque, and then not, so that the new thumbnail has a name of its
+    // own, where a folder can be in the way
+    tag_with(image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0])).into());
+    assert_eq!(scan(&mut conn), 1);
+    let (id, _) = thumbnail(&conn).unwrap();
+    tag_with(image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 128])).into());
+    let blocked = covers.join(thumbnail_name(&id, 240, true));
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(scan(&mut conn), 0);
+    let unwritten = thumbnail(&conn);
+
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(scan(&mut conn), 1);
+    let after = thumbnail(&conn);
+    std::fs::remove_dir_all(&music).unwrap();
+    std::fs::remove_dir_all(&covers).unwrap();
+    assert_eq!(unwritten, None);
+    assert_eq!(after, Some((id, Some(blocked.to_string_lossy().into()))));
+}
+
 // A cover file added next to the tracks of an album makes the scan list
 // all its tracks, so that the queue looks for their cover again, once,
 // even when it can't be read. An album that's new to the library with a
