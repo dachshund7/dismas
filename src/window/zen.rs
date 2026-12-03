@@ -82,9 +82,7 @@ impl Window {
         ));
         self.add_controller(tap.clone());
 
-        for widget in
-            std::iter::once(imp.player_header_bar.get().upcast()).chain(imp.main_box.controls())
-        {
+        for widget in self.fading_controls() {
             self.block_while_faded(&widget, &tap);
         }
 
@@ -223,6 +221,34 @@ impl Window {
         self.imp().main_box.zen_progress() >= 1.0
     }
 
+    // The controls that fade out in zen mode
+    fn fading_controls(&self) -> impl Iterator<Item = gtk::Widget> {
+        let imp = self.imp();
+        std::iter::once(imp.player_header_bar.get().upcast()).chain(imp.main_box.controls())
+    }
+
+    // The tooltip of a control the pointer rests on as it fades out would
+    // stay over the cover, as GTK hides it once the pointer leaves the
+    // control, which a fade isn't. The controls let the pointer through for
+    // as long as GTK looks again at what's under it, which then isn't
+    // them; they take it again after, see `block_while_faded()`
+    fn hide_faded_tooltip(&self) {
+        let controls: Vec<(gtk::Widget, bool)> = self
+            .fading_controls()
+            .map(|widget| {
+                let can_target = widget.can_target();
+                (widget, can_target)
+            })
+            .collect();
+        for (widget, _) in &controls {
+            widget.set_can_target(false);
+        }
+        self.trigger_tooltip_query();
+        for (widget, can_target) in &controls {
+            widget.set_can_target(*can_target);
+        }
+    }
+
     // Whether the controls can fade out, on the player without the playlist:
     // in fullscreen, without a menu or a dialog open, and otherwise in zen
     // mode, with the pointer elsewhere
@@ -332,8 +358,12 @@ impl Window {
 
     fn set_zen_progress(&self, progress: f64) {
         let imp = self.imp();
+        let faded = self.controls_faded_out();
         imp.main_box.set_zen_progress(progress);
         imp.player_header_bar.set_opacity(1.0 - progress);
+        if !faded && self.controls_faded_out() {
+            self.hide_faded_tooltip();
+        }
 
         // In fullscreen, the pointer hides once the controls are gone
         let hide = progress >= 1.0 && self.is_fullscreen();
