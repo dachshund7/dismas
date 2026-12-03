@@ -575,7 +575,7 @@ fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, Proble
         return Err(ProblemKind::CantCompare(Field::Catalogue));
     }
     if let Some((from, until)) = value.split_once("..") {
-        let from = catalogue::catalogue_numbers(from)
+        let from = catalogue::typed_catalogue_numbers(from)
             .into_iter()
             .next()
             .ok_or_else(error)?;
@@ -591,7 +591,7 @@ fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, Proble
             number: CatalogueNumberTest::Range(lo, hi),
         }));
     }
-    if let Some(number) = catalogue::catalogue_numbers(value).into_iter().next() {
+    if let Some(number) = catalogue::typed_catalogue_numbers(value).into_iter().next() {
         // Folded, as the fields keep the numbers, with the kinds of dashes
         // made one: "BWV 1001–1006" with an en dash
         let order = number
@@ -793,6 +793,14 @@ mod tests {
         assert!(test("bwv1046..1051").matches("bwv 1050"));
         assert!(!test("bwv1046..1051").matches("bwv 1052"));
         assert!(test("bwv1046..").matches("bwv 1080"));
+        // Hoboken's groups typed in lowercase
+        assert!(test("hob. xvi").matches("hob 16.52"));
+        assert!(test("hob.xvi:52").matches("hob 16.52"));
+        assert!(!test("hob. xvii").matches("hob 16.52"));
+        assert!(test("hob.xxvia:1").matches("hob 26a.1"));
+        assert!(!test("hob.xxvi:1").matches("hob 26a.1"));
+        assert!(test("hob. ic").matches("hob 1c.1"));
+        assert!(test("hob. ii..16").matches("hob 16.52"));
         // As the fields keep a number, folded, whatever the dash typed
         let kept = |name: &str| {
             normalize_search_text(&catalogue::catalogue_numbers(name)[0].search_text())

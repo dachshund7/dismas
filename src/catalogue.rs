@@ -139,6 +139,32 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
     numbers
 }
 
+// The catalogue numbers of a search, as `catalogue_numbers()`, or else with
+// Hoboken's groups typed in lowercase, as "hob. xvi:52" or "hob.xxvia:1".
+// Not those of a work's name, whose "in" or "vi" would be taken for groups
+pub(crate) fn typed_catalogue_numbers(text: &str) -> Vec<CatalogueNumber> {
+    let numbers = catalogue_numbers(text);
+    if !numbers.is_empty() {
+        return numbers;
+    }
+    catalogue_numbers(&roman_in_capitals(text))
+}
+
+// `text` with the lowercase I, V and X that start its words, or what
+// follows a dot, in capitals: "hob.xxvia" is "hob.XXVIa", the group and
+// its letter. Hoboken's groups go up to XXXI, so they need no L or C,
+// which would make the "c" of "ic" a numeral
+fn roman_in_capitals(text: &str) -> String {
+    let mut capitals = String::with_capacity(text.len());
+    let mut starts = true;
+    for c in text.chars() {
+        let numeral = starts && matches!(c, 'i' | 'v' | 'x');
+        capitals.push(if numeral { c.to_ascii_uppercase() } else { c });
+        starts = numeral || c == '.' || is_separator(c);
+    }
+    capitals
+}
+
 // The parts of a number to put it in order by: the number before a "/",
 // which gives another one, cut at its dots and colons, each with its
 // digits, or its Roman numeral, and what follows them, as the letter of
@@ -166,7 +192,8 @@ fn number_order(number: &str) -> Vec<(u32, String)> {
 
 // A group in Roman numerals and the lowercase letters after it, as
 // Hoboken's "XXVIa" or "Ic", which are groups 26 and 1, not "C" read as a
-// numeral; or a numeral in lowercase, as in "hob. xvi"
+// numeral; or a numeral all in lowercase. A search's groups typed in
+// lowercase are put in capitals first, see `typed_catalogue_numbers()`
 fn roman_group(part: &str) -> Option<(u32, String)> {
     let split = part
         .find(|c: char| c.is_lowercase())
@@ -202,7 +229,7 @@ fn roman_value(numeral: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogueNumber, MAX_NAME_LEN, catalogue_numbers};
+    use super::{CatalogueNumber, MAX_NAME_LEN, catalogue_numbers, typed_catalogue_numbers};
 
     fn number(catalogue: &'static str, order: &[(u32, &str)]) -> CatalogueNumber {
         CatalogueNumber {
@@ -212,6 +239,30 @@ mod tests {
                 .map(|(value, rest)| (*value, rest.to_string()))
                 .collect(),
         }
+    }
+
+    // A search's Roman groups can be typed in lowercase, a work's name's
+    // can't, as its words would be taken for them
+    #[test]
+    fn hobokens_groups_can_be_typed_in_lowercase() {
+        for (typed, order) in [
+            ("hob. xvi", vec![(16, "")]),
+            ("hob xvi:52", vec![(16, ""), (52, "")]),
+            ("hob.xxvia:1", vec![(26, "a"), (1, "")]),
+            ("Hob. ic:1", vec![(1, "c"), (1, "")]),
+            ("hob. XVI:52", vec![(16, ""), (52, "")]),
+        ] {
+            assert_eq!(
+                typed_catalogue_numbers(typed),
+                [number("hob", &order)],
+                "{typed}"
+            );
+        }
+        assert!(catalogue_numbers("Hob. xvi").is_empty());
+        assert_eq!(
+            typed_catalogue_numbers("BWV 1047"),
+            [number("bwv", &[(1047, "")])]
+        );
     }
 
     #[test]
