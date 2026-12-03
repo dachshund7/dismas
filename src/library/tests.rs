@@ -728,20 +728,22 @@ fn works_are_told_apart_by_their_ids_or_names_and_composers() {
 
     // The hierarchy's id, whatever the work tag says, and the place of
     // the movement
+    const SEQUENTIA: &str = "5e9e7a1a-0000-0000-0000-000000000000";
+    const DIES_IRAE: &str = "d1e51ae0-0000-0000-0000-000000000000";
     let hierarchy = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0,
             "path": [
                 { "id": "1d6a0d5c-0000-0000-0000-000000000000", "title": "Requiem in B-flat minor",
                   "name": "Requiem in B-flat minor",
                   "composers": [{ "id": "a", "name": "Antonín Dvořák" }] },
-                { "id": "s", "title": "…: Sequentia", "name": "Sequentia", "position": 3 },
-                { "id": "d", "title": "…: Dies irae", "name": "Dies irae", "position": 1 },
+                { "id": SEQUENTIA, "title": "…: Sequentia", "name": "Sequentia", "position": 3 },
+                { "id": DIES_IRAE, "title": "…: Dies irae", "name": "Dies irae", "position": 1 },
             ] }] });
     let extra = ExtraComments::with_work_hierarchy(&hierarchy.to_string());
     let movement = work("Requiem v B-moll, op. 89", &["Antonín Dvořák"], &extra);
     assert_eq!(movement.key, "1d6a0d5c-0000-0000-0000-000000000000");
     assert_eq!(movement.name, "Requiem in B-flat minor");
     assert_eq!(movement.order.as_deref(), Some("3.1"));
-    assert_eq!(movement.part_ids.as_deref(), Some("s\nd"));
+    assert_eq!(movement.part_ids, Some(format!("{SEQUENTIA}\n{DIES_IRAE}")));
 }
 
 #[test]
@@ -895,8 +897,9 @@ fn the_composers_of_a_work_hierarchy_are_held_to_the_limits() {
     let work_composers = |composers: Vec<serde_json::Value>| {
         let hierarchy = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0,
             "path": [
-                { "id": "w", "title": "W", "name": "W", "composers": composers },
-                { "id": "w-1", "title": "W: I", "name": "I", "position": 1 },
+                { "id": super::test_mbid("w"), "title": "W", "name": "W",
+                  "composers": composers },
+                { "id": super::test_mbid("w-1"), "title": "W: I", "name": "I", "position": 1 },
             ] }] });
         let extra = super::ExtraComments::with_work_hierarchy(&hierarchy.to_string());
         let mut tag = Tag::new(TagType::VorbisComments);

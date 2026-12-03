@@ -728,14 +728,17 @@ fn per_work_counts_an_arrangement_as_the_work_it_is_listed_under() {
     let music = crate::library::tests::test_dir("per-work-arrangement");
     const PARTITA: &str = "d0d0d0d0-1111-4222-8333-444444444444";
     const CATCH_ALL: &str = "e0e0e0e0-1111-4222-8333-444444444444";
+    const CHACONNE: &str = "f0f0f0f0-1111-4222-8333-444444444444";
+    const CHACONNE_ARRANGED: &str = "a0a0a0a0-1111-4222-8333-444444444444";
     let bach = serde_json::json!([{ "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
                                     "name": "Johann Sebastian Bach" }]);
     let partita = "Partita no. 2 in D minor, BWV 1004";
-    for (folder, id, arrangement_of) in [
-        ("Violin", PARTITA, serde_json::Value::Null),
+    for (folder, id, part_id, arrangement_of) in [
+        ("Violin", PARTITA, CHACONNE, serde_json::Value::Null),
         (
             "Lute",
             CATCH_ALL,
+            CHACONNE_ARRANGED,
             serde_json::json!({ "id": PARTITA, "title": partita }),
         ),
     ] {
@@ -744,7 +747,7 @@ fn per_work_counts_an_arrangement_as_the_work_it_is_listed_under() {
                 { "id": id, "title": partita, "name": partita, "composers": bach,
                   "disambiguation": "catch-all for arrangements",
                   "arrangement_of": arrangement_of },
-                { "id": format!("{id}-5"), "title": format!("{partita}: V. Chaconne"),
+                { "id": part_id, "title": format!("{partita}: V. Chaconne"),
                   "name": "Chaconne", "number": 5, "position": 5 },
             ] }] });
         tagged_wav_with(

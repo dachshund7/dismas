@@ -607,6 +607,23 @@ pub(crate) fn is_mbid(s: &str) -> bool {
     }) && groups.next().is_none()
 }
 
+// An MBID made from a name, for the works of the tests, as the work
+// hierarchy only takes MBIDs for their ids
+#[cfg(test)]
+pub(crate) fn test_mbid(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let hex = utils::hex(&Sha256::digest(name.as_bytes()));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 // Whether a folder holds a disc of an album, e.g. "CD 1", "Disc 2 - Live"
 // or "Disque 3", in a few languages: a word for a disc, then its number,
 // of up to three digits, as box sets can have a hundred discs, but "Disco

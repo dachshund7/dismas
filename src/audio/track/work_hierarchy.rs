@@ -303,7 +303,7 @@ impl HierarchyWork {
         let link = self.arrangement_of.as_ref()?;
         Some(Arrangement {
             of: link.title.clone()?,
-            of_id: link.id.clone().filter(|id| !id.is_empty()),
+            of_id: link.id.clone().filter(|id| is_mbid(id)),
             label: self.arrangement_label().map(ToString::to_string),
         })
     }
@@ -367,7 +367,7 @@ impl WorkHierarchy {
                     .iter()
                     .map(|work| {
                         Some(PathWork {
-                            id: work.id.as_deref()?,
+                            id: work.id.as_deref().filter(|id| is_mbid(id))?,
                             title: work.title.as_deref()?,
                             name: work.name.as_deref()?,
                             number: work.number.and_then(|n| u32::try_from(n).ok()),
@@ -735,13 +735,51 @@ mod tests {
     use lofty::tag::TagType;
 
     use super::*;
+    use crate::library::test_mbid as mbid;
+
+    // The tests name their works, whose ids the hierarchy only takes as
+    // MBIDs: each id of a work, or of the one it arranges, that isn't one
+    // is taken as the MBID made from it, see `mbid()`
+    fn parse(json: &str) -> Option<WorkHierarchy> {
+        WorkHierarchy::parse(&with_mbids(json))
+    }
+
+    fn with_mbids(json: &str) -> String {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json) else {
+            return json.to_string();
+        };
+        let segments = value.get_mut("segments").and_then(|s| s.as_array_mut());
+        for segment in segments.into_iter().flatten() {
+            let path = segment.get_mut("path").and_then(|p| p.as_array_mut());
+            for work in path.into_iter().flatten() {
+                let ids = [
+                    work.get("id").cloned(),
+                    work.get("arrangement_of")
+                        .and_then(|link| link.get("id"))
+                        .cloned(),
+                ];
+                let as_mbid = |id: Option<serde_json::Value>| match id {
+                    Some(serde_json::Value::String(id)) if !is_mbid(&id) => Some(mbid(&id)),
+                    _ => None,
+                };
+                let [id, of_id] = ids.map(as_mbid);
+                if let Some(id) = id {
+                    work["id"] = id.into();
+                }
+                if let Some(of_id) = of_id {
+                    work["arrangement_of"]["id"] = of_id.into();
+                }
+            }
+        }
+        value.to_string()
+    }
 
     fn work_hierarchy_labels(json: &str) -> Option<WorkLabels> {
-        WorkHierarchy::parse(json)?.labels()
+        parse(json)?.labels()
     }
 
     fn work_hierarchy_composer_ids(json: &str) -> Option<Vec<String>> {
-        WorkHierarchy::parse(json)?.composer_ids()
+        parse(json)?.composer_ids()
     }
 
     type Work<'a> = (&'a str, &'a str, Option<u32>);
@@ -1080,7 +1118,7 @@ mod tests {
             .to_string()
         };
         let arrangement = |disambiguation| {
-            WorkHierarchy::parse(&tag(disambiguation))
+            parse(&tag(disambiguation))
                 .and_then(|hierarchy| hierarchy.labels())
                 .and_then(|labels| labels.arrangement)
         };
@@ -1098,7 +1136,7 @@ mod tests {
                 arrangement(catch_all),
                 Some(Arrangement {
                     of: partita.to_string(),
-                    of_id: Some("partita".to_string()),
+                    of_id: Some(mbid("partita")),
                     label: None
                 }),
                 "{catch_all}"
@@ -1107,7 +1145,7 @@ mod tests {
         // An arrangement of its own says what it is, which is searched
         let busoni = arrangement("for piano, Busoni").unwrap();
         assert_eq!(busoni.label.as_deref(), Some("for piano, Busoni"));
-        let hierarchy = WorkHierarchy::parse(&tag("for piano, Busoni")).unwrap();
+        let hierarchy = parse(&tag("for piano, Busoni")).unwrap();
         assert!(hierarchy.search_names().join(" ").contains("Busoni"));
 
         // Not from older versions of the plugin, nor for an original
@@ -1116,10 +1154,38 @@ mod tests {
             { "id": "chaconne", "title": format!("{partita}: V. Chaconne"),
               "name": "Chaconne", "number": 5, "position": 5 },
         ]}]});
-        let labels = WorkHierarchy::parse(&older.to_string())
+        let labels = parse(&older.to_string())
             .and_then(|hierarchy| hierarchy.labels())
             .unwrap();
         assert_eq!(labels.arrangement, None);
+    }
+
+    // The plugin writes MBIDs: a crafted tag's id that isn't one could be
+    // another work's key, see `named_work_key()`, or several of the ids of
+    // its parts, so the work is left to the tags, and what it arranges
+    // has no id
+    #[test]
+    fn ids_that_are_not_mbids_are_not_taken() {
+        let tag = |work: &str, part: &str, of: &str| {
+            serde_json::json!({ "version": 1, "segments": [{ "work_index": 0, "path": [
+                { "id": work, "title": "Mass", "name": "Mass",
+                  "arrangement_of": { "id": of, "title": "Messe" } },
+                { "id": part, "title": "Mass: Kyrie", "name": "Kyrie", "number": 1 },
+            ]}]})
+            .to_string()
+        };
+        let labels = |json: String| WorkHierarchy::parse(&json).and_then(|h| h.labels());
+        let (work, part, of) = (mbid("mass"), mbid("kyrie"), mbid("messe"));
+        let sound = labels(tag(&work, &part, &of)).unwrap();
+        assert_eq!(sound.id, work);
+        assert_eq!(sound.arrangement.unwrap().of_id, Some(of.clone()));
+        assert_eq!(
+            labels(tag("t:mass\u{1f}johann sebastian bach", &part, &of)),
+            None
+        );
+        assert_eq!(labels(tag(&work, &format!("{part}\n{work}"), &of)), None);
+        let forged = labels(tag(&work, &part, "t:messe\u{1f}")).unwrap();
+        assert_eq!(forged.arrangement.unwrap().of_id, None);
     }
 
     #[test]
@@ -1138,8 +1204,8 @@ mod tests {
         ]}]});
         let labels = work_hierarchy_labels(&json.to_string()).unwrap();
         assert_eq!(
-            (labels.id.as_str(), labels.work.as_str()),
-            ("chorale", chorale)
+            (labels.id, labels.work.as_str()),
+            (mbid("chorale"), chorale)
         );
         assert!(labels.movement.is_none());
         assert_eq!(labels.order, None);
@@ -1148,7 +1214,7 @@ mod tests {
             labels.arrangement,
             Some(Arrangement {
                 of: original.to_string(),
-                of_id: Some("bwv659".to_string()),
+                of_id: Some(mbid("bwv659")),
                 label: Some("for piano, Busoni".to_string()),
             })
         );
@@ -1180,11 +1246,11 @@ mod tests {
                     movement: "2. Fugue".to_string(),
                 }),
                 composers: Vec::new(),
-                id: "bwv846".to_string(),
+                id: mbid("bwv846"),
                 collection: Some("The Well-Tempered Clavier, Book I".to_string()),
                 order: Some(vec![2]),
                 arrangement: None,
-                part_ids: vec!["f".to_string()],
+                part_ids: vec![mbid("f")],
             })
         );
 
@@ -1212,11 +1278,11 @@ mod tests {
         };
         assert_eq!(
             part_ids(&[&[wtc, book, pf, prelude], &[wtc, book, pf, fugue]], 2),
-            Some(vec!["p".to_string(), "f".to_string()])
+            Some(vec![mbid("p"), mbid("f")])
         );
         assert_eq!(
             part_ids(&[&[wtc, book, pf, prelude], &[wtc, book, pf, fugue]], 1),
-            Some(vec!["bwv846".to_string(), "p".to_string(), "f".to_string()])
+            Some(vec![mbid("bwv846"), mbid("p"), mbid("f")])
         );
         // A whole Prelude and Fugue in one track is a work, not a movement
         assert_eq!(part_ids(&[&[wtc, book, pf]], 2), Some(Vec::new()));
@@ -1339,17 +1405,14 @@ mod tests {
             r#"{{"version":1,"segments":[{{"path":[{}]}}]}}"#,
             list("{}", 10_000)
         );
-        let hierarchy = WorkHierarchy::parse(&json).unwrap();
+        let hierarchy = parse(&json).unwrap();
         assert_eq!(hierarchy.segments[0].path.len(), MAX_PATH_LEN);
 
         let json = format!(
             r#"{{"version":1,"segments":[{}]}}"#,
             list(r#"{"path":[]}"#, 1000)
         );
-        assert_eq!(
-            WorkHierarchy::parse(&json).unwrap().segments.len(),
-            MAX_SEGMENTS
-        );
+        assert_eq!(parse(&json).unwrap().segments.len(), MAX_SEGMENTS);
 
         // A work's lists, which can be null
         let json = format!(
@@ -1359,11 +1422,11 @@ mod tests {
             names = list(r#""a""#, 10_000),
             composers = list(r#"{"id":"c1"}"#, 10_000),
         );
-        let hierarchy = WorkHierarchy::parse(&json).unwrap();
+        let hierarchy = parse(&json).unwrap();
         let segment = &hierarchy.segments[0];
         assert_eq!(segment.attributes.len(), MAX_LIST_LEN);
         let work = &segment.path[0];
-        assert_eq!(work.id.as_deref(), Some("w1"));
+        assert_eq!(work.id.as_deref(), Some(mbid("w1").as_str()));
         assert_eq!(work.aliases.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         assert_eq!(work.composers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         assert_eq!(work.part_attributes.len(), MAX_LIST_LEN);
@@ -1374,13 +1437,13 @@ mod tests {
             r#"{{"version":1,"segments":[{{"path":[{},{{"id":}}]}}]}}"#,
             list("{}", 100)
         );
-        assert!(WorkHierarchy::parse(&json).is_none());
+        assert!(parse(&json).is_none());
 
         let json = format!(
             r#"{{"version":1,"segments":[],"x":"{}"}}"#,
             "a".repeat(MAX_HIERARCHY_SIZE)
         );
-        assert!(WorkHierarchy::parse(&json).is_none());
+        assert!(parse(&json).is_none());
     }
 
     #[test]
@@ -1419,7 +1482,7 @@ mod tests {
         let part = ("part2", "Part II", Some(2));
         let chorus = ("22", "no. 22. Chorus", Some(1));
         let extra = ExtraComments {
-            work_hierarchy: Some(hierarchy(&[&[MESSIAH, part, chorus]])),
+            work_hierarchy: Some(with_mbids(&hierarchy(&[&[MESSIAH, part, chorus]]))),
             ..Default::default()
         };
         let credits = TrackCredits::from_tag(&tag, &extra);
@@ -1657,7 +1720,7 @@ mod tests {
             ]),
             1,
         );
-        assert_eq!(labels_of_fugue.id, "bwv846");
+        assert_eq!(labels_of_fugue.id, mbid("bwv846"));
         assert_eq!(
             labels_of_fugue.collection.as_deref(),
             Some("The Well-Tempered Clavier, Book I")
@@ -1694,10 +1757,7 @@ mod tests {
                   "aliases": null },
                 { "id": "f", "title": "Fugue", "name": "Fugue" },
             ] }] });
-        let text = WorkHierarchy::parse(&json.to_string())
-            .unwrap()
-            .search_names()
-            .join(" ");
+        let text = parse(&json.to_string()).unwrap().search_names().join(" ");
         assert_eq!(
             text,
             "The Well-Tempered Clavier Keyboard Works Das Wohltemperierte Klavier \
