@@ -387,6 +387,10 @@ mod imp {
         // A helping that gave nothing while the library changed, waiting
         // to be picked again once it settles, see `put_helping()`
         pub(super) waiting_helping: RefCell<Option<Deferred>>,
+        // How many times the queue started or stopped following a smart
+        // playlist, which tells a helping picked for a following that's
+        // over, even if the same smart playlist was played again since
+        pub(super) following_runs: Cell<u64>,
         // Whether the queue follows an endless smart playlist, as last
         // shown, which spares reading the setting at every tick of the
         // position, see `show_following()`
@@ -930,6 +934,7 @@ mod imp {
                 topping_up: Cell::new(false),
                 topped_up_for: RefCell::default(),
                 waiting_helping: RefCell::default(),
+                following_runs: Cell::new(0),
                 follows_endless: Cell::new(false),
                 title_stop_section: gio::Menu::new(),
                 title_stop_for: RefCell::default(),

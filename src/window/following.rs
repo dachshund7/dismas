@@ -331,6 +331,7 @@ impl Window {
     pub(super) fn start_following(&self, following: &Following) {
         // The same track can be current again, with tracks to come
         self.imp().topped_up_for.take();
+        self.new_following_run();
         self.set_following(Some(following));
         self.release_waiting_helping();
         self.take_arrivals();
@@ -373,7 +374,15 @@ impl Window {
         imp.offer_toast_asked.set(false);
         self.dismiss_arrivals_toast();
         self.unmark_picks();
+        self.new_following_run();
         self.release_waiting_helping();
+    }
+
+    // The helpings picked till now are for a following that's over, see
+    // `put_helping()`
+    fn new_following_run(&self) {
+        let runs = &self.imp().following_runs;
+        runs.set(runs.get() + 1);
     }
 
     // The queue's tracks, and those the Undo of a removal would put back,
@@ -795,9 +804,10 @@ impl Window {
         // albums, which a drive plugged in or taken out can be ahead of
         let sources = library::SearchSources::of_folders(&imp.settings);
         let folders = library::music_folders(&imp.settings);
-        // Whether the library changed while they're picked, see
-        // `put_helping()`
+        // Whether the library changed while they're picked, and whether
+        // the queue follows the same as then, see `put_helping()`
         let settles = imp.library_settles.get();
+        let run = imp.following_runs.get();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = win)]
             self,
@@ -813,7 +823,7 @@ impl Window {
                 let tracks = read_tracks(files).await;
                 win.after_startup(move |win| {
                     win.after_loads(move |win| {
-                        win.put_helping(following, tracks, asked, settles);
+                        win.put_helping(following, tracks, asked, (settles, run));
                     });
                 });
             }
@@ -840,14 +850,24 @@ impl Window {
     // a scan can have added the tracks it would pick, or the renames moved
     // the files it left out. Each time, the player hears that the looking
     // is over, which plays on or starts over if Play waits, see
-    // `AudioPlayer::no_more_tracks()`
-    fn put_helping(&self, read: Following, tracks: Vec<Track>, asked: Asked, settles: u64) {
+    // `AudioPlayer::no_more_tracks()`. Not a helping for a following that's
+    // over, `run`, as one that waited for the library, or was picked while
+    // the same smart playlist was played again: put in the new queue, it
+    // would be a second helping, or wait for the library again
+    fn put_helping(
+        &self,
+        read: Following,
+        tracks: Vec<Track>,
+        asked: Asked,
+        (settles, run): (u64, u64),
+    ) {
         let imp = self.imp();
         imp.topping_up.set(false);
         let player = self.player();
-        if !self
-            .following()
-            .is_some_and(|following| following.same_as(&read))
+        if run != imp.following_runs.get()
+            || !self
+                .following()
+                .is_some_and(|following| following.same_as(&read))
             || !self.selected_playlist().is_empty()
         {
             imp.topped_up_for.take();
@@ -863,7 +883,9 @@ impl Window {
                 Some(PickAgain::OnceSettled) => {
                     debug!("Picking more tracks again once the library settles");
                     imp.topping_up.set(true);
-                    let put = move |win: &Self| win.put_helping(read, Vec::new(), asked, settles);
+                    let put = move |win: &Self| {
+                        win.put_helping(read, Vec::new(), asked, (settles, run));
+                    };
                     imp.waiting_helping.replace(Some(Box::new(put)));
                     return;
                 }
@@ -897,9 +919,9 @@ impl Window {
     // helping that waits for the library would keep any other from being
     // picked till then, see `topping_up`, also those of the endless smart
     // playlist played since. Put now, it's for a following that's over,
-    // which gives way to what the queue follows now, if Play waits for it;
-    // or picked again, if an Undo put back the one it was for. Once the
-    // change that ended the following is over, as when it clears the queue
+    // which gives way to what the queue follows now, if Play waits for it.
+    // Once the change that ended the following is over, as when it clears
+    // the queue
     fn release_waiting_helping(&self) {
         if self.imp().waiting_helping.borrow().is_some() {
             glib::idle_add_local_once(clone!(
