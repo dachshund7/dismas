@@ -62,6 +62,12 @@ const MAX_ARRIVALS: usize = 300;
 // enough for the rule to be carried out and the tracks read before the
 // last one ends, as the next track is handed over a few seconds before
 const ENDLESS_AHEAD: u64 = 10 * 60;
+// How many tracks that can play such a queue keeps after the current one,
+// however long they last: a few long ones, as the movements of a symphony,
+// can outlast `ENDLESS_AHEAD`, and Next is off once nothing follows, see
+// `Window::update_next_action()`, so it would wait for the tracks to be
+// picked and read on the last one, if it only picked more there
+const ENDLESS_TRACKS_AHEAD: usize = 3;
 // The most tracks such a queue grows to; past them, it stops taking more
 const MAX_ENDLESS_TRACKS: u32 = 10_000;
 
@@ -1002,7 +1008,10 @@ impl Window {
         let player = self.player();
         let queue = player.queue();
         if imp.topping_up.get()
-            || !top_up_due(remaining, queue.is_last_track())
+            || !top_up_due(
+                remaining,
+                queue.playable_after_current(ENDLESS_TRACKS_AHEAD),
+            )
             || !self.may_top_up()
         {
             return;
@@ -1959,13 +1968,14 @@ fn followable(rule: &Query, endless: bool) -> bool {
 
 // Whether a queue that an endless smart playlist plays in picks more of
 // its tracks, by how long the tracks left last, `remaining`, in seconds,
-// and whether the current one is the `last`: from `ENDLESS_AHEAD` before
-// the end, or on the last track, which can be longer, after which no
-// position would ask again. Also while the library is scanned or the
-// renames are followed, as the music could run out meanwhile, see
-// `put_helping()`
-fn top_up_due(remaining: u64, last: bool) -> bool {
-    last || remaining < ENDLESS_AHEAD
+// and how many that can play come `after` the current one, counted up to
+// `ENDLESS_TRACKS_AHEAD`: from `ENDLESS_AHEAD` before the end, or once
+// fewer than `ENDLESS_TRACKS_AHEAD` follow, and so on the last track, which
+// can be longer, after which no position would ask again. Also while the
+// library is scanned or the renames are followed, as the music could run
+// out meanwhile, see `put_helping()`
+fn top_up_due(remaining: u64, after: usize) -> bool {
+    after < ENDLESS_TRACKS_AHEAD || remaining < ENDLESS_AHEAD
 }
 
 // What becomes of a helping that gave nothing, see `put_helping()`
@@ -2525,14 +2535,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // An endless queue picks more of its tracks near its end, or on its
-    // last track, after which no position would ask again
+    // An endless queue picks more of its tracks near its end, or once few
+    // tracks follow, however long, and so on its last track, after which no
+    // position would ask again
     #[test]
     fn an_endless_queue_tops_up_near_its_end() {
-        assert!(!top_up_due(ENDLESS_AHEAD, false));
-        assert!(top_up_due(ENDLESS_AHEAD - 1, false));
+        assert!(!top_up_due(ENDLESS_AHEAD, ENDLESS_TRACKS_AHEAD));
+        assert!(top_up_due(ENDLESS_AHEAD - 1, ENDLESS_TRACKS_AHEAD));
+        // Long tracks, which outlast `ENDLESS_AHEAD`
+        assert!(top_up_due(ENDLESS_AHEAD * 2, ENDLESS_TRACKS_AHEAD - 1));
         // A last track longer than `ENDLESS_AHEAD`
-        assert!(top_up_due(ENDLESS_AHEAD * 2, true));
+        assert!(top_up_due(ENDLESS_AHEAD * 2, 0));
     }
 
     // A helping that gave nothing is picked again once the library

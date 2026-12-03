@@ -896,10 +896,16 @@ impl Queue {
             .is_some_and(|current| !(0..current).any(|pos| self.playable(pos)))
     }
 
-    // Whether no track after the current one can play
-    pub(crate) fn is_last_track(&self) -> bool {
-        self.current_track_index()
-            .is_some_and(|current| self.playable_from(current + 1).is_none())
+    // How many tracks after the current one can play, counted up to
+    // `at_most`, as the queue can be long; none without a current track
+    pub(crate) fn playable_after_current(&self, at_most: usize) -> usize {
+        let Some(current) = self.current_track_index() else {
+            return 0;
+        };
+        (current + 1..self.imp().store.n_items())
+            .filter(|&pos| self.playable(pos))
+            .take(at_most)
+            .count()
     }
 
     pub(crate) fn unselect_all_tracks(&self) {
@@ -1736,6 +1742,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tracks_that_can_play_after_the_current_one_are_counted() {
+        let (queue, t) = queue_with_missing_tracks();
+        assert_eq!(queue.playable_after_current(3), 0);
+        queue.set_current_track(Some(t[0].clone()));
+        // Not those whose files weren't found
+        assert_eq!(queue.playable_after_current(3), 1);
+        queue.add_tracks(&[
+            Track::new(TrackData::default()),
+            Track::new(TrackData::default()),
+        ]);
+        assert_eq!(queue.playable_after_current(3), 3);
+        assert_eq!(queue.playable_after_current(2), 2);
+    }
+
+    #[test]
     fn a_queue_of_missing_tracks_has_nothing_to_play() {
         for mode in [
             RepeatMode::Consecutive,
@@ -1756,7 +1777,7 @@ mod tests {
         let (queue, t) = queue_with_missing_tracks();
         queue.set_current_track(Some(t[2].clone()));
         assert!(!queue.is_first_track());
-        assert!(queue.is_last_track());
+        assert_eq!(queue.playable_after_current(3), 0);
         assert_eq!(queue.previous_track(), Some(t[0].clone()));
         assert_eq!(queue.current_track_index(), Some(0));
         assert!(queue.is_first_track());
