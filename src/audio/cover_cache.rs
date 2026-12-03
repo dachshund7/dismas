@@ -222,47 +222,7 @@ impl CoverCache {
     // tracks asks for it; this blocks, so it must not be called on the main
     // thread
     pub(crate) fn cover_art(path: &Path, tag: &lofty::tag::Tag) -> AlbumCover {
-        let mut album_artist = None;
-        let mut album = None;
-
-        for item in tag.items() {
-            match item.key() {
-                lofty::prelude::ItemKey::AlbumTitle => album = item.value().text(),
-                lofty::prelude::ItemKey::AlbumArtist => album_artist = item.value().text(),
-                _ => (),
-            }
-        }
-
-        // We use the album, its artist and its folder to ensure we share
-        // the same cover data for every track in the album; if we don't
-        // have an album, we use the file name. Without an album artist, the
-        // folder tells albums apart, rather than the artist of each track,
-        // which gave each track of a compilation a cover of its own to
-        // decode and keep. Without pictures in
-        // the tags, the cover can only be a file in the folder, which the
-        // tracks in it share, e.g. files without tags. Paths are hashed as
-        // bytes, as they are not always valid UTF-8
-        let mut hasher = Sha256::new();
-        if tag.pictures().is_empty()
-            && let Some(parent) = path.parent()
-        {
-            hasher.update([0]);
-            hasher.update(parent.as_os_str().as_encoded_bytes());
-        } else if let Some(album) = album {
-            hasher.update(album);
-
-            if let Some(artist) = album_artist {
-                hasher.update(artist);
-            }
-
-            if let Some(parent) = path.parent() {
-                hasher.update(parent.as_os_str().as_encoded_bytes());
-            }
-        } else {
-            hasher.update(path.as_os_str().as_encoded_bytes());
-        }
-
-        let uuid = utils::hex(&hasher.finalize());
+        let (uuid, _) = album_key(path, tag);
 
         let slot = Self::global().lock().unwrap().slot(&uuid);
         slot.get_or_init(|| {
@@ -297,6 +257,54 @@ impl CoverCache {
 
         Some(image.into_texture())
     }
+}
+
+// The key of the cover of a track's album, which its tracks share, and
+// whether it's keyed by the track's folder alone, as only the cover files
+// in it can be the cover
+fn album_key(path: &Path, tag: &lofty::tag::Tag) -> (String, bool) {
+    let mut album_artist = None;
+    let mut album = None;
+
+    for item in tag.items() {
+        match item.key() {
+            lofty::prelude::ItemKey::AlbumTitle => album = item.value().text(),
+            lofty::prelude::ItemKey::AlbumArtist => album_artist = item.value().text(),
+            _ => (),
+        }
+    }
+
+    // We use the album, its artist and its folder to ensure we share the
+    // same cover data for every track in the album; if we don't have an
+    // album, we use the file name. Without an album artist, the folder
+    // tells albums apart, rather than the artist of each track, which gave
+    // each track of a compilation a cover of its own to decode and keep.
+    // Without pictures in the tags, the cover can only be a file in the
+    // folder, which the tracks in it share, e.g. files without tags. Paths
+    // are hashed as bytes, as they are not always valid UTF-8
+    let mut hasher = Sha256::new();
+    let mut by_folder = false;
+    if tag.pictures().is_empty()
+        && let Some(parent) = path.parent()
+    {
+        hasher.update([0]);
+        hasher.update(parent.as_os_str().as_encoded_bytes());
+        by_folder = true;
+    } else if let Some(album) = album {
+        hasher.update(album);
+
+        if let Some(artist) = album_artist {
+            hasher.update(artist);
+        }
+
+        if let Some(parent) = path.parent() {
+            hasher.update(parent.as_os_str().as_encoded_bytes());
+        }
+    } else {
+        hasher.update(path.as_os_str().as_encoded_bytes());
+    }
+
+    (utils::hex(&hasher.finalize()), by_folder)
 }
 
 // What `folder_covers()` finds in a folder
@@ -473,7 +481,9 @@ mod tests {
 
     use gtk::{gdk, gio, glib, prelude::*};
 
-    use super::{COVER_SIZE, CoverCache, first_within, read_cover_file, write_cover_file};
+    use super::{
+        COVER_SIZE, CoverCache, album_key, first_within, read_cover_file, write_cover_file,
+    };
 
     // A crafted file can have a hundred pictures, each taking the whole
     // timeout of the sandbox
@@ -645,6 +655,66 @@ mod tests {
 
         assert!(read_cover_file(&link).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A tag with an album, an album artist and a picture, if given
+    fn tag(album: Option<&str>, album_artist: Option<&str>, picture: bool) -> lofty::tag::Tag {
+        use lofty::{
+            picture::{MimeType, Picture, PictureType},
+            prelude::{Accessor, ItemKey},
+        };
+
+        let mut tag = lofty::tag::Tag::new(lofty::tag::TagType::Id3v2);
+        if let Some(album) = album {
+            tag.set_album(album.to_string());
+        }
+        if let Some(artist) = album_artist {
+            tag.insert_text(ItemKey::AlbumArtist, artist.to_string());
+        }
+        if picture {
+            tag.push_picture(
+                Picture::unchecked(b"picture".to_vec())
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(MimeType::Png)
+                    .build(),
+            );
+        }
+        tag
+    }
+
+    #[test]
+    fn the_tracks_of_an_album_share_its_cover() {
+        let key = |path: &str, tag: &lofty::tag::Tag| album_key(std::path::Path::new(path), tag);
+        let album = tag(Some("Album"), Some("Artist"), true);
+
+        // By album, artist and folder
+        assert_eq!(key("/m/A/1.flac", &album), key("/m/A/2.flac", &album));
+        assert!(!key("/m/A/1.flac", &album).1);
+        assert_ne!(key("/m/A/1.flac", &album), key("/m/B/1.flac", &album));
+        let other_artist = tag(Some("Album"), Some("Other"), true);
+        assert_ne!(
+            key("/m/A/1.flac", &album),
+            key("/m/A/2.flac", &other_artist)
+        );
+
+        // A compilation without an album artist, whatever each track's artist
+        let compilation = tag(Some("Hits"), None, true);
+        assert_eq!(
+            key("/m/Hits/1.flac", &compilation),
+            key("/m/Hits/2.flac", &compilation)
+        );
+
+        // Without an album, each file has its own
+        let single = tag(None, None, true);
+        assert_ne!(key("/m/S/1.flac", &single), key("/m/S/2.flac", &single));
+
+        // Without pictures, by folder alone, as only its cover files can be
+        // the cover, whatever the tags
+        let bare = tag(Some("Album"), Some("Artist"), false);
+        let untagged = tag(None, None, false);
+        assert_eq!(key("/m/A/1.flac", &bare), key("/m/A/2.flac", &untagged));
+        assert!(key("/m/A/1.flac", &bare).1);
+        assert_ne!(key("/m/A/1.flac", &bare), key("/m/A/1.flac", &album));
     }
 
     #[test]
