@@ -27,6 +27,10 @@ use crate::{
     utils,
 };
 
+mod followings;
+
+pub(crate) use followings::{Following, Followings};
+
 const EXTENSION: &str = "m3u8";
 
 // What a file in the playlists directory holds, by its extension. A name

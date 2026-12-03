@@ -34,8 +34,8 @@ use std::{
     time::Instant,
 };
 
+use crate::playlists::Following;
 use adw::subclass::prelude::*;
-use following::Following;
 use glib::clone;
 use gtk::{CompositeTemplate, gdk, gio, glib, graphene, prelude::*};
 use log::debug;
