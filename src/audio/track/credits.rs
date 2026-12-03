@@ -584,9 +584,10 @@ impl TrackCredits {
     // Brahms" and "Johannes Brahms; Kammerchor Stuttgart & Frieder Bernius".
     // See `composers_and_performers()`. Not when the artist is among the
     // performers, as a composer playing their own music would be shown
-    // twice
+    // twice. As far as names are looked for in either, see `MAX_NAMES_LEN`
     fn album_performers_of_composer(&self, artist: &str) -> Option<&str> {
-        let (composers, performers) = composers_and_performers(self.album_artist.as_deref()?)?;
+        let artist = name_start(artist);
+        let (composers, performers) = composers_and_performers(self.album_artist()?)?;
         let performers = performers.trim();
         (composers.contains(artist) && !performers.is_empty() && !performers.contains(artist))
             .then_some(performers)

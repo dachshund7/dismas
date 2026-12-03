@@ -1975,6 +1975,22 @@ mod tests {
         let subtitle = track.row_subtitle();
         assert!(subtitle.starts_with("a; a"), "{}", &subtitle[..10]);
         assert!(subtitle.len() <= 2 * 4096, "{} bytes", subtitle.len());
+
+        // The performers of the composer from an album artist of a megabyte
+        let data = TrackData {
+            title: Some("Title".to_string()),
+            artist: Some("Bach".to_string()),
+            credits: TrackCredits {
+                album_artist: Some(format!("Bach; {}", "x".repeat(1_000_000))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let credited: usize = data.credited_artists().iter().map(|name| name.len()).sum();
+        assert!(credited <= 2 * 4096, "{credited} bytes");
+        let credits = Track::new(data).row_credits();
+        assert!(credits.starts_with("xxx"), "{}", &credits[..10]);
+        assert!(credits.len() <= 4096, "{} bytes", credits.len());
     }
 
     #[test]
