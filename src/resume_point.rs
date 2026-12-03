@@ -108,18 +108,23 @@ impl ResumePoints {
         }
     }
 
-    // The point follows the playlist to its new name
+    // The point follows the playlist to its new name, where one that a
+    // playlist deleted outside the app left goes
     pub(crate) fn rename(&mut self, playlist: &str, new_name: &str) {
-        if let Some(point) = self.0.remove(playlist) {
+        let point = self.0.remove(playlist);
+        self.0.remove(new_name);
+        if let Some(point) = point {
             self.0.insert(new_name.to_string(), point);
         }
     }
 
-    // A playlist made with the same tracks starts where the other one is
+    // A playlist made with the same tracks starts where the other one is,
+    // or at its start
     pub(crate) fn copy(&mut self, playlist: &str, new_name: &str) {
-        if let Some(point) = self.0.get(playlist).cloned() {
-            self.0.insert(new_name.to_string(), point);
-        }
+        match self.0.get(playlist).cloned() {
+            Some(point) => self.0.insert(new_name.to_string(), point),
+            None => self.0.remove(new_name),
+        };
     }
 
     // Drops the points of playlists that are gone, e.g. removed outside
@@ -223,8 +228,12 @@ mod tests {
         assert_eq!(points.get("Mix"), None);
         assert_eq!(points.get("Road Trip"), Some(&point("file:///a", 0)));
 
-        // Renaming a playlist without a point leaves the others alone
-        points.rename("Other", "Road Trip");
+        // Renaming a playlist without a point drops the one a playlist of
+        // the new name left, as one deleted outside the app, and leaves
+        // the others alone
+        points.set("Gone", point("file:///b", 0));
+        points.rename("Other", "Gone");
+        assert_eq!(points.get("Gone"), None);
         assert_eq!(points.get("Road Trip"), Some(&point("file:///a", 0)));
     }
 

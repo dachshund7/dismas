@@ -316,6 +316,7 @@ impl Window {
                 }
             };
             dialog.renamed(&name);
+            self.forget_copies(renamed.left_copies);
             self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
             self.following_renamed(old_name, &name, renamed.queue_following.as_ref());
             self.kept_copy_renamed(old_name, &name, renamed.kept);
@@ -323,7 +324,8 @@ impl Window {
         if let Some(rule) = &rule {
             let written = match old_name {
                 Some(_) => rule_files::save(&name, rule),
-                None => rule_files::create(&name, rule),
+                None => (self.playlists().create_smart(&name, rule))
+                    .map(|left_copies| self.forget_copies(left_copies)),
             };
             if let Err(e) = written {
                 // Another smart playlist took the name of a new one after

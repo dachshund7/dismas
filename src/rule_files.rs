@@ -338,14 +338,12 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
     })
 }
 
-// Writes the file of a new smart playlist, whose name has been checked
-// with `playlists::check_name()`. A smart playlist that took the name
-// since is kept, and the new one isn't made, which fails as `AlreadyExists`
-pub(crate) fn create(name: &str, rule: &SmartRule) -> std::io::Result<()> {
-    create_in(&playlists::data_dir(), name, rule)
-}
-
-fn create_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<()> {
+// Writes the file of a new smart playlist in the data dir, `dir`, whose
+// name has been checked with `playlists::check_name()`. A smart playlist
+// that took the name since is kept, and the new one isn't made, which
+// fails as `AlreadyExists`. Through `PlaylistStore::create_smart()`, which
+// drops what one of the name left
+pub(crate) fn create_in(dir: &Path, name: &str, rule: &SmartRule) -> std::io::Result<()> {
     let (path, text) = file_in(dir, name, rule)?;
     playlists::write_new_bytes(&path, text.as_bytes())
 }

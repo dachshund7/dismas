@@ -16,6 +16,7 @@ use super::*;
 use crate::{
     kept_copies,
     resume_point::{ResumePoint, ResumePoints},
+    rule_files::SmartRule,
 };
 
 #[derive(Clone, Debug)]
@@ -74,30 +75,54 @@ impl PlaylistStore {
     // `check_name()`. A playlist that took the name since is kept, and the
     // new one isn't made, which fails as `AlreadyExists`. What a playlist of
     // that name left, as one deleted outside the app, goes: its order from
-    // before a shuffle, and what it followed. Gives whether it followed
-    // something, which the rows of the playlists say
-    pub(crate) fn create(&self, name: &str, files: &[gio::File]) -> std::io::Result<bool> {
+    // before a shuffle, where playback was in it, what it followed, which
+    // the rows of the playlists say, and whether its copy was kept, see
+    // `drop_kept_left()`
+    pub(crate) fn create(&self, name: &str, files: &[gio::File]) -> std::io::Result<Created> {
         let name = name.trim();
         if name.is_empty() {
             return Err(invalid_name(name));
         }
         create_in(&self.dir, name, files)?;
-        Ok(self.end_following(name).is_some())
+        ResumePoints::update(&self.settings, |points| points.remove(name));
+        let following = self.end_following(name).is_some();
+        let smart_gone = !self.has(name, Kind::SmartPlaylist);
+        Ok(Created {
+            following,
+            left_copies: self.drop_kept_left(name, true, smart_gone),
+        })
+    }
+
+    // Makes a smart playlist's file, as `create()` does a playlist's, of
+    // which only whether its copy was kept was left, see `drop_kept_left()`
+    pub(crate) fn create_smart(
+        &self,
+        name: &str,
+        rule: &SmartRule,
+    ) -> std::io::Result<Vec<String>> {
+        crate::rule_files::create_in(&self.dir, name, rule)?;
+        let playlist_gone = !self.has(name, Kind::Playlist);
+        Ok(self.drop_kept_left(name, playlist_gone, true))
     }
 
     // Makes a saved playlist of the queue's tracks, `files`, which goes on
     // as the queue would: shuffled like it, to put back the same order,
     // from where it is once it's played, and following what it follows, if
-    // anything, see `Following::copied()`. The queue's point is saved first
-    pub(crate) fn save_queue_as(&self, name: &str, files: &[gio::File]) -> std::io::Result<()> {
+    // anything, see `Following::copied()`. The queue's point is saved first.
+    // Gives the names whose copies a playlist of its name left, see `create()`
+    pub(crate) fn save_queue_as(
+        &self,
+        name: &str,
+        files: &[gio::File],
+    ) -> std::io::Result<Vec<String>> {
         let name = name.trim();
-        self.create(name, files)?;
+        let created = self.create(name, files)?;
         copy_unshuffled_in(&self.dir, "", name);
         ResumePoints::update(&self.settings, |points| points.copy("", name));
         if let Some(copied) = self.following("").as_ref().and_then(Following::copied) {
             self.set_following(name, Some(&copied));
         }
-        Ok(())
+        Ok(created.left_copies)
     }
 
     // Renames a saved playlist, with what's kept of it: its file first,
@@ -105,13 +130,18 @@ impl PlaylistStore {
     // what it follows, whether its copy is kept, see `rename_kept()`, and
     // whether it's selected; the new name has been checked with
     // `check_name()`. A playlist that took the new name since is kept, and
-    // nothing changes, which fails as `AlreadyExists`
+    // nothing changes, which fails as `AlreadyExists`. What a playlist of
+    // the new name left, as one deleted outside the app, goes, as with
+    // `create()`, and the kept copy a smart playlist of the old name left
     pub(crate) fn rename(&self, name: &str, new_name: &str) -> std::io::Result<Renamed> {
         let new_name = new_name.trim();
         if name.is_empty() || new_name.is_empty() {
             return Err(invalid_name(if name.is_empty() { name } else { new_name }));
         }
         rename_in(&self.dir, name, new_name)?;
+        let mut left_copies =
+            self.drop_kept_left(new_name, true, !self.has(new_name, Kind::SmartPlaylist));
+        left_copies.extend(self.drop_kept_left(name, false, !self.has(name, Kind::SmartPlaylist)));
         ResumePoints::update(&self.settings, |points| points.rename(name, new_name));
         self.update_followings(|followings| followings.rename(name, new_name));
         let kept = self.rename_kept(name, new_name);
@@ -119,7 +149,11 @@ impl PlaylistStore {
         if selected {
             self.select(new_name);
         }
-        Ok(Renamed { selected, kept })
+        Ok(Renamed {
+            selected,
+            kept,
+            left_copies,
+        })
     }
 
     // Deletes a saved playlist: its file goes to the trash, with its order
@@ -177,6 +211,39 @@ impl PlaylistStore {
     fn update_all_kept(&self, mut change: impl FnMut(&mut Vec<String>)) {
         kept_copies::update_kept_playlists(&self.settings, &mut change);
         kept_copies::update_kept_smart_playlists(&self.settings, &mut change);
+    }
+
+    // Whether a playlist of a kind has the name, as its file is there
+    fn has(&self, name: &str, kind: Kind) -> bool {
+        file_in(&self.dir, name, kind).is_some_and(|path| path.is_file())
+    }
+
+    // Drops the name from the kept copies of the playlists, `playlists`,
+    // and of the smart playlists, `smart`, of a kind no file has the name
+    // of: what one deleted outside the app left, which `retain()` drops at
+    // the next start. A playlist that takes the name would be kept then,
+    // or one of the other kind renamed with it, as both kinds share the
+    // names of their copies. Gives the name if it was kept, for the window
+    // to forget its copy's record, as for one no longer kept, see
+    // `Window::forget_copies()`
+    fn drop_kept_left(&self, name: &str, playlists: bool, smart: bool) -> Vec<String> {
+        let mut dropped = false;
+        let mut drop = |kept: &mut Vec<String>| {
+            let before = kept.len();
+            kept.retain(|kept| kept != name);
+            dropped |= kept.len() != before;
+        };
+        if playlists {
+            kept_copies::update_kept_playlists(&self.settings, &mut drop);
+        }
+        if smart {
+            kept_copies::update_kept_smart_playlists(&self.settings, &mut drop);
+        }
+        if dropped {
+            vec![name.to_string()]
+        } else {
+            Vec::new()
+        }
     }
 
     // Puts the tracks that moved, by the URIs they had, in their places in
@@ -261,28 +328,32 @@ impl PlaylistStore {
 
     // Drops what's kept of the saved playlists that are gone, as those
     // deleted outside the app: their points, their orders from before a
-    // shuffle, their kept copies' records and what they followed. A listing
-    // that failed isn't one without playlists, and their orders couldn't
-    // be made again: then nothing goes, and the error is given
-    pub(crate) fn retain(&self) -> std::io::Result<()> {
+    // shuffle, whether their copies are kept and what they followed. Gives
+    // the names whose copies were kept, for the window to forget their
+    // records, see `drop_kept_left()`. A listing that failed isn't one
+    // without playlists, and their orders couldn't be made again: then
+    // nothing goes, and the error is given
+    pub(crate) fn retain(&self) -> std::io::Result<Vec<String>> {
         let names = sorted_names_in(&self.dir, Kind::Playlist)?;
         ResumePoints::update(&self.settings, |points| points.retain_playlists(&names));
         retain_unshuffled_in(&self.dir, &names);
+        let mut left_copies = Vec::new();
         kept_copies::update_kept_playlists(&self.settings, |kept| {
-            kept.retain(|name| names.contains(name));
+            left_copies = drop_gone(kept, &names);
         });
         self.update_followings(|followings| followings.retain_playlists(&names));
-        Ok(())
+        Ok(left_copies)
     }
 
-    // The same for the smart playlists, of which only the record of the
-    // kept copies is kept
-    pub(crate) fn retain_smart(&self) -> std::io::Result<()> {
+    // The same for the smart playlists, of which only whether their copies
+    // are kept is kept
+    pub(crate) fn retain_smart(&self) -> std::io::Result<Vec<String>> {
         let names = sorted_names_in(&self.dir, Kind::SmartPlaylist)?;
+        let mut left_copies = Vec::new();
         kept_copies::update_kept_smart_playlists(&self.settings, |kept| {
-            kept.retain(|name| names.contains(name));
+            left_copies = drop_gone(kept, &names);
         });
-        Ok(())
+        Ok(left_copies)
     }
 
     // Renames a smart playlist's file, then what's kept by its name: what
@@ -293,6 +364,10 @@ impl PlaylistStore {
     // changes, which fails as `AlreadyExists`
     pub(crate) fn rename_smart(&self, name: &str, new_name: &str) -> std::io::Result<SmartRenamed> {
         crate::rule_files::rename_in(&self.dir, name, new_name)?;
+        // What one deleted outside the app left, as for `rename()`
+        let mut left_copies =
+            self.drop_kept_left(new_name, !self.has(new_name, Kind::Playlist), true);
+        left_copies.extend(self.drop_kept_left(name, !self.has(name, Kind::Playlist), false));
         let queue_followed = self.following("").is_some_and(|f| f.name == name);
         self.update_followings(|followings| followings.rename_followed(name, new_name));
         rename_picked_in(&self.dir, name, new_name);
@@ -300,6 +375,7 @@ impl PlaylistStore {
         Ok(SmartRenamed {
             kept,
             queue_following: queue_followed.then(|| self.following("")).flatten(),
+            left_copies,
         })
     }
 
@@ -311,7 +387,10 @@ impl PlaylistStore {
         if !kept_copies::is_kept(&self.settings, name) {
             return KeptRename::NotKept;
         }
-        let all = kept_copies::all_kept(&self.settings);
+        // Not those of playlists deleted outside the app, see
+        // `drop_kept_left()`, whose copies aren't written again
+        let mut all = kept_copies::all_kept(&self.settings);
+        all.retain(|kept| self.has(kept, Kind::Playlist) || self.has(kept, Kind::SmartPlaylist));
         if let Some(other) = kept_copies::colliding_copy(&all, name, new_name) {
             self.stop_keeping(name);
             return KeptRename::Collided { other };
@@ -576,10 +655,30 @@ impl PlaylistStore {
 
 // What `PlaylistStore::rename()` did: whether the playlist renamed is the
 // selected one, and what became of its kept copy
+// Drops the kept names not among the names of the playlists, and gives them
+fn drop_gone(kept: &mut Vec<String>, names: &[String]) -> Vec<String> {
+    let (staying, gone) = std::mem::take(kept)
+        .into_iter()
+        .partition(|name| names.contains(name));
+    *kept = staying;
+    gone
+}
+
 #[derive(Debug)]
 pub(crate) struct Renamed {
     pub(crate) selected: bool,
     pub(crate) kept: KeptRename,
+    // See `PlaylistStore::drop_kept_left()`
+    pub(crate) left_copies: Vec<String>,
+}
+
+// What `PlaylistStore::create()` did besides making the playlist: whether
+// it ended what a playlist of its name followed, and the names whose
+// copies were kept that it dropped, see `PlaylistStore::drop_kept_left()`
+#[derive(Debug)]
+pub(crate) struct Created {
+    pub(crate) following: bool,
+    pub(crate) left_copies: Vec<String>,
 }
 
 // What became of the kept copy of a playlist renamed, see
@@ -599,6 +698,8 @@ pub(crate) enum KeptRename {
 pub(crate) struct SmartRenamed {
     pub(crate) kept: KeptRename,
     pub(crate) queue_following: Option<Following>,
+    // See `PlaylistStore::drop_kept_left()`
+    pub(crate) left_copies: Vec<String>,
 }
 
 // What's kept of the queue besides what it follows, which playing dropped
@@ -637,6 +738,7 @@ pub(crate) struct Emptied {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search_query::{Mode, Query};
 
     // A store in a folder of its own, with settings kept in memory
     fn store() -> PlaylistStore {
@@ -810,19 +912,37 @@ mod tests {
         ResumePoint::load(&store.settings, name)
     }
 
+    fn kept_smart(store: &PlaylistStore) -> Vec<String> {
+        kept_copies::kept_smart_playlists(&store.settings)
+    }
+
+    fn keep_smart(store: &PlaylistStore, names: &[&str]) {
+        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
+            kept.extend(names.iter().map(ToString::to_string));
+        });
+    }
+
     #[test]
     fn a_new_playlist_takes_nothing_a_playlist_of_its_name_left() {
         let store = store();
-        // As one deleted outside the app
+        // As one deleted outside the app, with all that's kept of it, and
+        // a smart playlist of the name, as both kinds share the names of
+        // their copies
         filled(&store, "Mix");
+        kept_of(&store, "Mix");
+        keep_smart(&store, &["Mix"]);
         std::fs::remove_file(path_in(&store.dir, "Mix").unwrap()).unwrap();
-        assert!(store.create("Mix", &files(&["c"])).unwrap());
+        let created = store.create("Mix", &files(&["c"])).unwrap();
+        assert!(created.following);
+        assert_eq!(created.left_copies, ["Mix"]);
         assert_eq!(
             uris(&load_in(&store.dir, "Mix").unwrap()),
             uris(&files(&["c"]))
         );
         assert!(!is_shuffled_in(&store.dir, "Mix"));
         assert_eq!(store.following("Mix"), None);
+        assert_eq!(resume_point(&store, "Mix"), None);
+        assert!(kept(&store).is_empty() && kept_smart(&store).is_empty());
 
         // One that took the name since is kept
         let error = store.create("Mix", &[]).unwrap_err();
@@ -830,7 +950,30 @@ mod tests {
         assert_eq!(load_in(&store.dir, "Mix").unwrap().len(), 1);
         // The queue isn't a saved playlist
         assert!(store.create("", &[]).is_err());
-        assert!(!store.create("New", &[]).unwrap());
+        let created = store.create("New", &[]).unwrap();
+        assert!(!created.following && created.left_copies.is_empty());
+
+        // A smart playlist that's there keeps its copy
+        smart_playlist(&store, "Bach");
+        keep_smart(&store, &["Bach"]);
+        assert!(store.create("Bach", &[]).unwrap().left_copies.is_empty());
+        assert_eq!(kept_smart(&store), ["Bach"]);
+    }
+
+    #[test]
+    fn a_new_smart_playlist_takes_no_copy_a_playlist_of_its_name_left() {
+        let store = store();
+        kept_of(&store, "Mix");
+        keep_smart(&store, &["Mix"]);
+        let query = Query::parse("composer:bach", Mode::Rule);
+        let rule = SmartRule::new(&query).unwrap();
+        assert_eq!(store.create_smart("Mix", &rule).unwrap(), ["Mix"]);
+        assert!(store.has("Mix", Kind::SmartPlaylist));
+        assert!(kept(&store).is_empty() && kept_smart(&store).is_empty());
+
+        // One that took the name since is kept
+        let error = store.create_smart("Mix", &rule).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     }
 
     #[test]
@@ -893,7 +1036,39 @@ mod tests {
         let renamed = store.rename("Other", "Others").unwrap();
         assert!(!renamed.selected);
         assert_eq!(renamed.kept, KeptRename::NotKept);
+        assert!(renamed.left_copies.is_empty());
         assert_eq!(store.selected(), "Mine");
+    }
+
+    #[test]
+    fn a_renamed_playlist_takes_nothing_a_playlist_of_its_new_name_left() {
+        let store = store();
+        // As playlists deleted outside the app, of both kinds, one of the
+        // new name, and a smart one of the old name
+        kept_of(&store, "Gone");
+        keep_smart(&store, &["Gone", "Other"]);
+        create_in(&store.dir, "Other", &[]).unwrap();
+
+        let renamed = store.rename("Other", "Gone").unwrap();
+        // Not kept, as only the smart playlist that's gone was
+        assert_eq!(renamed.kept, KeptRename::NotKept);
+        assert_eq!(renamed.left_copies, ["Gone", "Other"]);
+        assert_eq!(resume_point(&store, "Gone"), None);
+        assert!(kept(&store).is_empty() && kept_smart(&store).is_empty());
+    }
+
+    // The copy of a kept playlist renamed is renamed with it, even if one
+    // deleted outside the app had the name its copy would take
+    #[test]
+    fn a_kept_copy_is_renamed_over_one_a_playlist_deleted_left() {
+        let store = store();
+        create_in(&store.dir, "Mix", &[]).unwrap();
+        kept_copies::update_kept_playlists(&store.settings, |kept| {
+            kept.extend(["Mix".to_string(), "TRIP".to_string()]);
+        });
+        let renamed = store.rename("Mix", "Trip").unwrap();
+        assert_eq!(renamed.kept, KeptRename::Renamed);
+        assert_eq!(kept(&store), ["Trip", "TRIP"]);
     }
 
     #[test]
@@ -919,6 +1094,7 @@ mod tests {
     fn a_kept_copy_that_would_replace_another_is_let_go() {
         let store = store();
         create_in(&store.dir, "Mix", &[]).unwrap();
+        create_in(&store.dir, "Other", &[]).unwrap();
         kept_copies::update_kept_playlists(&store.settings, |kept| {
             kept.extend(["Mix".to_string(), "Other".to_string()]);
         });
@@ -1029,7 +1205,7 @@ mod tests {
             kept.extend(["Bach".to_string(), "Gone smart".to_string()]);
         });
 
-        store.retain().unwrap();
+        assert_eq!(store.retain().unwrap(), ["Gone"]);
         for name in ["", "Mix"] {
             assert!(is_shuffled_in(&store.dir, name));
             assert!(resume_point(&store, name).is_some());
@@ -1040,7 +1216,7 @@ mod tests {
         assert_eq!(store.following("Gone"), None);
         assert_eq!(kept(&store), ["Mix"]);
 
-        store.retain_smart().unwrap();
+        assert_eq!(store.retain_smart().unwrap(), ["Gone smart"]);
         assert_eq!(kept_copies::kept_smart_playlists(&store.settings), ["Bach"]);
     }
 
@@ -1257,6 +1433,18 @@ mod tests {
         let renamed = store.rename_smart("Bach", "J. S. Bach").unwrap();
         assert_eq!(renamed.queue_following, None);
         assert_eq!(renamed.kept, KeptRename::Renamed);
+        assert!(renamed.left_copies.is_empty());
+
+        // Onto the name of a playlist deleted outside the app, which one
+        // of the old name was too
+        kept_copies::update_kept_playlists(&store.settings, |kept| {
+            kept.extend(["Gone".to_string(), "J. S. Bach".to_string()]);
+        });
+        let renamed = store.rename_smart("J. S. Bach", "Gone").unwrap();
+        assert_eq!(renamed.left_copies, ["Gone", "J. S. Bach"]);
+        assert_eq!(renamed.kept, KeptRename::Renamed);
+        assert!(kept(&store).is_empty());
+        assert_eq!(kept_smart(&store), ["Gone"]);
     }
 
     #[test]

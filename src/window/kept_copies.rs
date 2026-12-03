@@ -64,6 +64,9 @@ pub(crate) struct KeptCopies {
     smart_pending: Cell<bool>,
     // Whether the last scan read the music folders without failing
     scan_whole: Cell<bool>,
+    // The copies whose records are to go once the writer starts, see
+    // `Window::forget_copies()`
+    forgotten: RefCell<Vec<String>>,
 }
 
 impl KeptCopies {
@@ -102,6 +105,9 @@ impl Window {
     pub(super) fn setup_kept_copies(&self) {
         let (writer, reports) = Writer::start();
         let _ = self.imp().kept_copies.writer.set(writer);
+        // Those of the playlists deleted outside the app, see
+        // `setup_playlists()`
+        self.forget_copies(self.imp().kept_copies.forgotten.take());
         let win = self.downgrade();
         glib::spawn_future_local(async move {
             while let Ok(report) = reports.recv().await {
@@ -415,10 +421,35 @@ impl Window {
     // stays as it is, and is the user's from then on, see `Job::Forget`
     fn let_go_of_copy(&self, name: &str) {
         self.stop_keeping(name);
-        self.send_copy_job(|config| Job::Forget {
-            names: vec![name.to_string()],
-            config,
-        });
+        self.forget_copies(vec![name.to_string()]);
+    }
+
+    // The copies of playlists no longer kept stay as they are, and are the
+    // user's from then on, see `Job::Forget`: as when keeping one is turned
+    // off, or for those a playlist deleted outside the app left, see
+    // `PlaylistStore::drop_kept_left()`. Before the writer starts, they
+    // wait for it
+    pub(super) fn forget_copies(&self, names: Vec<String>) {
+        self.forget_copies_of(names, CopyConfig::from_settings(&self.imp().settings));
+    }
+
+    // The same, with the export folder whose copies that were to go are
+    // removed meanwhile, see `Job::Forget`
+    fn forget_copies_of(&self, names: Vec<String>, config: Option<CopyConfig>) {
+        if names.is_empty() {
+            return;
+        }
+        let kept = &self.imp().kept_copies;
+        {
+            let mut dirty = kept.dirty.borrow_mut();
+            for name in &names {
+                dirty.remove(name);
+            }
+        }
+        match kept.writer.get() {
+            Some(writer) => writer.send(Job::Forget { names, config }),
+            None => kept.forgotten.borrow_mut().extend(names),
+        }
     }
 
     // Stop Keeping Copies, in Preferences: no copy is kept from then on,
@@ -432,9 +463,7 @@ impl Window {
         if names.is_empty() {
             return false;
         }
-        if let (Some(config), Some(writer)) = (config, self.imp().kept_copies.writer.get()) {
-            writer.send(Job::Forget { names, config });
-        }
+        self.forget_copies_of(names, config);
         true
     }
 

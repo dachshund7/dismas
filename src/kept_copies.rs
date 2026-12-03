@@ -262,10 +262,11 @@ pub(crate) enum Job {
     // Keeping the copies of playlists was turned off: the copies stay, and
     // are the user's from then on. Their records go, or a playlist kept
     // later under the same name would write over its copy without asking,
-    // as the record says Dismas wrote it
+    // as the record says Dismas wrote it. The records are kept by name,
+    // so they go without an export folder, `config`, too
     Forget {
         names: Vec<String>,
-        config: CopyConfig,
+        config: Option<CopyConfig>,
     },
     Flush(mpsc::Sender<()>),
 }
@@ -277,8 +278,8 @@ impl Job {
             | Self::WriteTracks { config, .. }
             | Self::Startup { config, .. }
             | Self::Rename { config, .. }
-            | Self::Remove { config, .. }
-            | Self::Forget { config, .. } => Some(config),
+            | Self::Remove { config, .. } => Some(config),
+            Self::Forget { config, .. } => config.as_ref(),
             Self::Flush(_) => None,
         }
     }

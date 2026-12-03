@@ -22,11 +22,13 @@ impl Window {
         // Or any other, e.g. outside the app, leaving what's kept of it
         // behind; when they can't be listed, tidying up waits for the next
         // start
-        if let Err(e) = self.playlists().retain() {
-            log::warn!("Unable to list the playlists: {e}");
+        match self.playlists().retain() {
+            Ok(left_copies) => self.forget_copies(left_copies),
+            Err(e) => log::warn!("Unable to list the playlists: {e}"),
         }
-        if let Err(e) = self.playlists().retain_smart() {
-            log::warn!("Unable to list the smart playlists: {e}");
+        match self.playlists().retain_smart() {
+            Ok(left_copies) => self.forget_copies(left_copies),
+            Err(e) => log::warn!("Unable to list the smart playlists: {e}"),
         }
         self.update_playlist_labels();
         self.update_playlists_menu();
@@ -672,7 +674,9 @@ impl Window {
 
     // Makes a playlist of the tracks, see `PlaylistStore::create()`
     pub(super) fn make_playlist(&self, name: &str, files: &[gio::File]) -> std::io::Result<()> {
-        if self.playlists().create(name, files)? {
+        let created = self.playlists().create(name, files)?;
+        self.forget_copies(created.left_copies);
+        if created.following {
             self.show_following();
         }
         Ok(())
@@ -711,7 +715,8 @@ impl Window {
                 .ok_or_else(|| std::io::Error::other("Unable to read the queue"))
                 .and_then(|files| win.playlists().save_queue_as(&name, &files));
             match result {
-                Ok(()) => {
+                Ok(left_copies) => {
+                    win.forget_copies(left_copies);
                     // It can take in the new tracks of the smart playlist
                     // the queue follows
                     win.show_following();
@@ -744,6 +749,7 @@ impl Window {
                 return;
             }
         };
+        self.forget_copies(renamed.left_copies);
         self.kept_copy_renamed(name, new_name, renamed.kept);
         // Before the rows are made again, which go by what's shown then
         self.show_following();
