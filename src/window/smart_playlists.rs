@@ -310,7 +310,8 @@ impl Window {
             dialog.renamed(&name);
             self.shown_renamed(old_name, &name, playlists::Kind::SmartPlaylist);
             self.following_renamed(old_name, &name);
-            self.kept_playlist_renamed(old_name, &name);
+            let kept = self.playlists().rename_kept(old_name, &name);
+            self.kept_copy_renamed(old_name, &name, kept);
         }
         if let Some(rule) = &rule {
             let written = match old_name {

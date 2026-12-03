@@ -13,7 +13,7 @@
 // reports, for the rows, the toasts and the copies of the playlists
 
 use super::*;
-use crate::resume_point::ResumePoints;
+use crate::{kept_copies, resume_point::ResumePoints};
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlaylistStore {
@@ -101,6 +101,57 @@ impl PlaylistStore {
         Ok(())
     }
 
+    // Renames a saved playlist, with what's kept of it: its file first,
+    // and its order from before a shuffle, then where playback was in it,
+    // what it follows, whether its copy is kept, see `rename_kept()`, and
+    // whether it's selected; the new name has been checked with
+    // `check_name()`. A playlist that took the new name since is kept, and
+    // nothing changes, which fails as `AlreadyExists`
+    pub(crate) fn rename(&self, name: &str, new_name: &str) -> std::io::Result<Renamed> {
+        let new_name = new_name.trim();
+        if name.is_empty() || new_name.is_empty() {
+            return Err(invalid_name(if name.is_empty() { name } else { new_name }));
+        }
+        rename_in(&self.dir, name, new_name)?;
+        ResumePoints::update(&self.settings, |points| points.rename(name, new_name));
+        self.update_followings(|followings| followings.rename(name, new_name));
+        let kept = self.rename_kept(name, new_name);
+        let selected = self.selected() == name;
+        if selected {
+            self.select(new_name);
+        }
+        Ok(Renamed { selected, kept })
+    }
+
+    // A playlist or a smart playlist was renamed: its copy is kept under
+    // the new name, if it was, unless that's the name of another kept copy,
+    // on drives that ignore case too. Then it's no longer kept, as it can't
+    // follow the playlist, and the copy goes, see `KeptRename::Collided`
+    pub(crate) fn rename_kept(&self, name: &str, new_name: &str) -> KeptRename {
+        let kept = kept_copies::kept_playlists(&self.settings);
+        let kept_smart = kept_copies::kept_smart_playlists(&self.settings);
+        let is_kept = !name.is_empty() && kept.iter().any(|kept| kept == name)
+            || kept_smart.iter().any(|kept| kept == name);
+        if !is_kept {
+            return KeptRename::NotKept;
+        }
+        let all: Vec<String> = kept.into_iter().chain(kept_smart).collect();
+        if let Some(other) = kept_copies::colliding_copy(&all, name, new_name) {
+            let drop = |kept: &mut Vec<String>| kept.retain(|kept| kept != name);
+            kept_copies::update_kept_playlists(&self.settings, drop);
+            kept_copies::update_kept_smart_playlists(&self.settings, drop);
+            return KeptRename::Collided { other };
+        }
+        let rename = |kept: &mut Vec<String>| {
+            if let Some(kept) = kept.iter_mut().find(|kept| *kept == name) {
+                *kept = new_name.to_string();
+            }
+        };
+        kept_copies::update_kept_playlists(&self.settings, rename);
+        kept_copies::update_kept_smart_playlists(&self.settings, rename);
+        KeptRename::Renamed
+    }
+
     // Empties a playlist, the selected one, whose tracks the queue no
     // longer has: its file, so that its tracks don't come back at the next
     // start, its order from before a shuffle, and what it followed, see
@@ -184,6 +235,25 @@ impl PlaylistStore {
         }
         following
     }
+}
+
+// What `PlaylistStore::rename()` did: whether the playlist renamed is the
+// selected one, and what became of its kept copy
+#[derive(Debug)]
+pub(crate) struct Renamed {
+    pub(crate) selected: bool,
+    pub(crate) kept: KeptRename,
+}
+
+// What became of the kept copy of a playlist renamed, see
+// `PlaylistStore::rename_kept()`
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum KeptRename {
+    NotKept,
+    // Kept under the new name, which the copy is to be renamed to
+    Renamed,
+    // No longer kept, as its new name is that of the copy of `other`
+    Collided { other: String },
 }
 
 // What `PlaylistStore::empty()` did: whether it wrote the playlist's file,
@@ -393,6 +463,78 @@ mod tests {
         store.save_queue_as("Endless", &queue).unwrap();
         assert_eq!(store.following("Endless"), None);
         assert!(!is_shuffled_in(&store.dir, "Endless"));
+    }
+
+    fn kept(store: &PlaylistStore) -> Vec<String> {
+        kept_copies::kept_playlists(&store.settings)
+    }
+
+    #[test]
+    fn a_renamed_playlist_keeps_all_it_had() {
+        let store = store();
+        filled(&store, "Mix");
+        ResumePoints::update(&store.settings, |points| {
+            points.set("Mix", point("file:///a"))
+        });
+        kept_copies::update_kept_playlists(&store.settings, |kept| kept.push("Mix".to_string()));
+        store.select("Mix");
+
+        let renamed = store.rename("Mix", " Mine ").unwrap();
+        assert!(renamed.selected);
+        assert_eq!(renamed.kept, KeptRename::Renamed);
+        assert!(!exists_in(&store.dir, "Mix"));
+        assert_eq!(load_in(&store.dir, "Mine").unwrap().len(), 2);
+        assert!(is_shuffled_in(&store.dir, "Mine") && !is_shuffled_in(&store.dir, "Mix"));
+        assert_eq!(resume_point(&store, "Mine"), Some(point("file:///a")));
+        assert_eq!(resume_point(&store, "Mix"), None);
+        assert_eq!(store.following("Mine"), Some(following("Bach")));
+        assert_eq!(store.following("Mix"), None);
+        assert_eq!(kept(&store), ["Mine"]);
+        assert_eq!(store.selected(), "Mine");
+
+        // Another one, which isn't selected nor kept
+        create_in(&store.dir, "Other", &[]).unwrap();
+        let renamed = store.rename("Other", "Others").unwrap();
+        assert!(!renamed.selected);
+        assert_eq!(renamed.kept, KeptRename::NotKept);
+        assert_eq!(store.selected(), "Mine");
+    }
+
+    #[test]
+    fn a_rename_onto_a_name_taken_since_changes_nothing() {
+        let store = store();
+        filled(&store, "Mix");
+        create_in(&store.dir, "Taken", &[]).unwrap();
+        store.select("Mix");
+        let error = store.rename("Mix", "Taken").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(load_in(&store.dir, "Mix").unwrap().len(), 2);
+        assert_eq!(store.following("Mix"), Some(following("Bach")));
+        assert_eq!(store.selected(), "Mix");
+        // Nor can the queue be renamed, or a playlist renamed to it
+        assert!(store.rename("", "Queue").is_err());
+        assert!(store.rename("Mix", " ").is_err());
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 0);
+    }
+
+    // The copy of a playlist renamed to a name whose copy another kept
+    // playlist has, on a drive that ignores case, is no longer kept
+    #[test]
+    fn a_kept_copy_that_would_replace_another_is_let_go() {
+        let store = store();
+        create_in(&store.dir, "Mix", &[]).unwrap();
+        kept_copies::update_kept_playlists(&store.settings, |kept| {
+            kept.extend(["Mix".to_string(), "Other".to_string()]);
+        });
+        let renamed = store.rename("Mix", "OTHER").unwrap();
+        assert_eq!(
+            renamed.kept,
+            KeptRename::Collided {
+                other: "Other".to_string()
+            }
+        );
+        assert_eq!(kept(&store), ["Other"]);
+        assert!(exists_in(&store.dir, "OTHER"));
     }
 
     #[test]

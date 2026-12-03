@@ -24,6 +24,7 @@ use adw::prelude::*;
 use super::*;
 use crate::{
     kept_copies::{self as copies, CopyConfig, Job, Outcome, Report, Writer},
+    playlists::KeptRename,
     search_query::Query,
 };
 
@@ -494,34 +495,30 @@ impl Window {
         });
     }
 
-    // A playlist or a smart playlist was renamed
-    pub(super) fn kept_playlist_renamed(&self, name: &str, new_name: &str) {
-        if !self.is_kept(name) {
-            return;
-        }
-        let settings = &self.imp().settings;
-        // The copy can't follow the playlist, so it goes, as with any
-        // rename the old name does, rather than stay behind, never written
-        // again; the user is told once the thread says whether it went
-        if let Some(other) = copies::colliding_copy(&self.all_kept(), name, new_name) {
-            self.stop_keeping(name);
-            let sent = self.send_copy_job(|config| Job::Remove {
-                name: name.to_string(),
-                config,
-                collided: Some(other.clone()),
-            });
-            if !sent {
-                self.tell_collided(name, &other, false);
+    // A playlist or a smart playlist was renamed, and the store renamed
+    // its kept copy's record, as `kept` says, see
+    // `PlaylistStore::rename_kept()`
+    pub(super) fn kept_copy_renamed(&self, name: &str, new_name: &str, kept: KeptRename) {
+        match kept {
+            KeptRename::NotKept => return,
+            // The copy can't follow the playlist, so it goes, as with any
+            // rename the old name does, rather than stay behind, never
+            // written again; the user is told once the thread says whether
+            // it went
+            KeptRename::Collided { other } => {
+                self.imp().kept_copies.dirty.borrow_mut().remove(name);
+                let sent = self.send_copy_job(|config| Job::Remove {
+                    name: name.to_string(),
+                    config,
+                    collided: Some(other.clone()),
+                });
+                if !sent {
+                    self.tell_collided(name, &other, false);
+                }
+                return;
             }
-            return;
+            KeptRename::Renamed => {}
         }
-        let rename = |kept: &mut Vec<String>| {
-            if let Some(kept) = kept.iter_mut().find(|kept| *kept == name) {
-                *kept = new_name.to_string();
-            }
-        };
-        copies::update_kept_playlists(settings, rename);
-        copies::update_kept_smart_playlists(settings, rename);
         self.imp().kept_copies.dirty.borrow_mut().remove(name);
         self.send_copy_job(|config| Job::Rename {
             name: name.to_string(),

@@ -204,13 +204,6 @@ impl Window {
         }
     }
 
-    // Before the rows are made again, which go by what's shown then
-    pub(super) fn playlist_following_renamed(&self, playlist: &str, new_name: &str) {
-        self.playlists()
-            .update_followings(|followings| followings.rename(playlist, new_name));
-        self.show_following();
-    }
-
     pub(super) fn retain_playlist_followings(&self, names: &[String]) {
         self.playlists()
             .update_followings(|followings| followings.retain_playlists(names));

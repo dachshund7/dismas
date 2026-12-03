@@ -31,7 +31,7 @@ mod followings;
 mod store;
 
 pub(crate) use followings::{Following, Followings};
-pub(crate) use store::{Emptied, PlaylistStore};
+pub(crate) use store::{Emptied, KeptRename, PlaylistStore};
 
 const EXTENSION: &str = "m3u8";
 
@@ -295,10 +295,6 @@ fn create_in(dir: &Path, name: &str, files: &[gio::File]) -> std::io::Result<()>
 
 // Renames a saved playlist, and the order it had before it was shuffled;
 // the new name has been checked with `check_name()`
-pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
-    rename_in(&data_dir(), name, new_name.trim())
-}
-
 fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let path = |dir: &Path, name: &str| path_in(dir, name).ok_or_else(|| invalid_name(name));
     utils::rename_without_replacing(&path(dir, name)?, &path(dir, new_name)?)?;

@@ -743,21 +743,22 @@ impl Window {
     // The tracks in the queue stay as they are, even when the playlist is
     // the selected one, which keeps playing
     fn rename_playlist(&self, name: &str, new_name: &str) {
-        if let Err(e) = playlists::rename(name, new_name) {
-            log::warn!("Unable to rename the playlist '{name}': {e}");
-            self.add_toast(naming_error(&e, i18n("Unable to rename the playlist")));
-            return;
-        }
-        ResumePoints::update(&self.imp().settings, |points| {
-            points.rename(name, new_name);
-        });
-        self.kept_playlist_renamed(name, new_name);
-        self.playlist_following_renamed(name, new_name);
+        let renamed = match self.playlists().rename(name, new_name) {
+            Ok(renamed) => renamed,
+            Err(e) => {
+                log::warn!("Unable to rename the playlist '{name}': {e}");
+                self.add_toast(naming_error(&e, i18n("Unable to rename the playlist")));
+                return;
+            }
+        };
+        self.kept_copy_renamed(name, new_name, renamed.kept);
+        // Before the rows are made again, which go by what's shown then
+        self.show_following();
         self.shown_renamed(name, new_name, playlists::Kind::Playlist);
         self.imp().playlists_page.playlist_renamed(name, new_name);
 
-        if self.selected_playlist() == name {
-            self.set_selected_playlist(new_name);
+        if renamed.selected {
+            self.selected_playlist_changed();
         } else {
             self.update_playlists_page();
             self.update_playlists_menu();
