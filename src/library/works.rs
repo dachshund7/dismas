@@ -1120,6 +1120,10 @@ fn performer_lines(entries: &str) -> impl Iterator<Item = (PerformerKind, &str, 
     })
 }
 
+// How much of a work's name its key is made of: far more than any has,
+// so that no key changes, see `named_work_key()`
+const MAX_KEY_NAME_LEN: usize = 4096;
+
 // The keys of the conductors and performers of a track, see
 // `performer_entries()`, which tell them apart
 fn performer_keys(entries: Option<&str>) -> impl Iterator<Item = &str> {
@@ -1134,8 +1138,11 @@ fn performer_keys(entries: Option<&str>) -> impl Iterator<Item = &str> {
 // can hold that character too, so it's a space in the name and the
 // composers' keys, or a WORK "Mass\x1fGuillaume de Machaut" by Philippe de
 // Vitry would take the key of a "Mass" by both. Keys without it stay as they
-// were, as `plays.db` keeps favorite works by their keys
+// were, as `plays.db` keeps favorite works by their keys. The name is cut at
+// `MAX_KEY_NAME_LEN`, as the WORK tag of a crafted file could otherwise put
+// megabytes in the library's indexes
 pub(crate) fn named_work_key(name: &str, composers: &[WorkComposer]) -> String {
+    let name = &name[..name.floor_char_boundary(MAX_KEY_NAME_LEN)];
     let part = |key: &str| {
         if key.contains('\x1f') {
             composer_key(&key.replace('\x1f', " "))
@@ -1167,5 +1174,18 @@ mod tests {
             super::performer_keys(Some(entries)).collect::<Vec<_>>(),
             ["vaclav luks"]
         );
+    }
+
+    // A crafted WORK tag of megabytes makes a key of a few kilobytes; a
+    // name of the length of any real one is as it was
+    #[test]
+    fn the_key_of_a_work_has_as_much_of_its_name_as_is_kept() {
+        let key = super::named_work_key(&"é".repeat(1_000_000), &[]);
+        assert!(
+            key.len() <= super::MAX_KEY_NAME_LEN + 4,
+            "{} bytes",
+            key.len()
+        );
+        assert_eq!(super::named_work_key("Mass", &[]), "t:mass\x1f");
     }
 }
