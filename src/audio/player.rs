@@ -346,6 +346,51 @@ impl Ended {
     }
 }
 
+// The longest quitting waits for the listens still being written, see
+// `AudioPlayer::wait_for_listens()`: as long as a write waits for plays.db
+// while another connection writes to it
+const LISTENS_WAIT: Duration = Duration::from_secs(5);
+
+// How many listens are being written in the background, see `end_listen()`
+#[derive(Debug, Default)]
+struct ListensWriting {
+    count: std::sync::Mutex<usize>,
+    done: std::sync::Condvar,
+}
+
+impl ListensWriting {
+    // Counts one more, until what it gives is dropped, even by a panic
+    fn start(self: &std::sync::Arc<Self>) -> ListenWrite {
+        *self.lock() += 1;
+        ListenWrite(std::sync::Arc::clone(self))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Waits for all of them to end, `limit` at most; whether they did
+    fn wait(&self, limit: Duration) -> bool {
+        let count = self.lock();
+        let (_count, waited) = self
+            .done
+            .wait_timeout_while(count, limit, |count| *count > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !waited.timed_out()
+    }
+}
+
+struct ListenWrite(std::sync::Arc<ListensWriting>);
+
+impl Drop for ListenWrite {
+    fn drop(&mut self) {
+        *self.0.lock() -= 1;
+        self.0.done.notify_all();
+    }
+}
+
 // What Play does
 #[derive(Debug, PartialEq)]
 enum OnPlay {
@@ -407,6 +452,8 @@ pub(crate) struct AudioPlayer {
     timer_track: RefCell<Option<Track>>,
     // How long the current track has been heard, for the smart playlists
     listens: RefCell<ListenTracker>,
+    // The listens that ended, still being written, see `end_listen()`
+    listens_writing: std::sync::Arc<ListensWriting>,
     // The tracks that failed to play one after the other, to stop rather
     // than go round a queue none of whose tracks plays, or go on through
     // one whose every track fails
@@ -501,6 +548,7 @@ impl AudioPlayer {
             tops_up: Cell::new(false),
             timer_track: RefCell::default(),
             listens: RefCell::default(),
+            listens_writing: std::sync::Arc::default(),
             failed: RefCell::default(),
             kept_volume: Rc::new(kept_volume),
             shown_cover: RefCell::default(),
@@ -1520,12 +1568,15 @@ impl AudioPlayer {
     }
 
     // Logs the listen to the current track, if it was heard long enough,
-    // in the background
+    // in the background, which quitting waits for, see
+    // `wait_for_listens()`
     fn end_listen(&self) {
         if let Some(listen) = self.finish_listen() {
             let generation = play_stats::history_generation();
             let sender = self.sender.clone();
+            let writing = self.listens_writing.start();
             gio::spawn_blocking(move || {
+                let _writing = writing;
                 if play_stats::record(&listen, generation).is_some()
                     && let Err(e) = sender.try_send(PlaybackAction::ListenRecorded(listen.uri))
                 {
@@ -1541,6 +1592,14 @@ impl AudioPlayer {
     fn listen_recorded(&self, uri: &str) {
         if self.state.track().is_some_and(|track| track.uri() == uri) {
             self.current_track_stats_changed();
+        }
+    }
+
+    // Waits for the listens that ended to be written, at quit, as the
+    // background stops with the process; `LISTENS_WAIT` at most
+    pub(crate) fn wait_for_listens(&self) {
+        if !self.listens_writing.wait(LISTENS_WAIT) {
+            warn!("Quitting before the last listens were logged");
         }
     }
 
@@ -1976,6 +2035,29 @@ mod tests {
         assert!(resumes_at_end(200, 200));
         assert!(!resumes_at_end(199, 200));
         assert!(!resumes_at_end(30, 0));
+    }
+
+    // Quitting waits for the listens being written, and no longer than it
+    // can; one whose write panicked is done with too
+    #[test]
+    fn quitting_waits_for_the_listens_being_written() {
+        let writing = Arc::new(ListensWriting::default());
+        assert!(writing.wait(Duration::ZERO));
+        let first = writing.start();
+        let second = writing.start();
+        assert!(!writing.wait(Duration::from_millis(10)));
+        let panicked = std::thread::spawn(move || {
+            let _second = second;
+            panic!("a write that failed");
+        });
+        assert!(panicked.join().is_err());
+        let written = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(first);
+        });
+        assert!(writing.wait(Duration::from_secs(10)));
+        assert_eq!(*writing.lock(), 0);
+        written.join().unwrap();
     }
 
     #[test]
