@@ -677,13 +677,11 @@ impl Window {
         entry.select_region(0, -1);
     }
 
-    // Makes the file of a playlist of the tracks, see
-    // `playlists::create_with_tracks()`. What's left of one of its name,
-    // deleted outside the app, goes, as its order from before a shuffle
-    // does: the smart playlist it followed
+    // Makes a playlist of the tracks, see `PlaylistStore::create()`
     pub(super) fn make_playlist(&self, name: &str, files: &[gio::File]) -> std::io::Result<()> {
-        playlists::create_with_tracks(name, files)?;
-        self.playlist_following_deleted(name);
+        if self.playlists().create(name, files)? {
+            self.show_following();
+        }
         Ok(())
     }
 
@@ -714,19 +712,16 @@ impl Window {
             } else {
                 playlists::load("")
             };
+            // Where the queue is, which the playlist goes on from
+            win.save_resume_point();
             let result = files
                 .ok_or_else(|| std::io::Error::other("Unable to read the queue"))
-                .and_then(|files| win.make_playlist(&name, &files));
+                .and_then(|files| win.playlists().save_queue_as(&name, &files));
             match result {
                 Ok(()) => {
-                    // Shuffled like the queue, to put back the same order,
-                    // and going on from where it is once it's played
-                    playlists::copy_unshuffled("", &name);
-                    win.save_resume_point();
-                    ResumePoints::update(&win.imp().settings, |points| points.copy("", &name));
-                    // And takes in the new tracks of the smart playlist the
-                    // queue follows, if any
-                    win.queue_following_copied(&name);
+                    // It can take in the new tracks of the smart playlist
+                    // the queue follows
+                    win.show_following();
                     win.update_playlists_page();
                     win.update_playlists_menu();
                     // Translators: `{playlist}` must be left unmodified; it

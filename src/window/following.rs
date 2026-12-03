@@ -29,7 +29,7 @@
 //
 // A saved playlist follows a smart playlist too once it's saved from a
 // queue that follows one, which isn't endless, see
-// `queue_following_copied()`, and keeps following it while other tracks
+// `PlaylistStore::save_queue_as()`, and keeps following it while other tracks
 // play in the queue. It takes in all the new tracks, at its end, as only
 // the queue plays while they come in, see `take_playlist_arrivals()`: none
 // wait to be offered, and none are mixed in. It ends with its row's Stop
@@ -201,17 +201,6 @@ impl Window {
     pub(super) fn stop_playlist_following(&self, playlist: &str) {
         if !playlist.is_empty() {
             self.set_playlist_following(playlist, None);
-        }
-    }
-
-    // Save as Playlist… on a queue that follows a smart playlist: the saved
-    // playlist follows it too, from where the queue is, and goes on doing
-    // so while other tracks play. Not an endless one, which only the queue
-    // follows, as it takes more tracks as it's about to end. The tracks that
-    // wait for the queue go on waiting for it alone
-    pub(super) fn queue_following_copied(&self, playlist: &str) {
-        if let Some(copied) = self.following().as_ref().and_then(Following::copied) {
-            self.set_playlist_following(playlist, Some(&copied));
         }
     }
 

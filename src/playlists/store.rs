@@ -13,6 +13,7 @@
 // reports, for the rows, the toasts and the copies of the playlists
 
 use super::*;
+use crate::resume_point::ResumePoints;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlaylistStore {
@@ -64,6 +65,40 @@ impl PlaylistStore {
         }
         save_in(&self.dir, name, files);
         true
+    }
+
+    // Makes a saved playlist of the tracks; the name has been checked with
+    // `check_name()`. A playlist that took the name since is kept, and the
+    // new one isn't made, which fails as `AlreadyExists`. What a playlist of
+    // that name left, as one deleted outside the app, goes: its order from
+    // before a shuffle, and what it followed. Gives whether it followed
+    // something, which the rows of the playlists say
+    pub(crate) fn create(&self, name: &str, files: &[gio::File]) -> std::io::Result<bool> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(invalid_name(name));
+        }
+        create_in(&self.dir, name, files)?;
+        let followed = self.following(name).is_some();
+        if followed {
+            self.set_following(name, None);
+        }
+        Ok(followed)
+    }
+
+    // Makes a saved playlist of the queue's tracks, `files`, which goes on
+    // as the queue would: shuffled like it, to put back the same order,
+    // from where it is once it's played, and following what it follows, if
+    // anything, see `Following::copied()`. The queue's point is saved first
+    pub(crate) fn save_queue_as(&self, name: &str, files: &[gio::File]) -> std::io::Result<()> {
+        let name = name.trim();
+        self.create(name, files)?;
+        copy_unshuffled_in(&self.dir, "", name);
+        ResumePoints::update(&self.settings, |points| points.copy("", name));
+        if let Some(copied) = self.following("").as_ref().and_then(Following::copied) {
+            self.set_following(name, Some(&copied));
+        }
+        Ok(())
     }
 
     // Empties a playlist, the selected one, whose tracks the queue no
@@ -164,6 +199,7 @@ pub(crate) struct Emptied {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resume_point::ResumePoint;
 
     // A store in a folder of its own, with settings kept in memory
     fn store() -> PlaylistStore {
@@ -294,6 +330,69 @@ mod tests {
         assert_eq!(store.end_following(""), None);
         assert!(store.followings().has(""));
         assert!(picks(&store).is_empty());
+    }
+
+    fn point(uri: &str) -> ResumePoint {
+        ResumePoint {
+            uri: uri.to_string(),
+            index: 1,
+            position: 30,
+        }
+    }
+
+    fn resume_point(store: &PlaylistStore, name: &str) -> Option<ResumePoint> {
+        ResumePoint::load(&store.settings, name)
+    }
+
+    #[test]
+    fn a_new_playlist_takes_nothing_a_playlist_of_its_name_left() {
+        let store = store();
+        // As one deleted outside the app
+        filled(&store, "Mix");
+        std::fs::remove_file(path_in(&store.dir, "Mix").unwrap()).unwrap();
+        assert!(store.create("Mix", &files(&["c"])).unwrap());
+        assert_eq!(
+            uris(&load_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["c"]))
+        );
+        assert!(!is_shuffled_in(&store.dir, "Mix"));
+        assert_eq!(store.following("Mix"), None);
+
+        // One that took the name since is kept
+        let error = store.create("Mix", &[]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(load_in(&store.dir, "Mix").unwrap().len(), 1);
+        // The queue isn't a saved playlist
+        assert!(store.create("", &[]).is_err());
+        assert!(!store.create("New", &[]).unwrap());
+    }
+
+    #[test]
+    fn a_queue_saved_as_a_playlist_goes_on_as_the_queue_would() {
+        let store = store();
+        filled(&store, "");
+        ResumePoints::update(&store.settings, |points| points.set("", point("file:///a")));
+        let queue = load_in(&store.dir, "").unwrap();
+        store.save_queue_as("Mine", &queue).unwrap();
+        assert_eq!(uris(&load_in(&store.dir, "Mine").unwrap()), uris(&queue));
+        assert_eq!(
+            load_unshuffled_in(&store.dir, "Mine").map(|files| uris(&files)),
+            Some(uris(&files(&["a"])))
+        );
+        assert_eq!(resume_point(&store, "Mine"), Some(point("file:///a")));
+        assert_eq!(store.following("Mine"), following("Bach").copied());
+
+        // Not an endless smart playlist's, which only the queue follows,
+        // nor an order from before a shuffle that the queue doesn't have
+        let endless = Following {
+            rule: "composer:bach limit:2h by:track".to_string(),
+            ..following("Bach")
+        };
+        store.set_following("", Some(&endless));
+        drop_unshuffled_in(&store.dir, "");
+        store.save_queue_as("Endless", &queue).unwrap();
+        assert_eq!(store.following("Endless"), None);
+        assert!(!is_shuffled_in(&store.dir, "Endless"));
     }
 
     #[test]

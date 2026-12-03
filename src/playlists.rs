@@ -280,10 +280,6 @@ fn fits_file_name(name: &str) -> bool {
 // `check_name()`. A playlist that took the name since is kept, with its
 // order from before it was shuffled, and the new one isn't made, which
 // fails as `AlreadyExists`
-pub(crate) fn create_with_tracks(name: &str, files: &[gio::File]) -> std::io::Result<()> {
-    create_in(&data_dir(), name.trim(), files)
-}
-
 fn create_in(dir: &Path, name: &str, files: &[gio::File]) -> std::io::Result<()> {
     let path = path_in(dir, name).ok_or_else(|| invalid_name(name))?;
     write_new_bytes(&path, format_m3u(files).as_bytes())?;
@@ -384,10 +380,6 @@ fn drop_unshuffled_in(dir: &Path, name: &str) {
 }
 
 // A playlist made with the tracks of another one is shuffled like it
-pub(crate) fn copy_unshuffled(name: &str, new_name: &str) {
-    copy_unshuffled_in(&data_dir(), name, new_name);
-}
-
 fn copy_unshuffled_in(dir: &Path, name: &str, new_name: &str) {
     match load_unshuffled_in(dir, name) {
         Some(files) => {
