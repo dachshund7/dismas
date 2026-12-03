@@ -609,9 +609,10 @@ impl SmartPlaylistDialog {
     }
 
     // Whether anything was changed since the dialog opened: the rule, the
-    // name, the description or Keep Going. A new smart playlist opens with
-    // none of them but its rule; the one edited with its file's, and with
-    // the name it was renamed to, see `renamed()`
+    // name, the description or Keep Going, which only counts for a rule
+    // with a limit, as it's saved. A new smart playlist opens with none of
+    // them but its rule; the one edited with its file's, and with the name
+    // it was renamed to, see `renamed()`
     fn changed(&self) -> bool {
         let imp = self.imp();
         let edited = imp.edited.borrow();
@@ -626,7 +627,7 @@ impl SmartPlaylistDialog {
         self.rule_typed()
             || imp.name_row.text().trim() != name
             || imp.description_row.text() != description
-            || imp.endless_row.is_active() != endless
+            || (imp.endless_row.is_active() && imp.endless_row.is_sensitive()) != endless
     }
 
     // Esc and Cancel ask before they lose a change, see `ask_to_discard()`
