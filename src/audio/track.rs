@@ -451,8 +451,9 @@ impl TrackData {
         self.cover_info().map(CoverInfo::row_texture)
     }
 
-    pub(crate) fn cover_cache(&self) -> Option<&PathBuf> {
-        self.cover_info()?.cache()
+    // The file of its album's cover for MPRIS, once the player read it
+    pub(crate) fn cover_file(&self) -> Option<&Path> {
+        self.cover.as_ref()?.file()
     }
 
     // A track of a playlist whose file isn't there, e.g. on a drive that
@@ -1062,7 +1063,7 @@ impl Track {
         self.imp()
             .data
             .borrow()
-            .cover_cache()
+            .cover_file()
             .map(gio::File::for_path)
     }
 

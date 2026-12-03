@@ -511,7 +511,7 @@ impl Controller for MprisController {
         self.publish_track();
     }
 
-    // Only the cover's file, once it's read: setting the track again would
+    // Only the cover's file, once it's written: setting the track again would
     // read its stats and its lyrics again, which wait while tracks are
     // skipped
     fn update_cover(&self, track: &Track) {
@@ -844,7 +844,8 @@ fn setup_signals(
     });
 }
 
-// The file of the track's cover, once it's read. MPRIS should really
+// The file of the track's cover, once the player read it and it's
+// written, see `AudioPlayer::write_cover_file()`. MPRIS should really
 // support passing a bytes buffer for the cover art, instead of requiring
 // this ridiculous charade
 fn art_url(track: &Track) -> Option<String> {

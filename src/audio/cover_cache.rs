@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, prelude::*};
 use log::{debug, warn};
 use sha2::{Digest, Sha256};
 
@@ -51,7 +51,6 @@ const COVER_SEARCH_TIME: Duration = Duration::from_secs(10);
 pub(crate) struct CoverInfo {
     row_texture: gdk::Texture,
     theme: CoverTheme,
-    cache: Option<PathBuf>,
 }
 
 impl CoverInfo {
@@ -64,10 +63,6 @@ impl CoverInfo {
     pub(crate) fn theme(&self) -> CoverTheme {
         self.theme
     }
-
-    pub(crate) fn cache(&self) -> Option<&PathBuf> {
-        self.cache.as_ref()
-    }
 }
 
 // The cover of an album, read once for all its tracks when one of them is
@@ -76,7 +71,15 @@ impl CoverInfo {
 // unset, to be read again, as a drive that's gone isn't an album without a
 // cover. Once set, it doesn't change: a cover that changed gets a slot of
 // its own, see `CoverCache::forget()`
-type CoverSlot = Arc<OnceLock<Option<CoverInfo>>>;
+#[derive(Debug, Default)]
+struct Slot {
+    info: OnceLock<Option<CoverInfo>>,
+    // Its file for MPRIS, none if it couldn't be written, see
+    // `CoverCache::write_file()`
+    file: OnceLock<Option<PathBuf>>,
+}
+
+type CoverSlot = Arc<Slot>;
 
 // The cover of a track, shared with the other tracks of its album, which
 // keep it in memory: it goes once none of them is left
@@ -92,7 +95,7 @@ pub(crate) struct AlbumCover {
 impl AlbumCover {
     // The cover, if the album has one and it's read
     pub(crate) fn info(&self) -> Option<&CoverInfo> {
-        self.slot.get()?.as_ref()
+        self.slot.info.get()?.as_ref()
     }
 
     pub(crate) fn uuid(&self) -> &str {
@@ -101,7 +104,17 @@ impl AlbumCover {
 
     // Whether the album has a cover, once it's read
     pub(crate) fn known(&self) -> Option<bool> {
-        self.slot.get().map(Option::is_some)
+        self.slot.info.get().map(Option::is_some)
+    }
+
+    // The file of the cover for MPRIS, once it's written
+    pub(crate) fn file(&self) -> Option<&Path> {
+        self.slot.file.get()?.as_deref()
+    }
+
+    // Whether its file for MPRIS was written, or couldn't be
+    pub(crate) fn file_tried(&self) -> bool {
+        self.slot.file.get().is_some()
     }
 
     // Whether it's the same slot, which a cover forgotten and read again
@@ -127,7 +140,7 @@ impl AlbumCover {
 
     #[cfg(test)]
     pub(crate) fn set_read(&self, info: Option<CoverInfo>) {
-        let _ = self.slot.set(info);
+        let _ = self.slot.info.set(info);
     }
 }
 
@@ -139,7 +152,7 @@ pub(crate) struct CoverCache {
     // The albums without a cover are kept as well, so that we don't look
     // for it again for each of their tracks. The tracks hold the slots, so
     // the covers of the albums that are only browsed don't stay in memory
-    entries: HashMap<String, Weak<OnceLock<Option<CoverInfo>>>>,
+    entries: HashMap<String, Weak<Slot>>,
 }
 
 impl CoverCache {
@@ -268,11 +281,10 @@ impl CoverCache {
 
     // Reads the cover of `cover`'s album from the file of one of its
     // tracks, `path`, and gives it at the size of the player's; its slot is
-    // set if it wasn't, with the thumbnail for the rows, the colors and the
-    // file for MPRIS, written in `dir`. A file that can't be read gives
-    // nothing and leaves the slot unset. This blocks, so it must not be
-    // called on the main thread
-    pub(crate) fn read_cover(cover: &AlbumCover, path: &Path, dir: &Path) -> Option<gdk::Texture> {
+    // set if it wasn't, with the thumbnail for the rows and the colors. A
+    // file that can't be read gives nothing and leaves the slot unset. This
+    // blocks, so it must not be called on the main thread
+    pub(crate) fn read_cover(cover: &AlbumCover, path: &Path) -> Option<gdk::Texture> {
         let image = if cover.by_folder {
             // Only the folder's files can be the cover, but the track's
             // file has to be there, or the folder could be on a drive
@@ -291,22 +303,30 @@ impl CoverCache {
                 // The colors we use for styling the UI, which every cover
                 // has, though they're none for a grey one
                 let theme = image.theme();
-                // Cache the cover, so that the MPRIS controller can
-                // reference it later
-                let cache = cache_cover_art(dir, &cover.uuid, image);
                 let row_texture = image.thumbnail(ROW_COVER_SIZE)?.into_texture();
-                Some(CoverInfo {
-                    row_texture,
-                    theme,
-                    cache,
-                })
+                Some(CoverInfo { row_texture, theme })
             });
-            let _ = cover.slot.set(info);
+            let _ = cover.slot.info.set(info);
         }
         // What the slot says, which another read can have set first
         image
             .filter(|_| cover.known() == Some(true))
             .map(CoverImage::into_texture)
+    }
+
+    // Writes the cover of `cover`'s album in `dir` for the MPRIS
+    // controller, which can only pass the desktop a file, from the texture
+    // the player has of it, unless that was done already. Only the covers
+    // the player reads get one: those that the rows read are rarely
+    // played, and the file of a photo takes a few hundred KB of the cache,
+    // kept for months, see `audio::CACHE_AGE`. A second call for the album
+    // waits for the first. This blocks, so it must not be called on the
+    // main thread
+    pub(crate) fn write_file(cover: &AlbumCover, texture: &gdk::Texture, dir: &Path) {
+        cover
+            .slot
+            .file
+            .get_or_init(|| cache_cover_art(dir, &cover.uuid, &texture.save_to_png_bytes()));
     }
 
     // Loads the cover art of a file again, at full resolution; this does not
@@ -486,19 +506,12 @@ pub(crate) fn cache_dir() -> PathBuf {
         .clone()
 }
 
-// Saves the cover in the cache directory, for the MPRIS controller, which
-// can only pass the cover art to the desktop as a file
-fn cache_cover_art(dir: &Path, uuid: &str, image: &CoverImage) -> Option<PathBuf> {
+// Saves the cover in the cache directory, for the MPRIS controller, see
+// `CoverCache::write_file()`
+fn cache_cover_art(dir: &Path, uuid: &str, png: &[u8]) -> Option<PathBuf> {
     glib::mkdir_with_parents(dir, 0o700);
 
-    let png = match image.png_bytes() {
-        Ok(png) => png,
-        Err(e) => {
-            warn!("Unable to encode the cover: {e}");
-            return None;
-        }
-    };
-    match write_cover_file(dir, uuid, &png) {
+    match write_cover_file(dir, uuid, png) {
         Ok(path) => Some(path),
         Err(e) => {
             warn!("Unable to cache cover data: {e}");
@@ -844,33 +857,62 @@ pub(crate) mod tests {
     #[test]
     fn a_cover_is_read_once_asked_for() {
         let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-read-XXXXXX")).unwrap();
-        let covers = dir.join("covers");
         let path = wav(&dir, "1.wav", None, Some(png(8, 4)));
 
         // Only keyed as the track is read
         let cover = key(&path);
         assert_eq!(cover.known(), None);
-        assert!(!covers.exists());
 
-        let texture = CoverCache::read_cover(&cover, &path, &covers).unwrap();
+        let texture = CoverCache::read_cover(&cover, &path).unwrap();
         assert_eq!(size(&texture), (8, 4));
         assert_eq!(cover.known(), Some(true));
         let info = cover.info().unwrap().clone();
         assert_eq!(size(info.row_texture()), (8, 4));
-        assert!(info.cache().unwrap().starts_with(&covers));
 
         // Again for the player, whose texture isn't kept, without changing
         // what the album keeps
-        let again = CoverCache::read_cover(&cover, &path, &covers).unwrap();
+        let again = CoverCache::read_cover(&cover, &path).unwrap();
         assert_eq!(size(&again), (8, 4));
         assert_eq!(cover.info().unwrap().row_texture(), info.row_texture());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Most reads are for rows, so a read writes no file for MPRIS: the
+    // player has it written, once for the album
+    #[test]
+    fn the_file_for_mpris_is_written_once_the_player_asks() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-read-XXXXXX")).unwrap();
+        let covers = dir.join("covers");
+        let path = wav(&dir, "1.wav", None, Some(png(8, 4)));
+        let cover = key(&path);
+        let texture = CoverCache::read_cover(&cover, &path).unwrap();
+        assert!(!covers.exists());
+        assert!(!cover.file_tried());
+
+        CoverCache::write_file(&cover, &texture, &covers);
+        let file = cover.file().unwrap().to_path_buf();
+        assert!(file.starts_with(&covers));
+        assert_eq!(image::image_dimensions(&file).unwrap(), (8, 4));
+
+        // Not again
+        std::fs::remove_file(&file).unwrap();
+        CoverCache::write_file(&cover, &texture, &covers);
+        assert!(!file.exists());
+        assert_eq!(cover.file(), Some(file.as_path()));
+
+        // Nor once it couldn't be
+        let other = AlbumCover::unread("other");
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        CoverCache::write_file(&other, &texture, &blocked);
+        assert!(other.file_tried());
+        assert_eq!(other.file(), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_file_that_cant_be_read_is_not_an_album_without_a_cover() {
         let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-read-XXXXXX")).unwrap();
-        let covers = dir.join("covers");
         let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
         let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
         let cover = key(&first);
@@ -878,11 +920,11 @@ pub(crate) mod tests {
 
         // As when it was renamed, or its drive is gone
         std::fs::remove_file(&first).unwrap();
-        assert!(CoverCache::read_cover(&cover, &first, &covers).is_none());
+        assert!(CoverCache::read_cover(&cover, &first).is_none());
         assert_eq!(cover.known(), None);
 
         // Read from another track's file
-        assert!(CoverCache::read_cover(&cover, &second, &covers).is_some());
+        assert!(CoverCache::read_cover(&cover, &second).is_some());
         assert_eq!(cover.known(), Some(true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -890,7 +932,6 @@ pub(crate) mod tests {
     #[test]
     fn tracks_without_pictures_have_the_cover_of_their_folder() {
         let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-read-XXXXXX")).unwrap();
-        let covers = dir.join("covers");
         let (with, without) = (dir.join("With"), dir.join("Without"));
         std::fs::create_dir(&with).unwrap();
         std::fs::create_dir(&without).unwrap();
@@ -898,16 +939,16 @@ pub(crate) mod tests {
 
         let path = wav(&with, "1.wav", Some("Album"), None);
         let cover = key(&path);
-        let texture = CoverCache::read_cover(&cover, &path, &covers).unwrap();
+        let texture = CoverCache::read_cover(&cover, &path).unwrap();
         assert_eq!(size(&texture), (6, 6));
 
         // A folder without one has none, for good
         let path = wav(&without, "1.wav", Some("Album"), None);
         let cover = key(&path);
-        assert!(CoverCache::read_cover(&cover, &path, &covers).is_none());
+        assert!(CoverCache::read_cover(&cover, &path).is_none());
         assert_eq!(cover.known(), Some(false));
         std::fs::write(without.join("cover.png"), png(6, 6)).unwrap();
-        assert!(CoverCache::read_cover(&cover, &path, &covers).is_none());
+        assert!(CoverCache::read_cover(&cover, &path).is_none());
         assert_eq!(cover.known(), Some(false));
 
         // Nor is a track that's gone one without
@@ -919,7 +960,7 @@ pub(crate) mod tests {
             slot: CoverSlot::default(),
             ..cover
         };
-        assert!(CoverCache::read_cover(&cover, &gone, &covers).is_none());
+        assert!(CoverCache::read_cover(&cover, &gone).is_none());
         assert_eq!(cover.known(), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }

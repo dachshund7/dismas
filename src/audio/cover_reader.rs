@@ -33,7 +33,7 @@ use log::warn;
 use crate::{
     audio::{
         Track,
-        cover_cache::{self, AlbumCover, CoverCache},
+        cover_cache::{AlbumCover, CoverCache},
     },
     utils,
 };
@@ -321,9 +321,8 @@ impl Covers {
 
     fn reader(self: &Rc<Self>) -> &CoverReader {
         self.reader.get_or_init(|| {
-            let dir = cover_cache::cache_dir();
             let (reader, receiver) =
-                CoverReader::new(move |job| CoverCache::read_cover(&job.cover, &job.path, &dir));
+                CoverReader::new(|job| CoverCache::read_cover(&job.cover, &job.path));
             self.receive(receiver);
             reader
         })
@@ -1006,13 +1005,12 @@ mod tests {
         let (began, started) = mpsc::channel();
         let (gate, opened) = mpsc::channel::<()>();
         let opened = Mutex::new(opened);
-        let dir = crate::audio::cover_cache::cache_dir();
         let (reader, receiver) = CoverReader::new(move |job| {
             if job.path == gated {
                 let _ = began.send(());
                 let _ = opened.lock().unwrap().recv();
             }
-            crate::audio::CoverCache::read_cover(&job.cover, &job.path, &dir)
+            crate::audio::CoverCache::read_cover(&job.cover, &job.path)
         });
         let covers = super::Covers::get();
         covers.reader.set(reader).unwrap();

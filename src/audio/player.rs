@@ -21,7 +21,7 @@ use crate::{
     audio::{
         Controller, GstBackend, InhibitController, MprisController, PlayerState, Queue, RemovedRun,
         SleepTimer, Track, TrackSource, WaveformGenerator,
-        cover_cache::{AlbumCover, CoverInfo},
+        cover_cache::{self, AlbumCover, CoverCache, CoverInfo},
         cover_reader::{self, CoverRead, PlayerAsk},
         is_muted, same_volume,
     },
@@ -171,6 +171,8 @@ pub(crate) enum PlaybackAction {
     SleepTimerExpired,
     // The listen to the track with this URI was saved
     ListenRecorded(String),
+    // The file of the cover for MPRIS was written, or couldn't be
+    CoverFileWritten(AlbumCover),
 
     Raise,
 }
@@ -804,34 +806,73 @@ impl AudioPlayer {
     // player's: a row's file can fail while the player's is still read
     fn cover_read(&self, read: &CoverRead) {
         let answered = read.texture.is_some() || read.now || read.cover.known() == Some(false);
-        {
+        let ahead = {
             let mut next = self.next_cover.borrow_mut();
-            if answered
+            let ahead = answered
                 && next
                     .as_ref()
-                    .is_some_and(|(cover, _)| cover.same(&read.cover))
-            {
+                    .is_some_and(|(cover, _)| cover.same(&read.cover));
+            if ahead {
                 *next = read
                     .texture
                     .clone()
                     .map(|texture| (read.cover.clone(), Some(texture)));
             }
-        }
+            ahead
+        };
 
         let shown = self.shows_cover(&read.cover);
         // A cover that failed for the player can still come from a row's
         let missing = self.state.cover().is_none() && read.texture.is_some();
-        if !shown || !answered || !(self.cover_pending.get() || missing) {
+        let shows = shown && answered && (self.cover_pending.get() || missing);
+        if let Some(texture) = read.texture.as_ref().filter(|_| shows || ahead) {
+            self.write_cover_file(&read.cover, texture);
+        }
+        if !shows {
             return;
         }
         self.cover_pending.set(false);
         let theme = read.texture.as_ref().and(cover_theme(&read.cover));
         self.state.set_cover(read.texture.clone(), theme);
-        // For MPRIS, which has the file of the cover once it's read
+        // For MPRIS, which has the file of the cover if it was written
+        // before, else once it is, see `cover_file_written()`
         if let Some(track) = self.state.track() {
             for c in &self.controllers {
                 c.update_cover(&track);
             }
+        }
+    }
+
+    // Writes the file of a cover that the player shows or read ahead, for
+    // MPRIS, unless it was written, see `CoverCache::write_file()`. It's
+    // written as it's read ahead, so that it's there as the next track
+    // starts
+    fn write_cover_file(&self, cover: &AlbumCover, texture: &gdk::Texture) {
+        if cover.file_tried() {
+            return;
+        }
+        let (cover, texture) = (cover.clone(), texture.clone());
+        let sender = self.sender.clone();
+        gio::spawn_blocking(move || {
+            CoverCache::write_file(&cover, &texture, &cover_cache::cache_dir());
+            if let Err(e) = sender.try_send(PlaybackAction::CoverFileWritten(cover)) {
+                error!("Failed to send CoverFileWritten: {e}");
+            }
+        });
+    }
+
+    // MPRIS takes the file of the cover of the track shown, once it's
+    // written
+    fn cover_file_written(&self, cover: &AlbumCover) {
+        let Some(track) = self
+            .state
+            .track()
+            .filter(|track| track.has_cover_slot(cover))
+        else {
+            return;
+        };
+        for c in &self.controllers {
+            c.update_cover(&track);
         }
     }
 
@@ -994,6 +1035,7 @@ impl AudioPlayer {
             }
             PlaybackAction::SleepTimerExpired => self.sleep_timer_expired(),
             PlaybackAction::ListenRecorded(uri) => self.listen_recorded(&uri),
+            PlaybackAction::CoverFileWritten(cover) => self.cover_file_written(&cover),
             PlaybackAction::Raise => self.present(),
             PlaybackAction::Repeat(mode) => self.update_repeat_mode(mode),
             PlaybackAction::Seek(offset) => self.seek_offset(offset),
