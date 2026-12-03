@@ -687,6 +687,7 @@ impl AudioPlayer {
         else {
             self.shown_cover.take();
             self.cover_pending.set(false);
+            self.next_cover.take();
             self.state.set_cover(None, None);
             self.take_back_cover_asks();
             return;
@@ -713,26 +714,22 @@ impl AudioPlayer {
             }
         }
 
-        // The next track's is asked for first, as the player's asks are
-        // read last first
-        self.read_next_cover();
         if ask {
             self.ask_cover(track, &cover);
         }
+        self.read_next_cover();
         self.take_back_cover_asks();
     }
 
     // Reads the next track's cover ahead, with its large texture, when its
     // album isn't the one shown: the next album's cover then shows as its
     // first track starts, as it did when every cover was read as the queue
-    // loaded
+    // loaded. Not while the cover shown is read: the player's asks are read
+    // last first, so the next track's would come before it, even the one
+    // read ahead that's shown now. It's asked once that's read, see
+    // `cover_read()`. What was read ahead for another album goes, and its
+    // ask is taken back
     fn read_next_cover(&self) {
-        let Some((track, cover)) = self.queue.peek_next_track().and_then(|track| {
-            let cover = track.album_cover()?;
-            Some((track, cover))
-        }) else {
-            return;
-        };
         // The queue goes on to its next track before the player shows it,
         // whose cover is the one read ahead: the one after is read ahead
         // once it's taken, see `show_cover()`
@@ -743,13 +740,26 @@ impl AudioPlayer {
         if current != self.state.track() {
             return;
         }
-        let shown = self.shows_cover(&cover);
+        let next = self.queue.peek_next_track().and_then(|track| {
+            let cover = track.album_cover()?;
+            Some((track, cover))
+        });
+        let Some((track, cover)) =
+            next.filter(|(_, cover)| !self.shows_cover(cover) && cover.known() != Some(false))
+        else {
+            self.next_cover.take();
+            return;
+        };
         let asked = self
             .next_cover
             .borrow()
             .as_ref()
             .is_some_and(|(next, _)| next.same(&cover));
-        if shown || asked || cover.known() == Some(false) {
+        if asked {
+            return;
+        }
+        if self.cover_pending.get() {
+            self.next_cover.take();
             return;
         }
         self.next_cover.replace(Some((cover.clone(), None)));
@@ -831,6 +841,21 @@ impl AudioPlayer {
         if !shows {
             return;
         }
+        // Read from the file of another track of the album, whose read
+        // started before the player went on to this one, as the next
+        // track's: that file can be gone while this one's is there. The
+        // reader only tries other files while the album's cover isn't known
+        if read.texture.is_none()
+            && read.cover.known() == Some(true)
+            && let Some(track) = self.state.track()
+            && track
+                .audio_file()
+                .path()
+                .is_some_and(|path| path != read.path)
+        {
+            self.ask_cover(&track, &read.cover);
+            return;
+        }
         self.cover_pending.set(false);
         let theme = read.texture.as_ref().and(cover_theme(&read.cover));
         self.state.set_cover(read.texture.clone(), theme);
@@ -841,6 +866,8 @@ impl AudioPlayer {
                 c.update_cover(&track);
             }
         }
+        // Then the next track's, see `read_next_cover()`
+        self.read_next_cover();
     }
 
     // Writes the file of a cover that the player shows or read ahead, for
@@ -2056,6 +2083,90 @@ mod tests {
         assert!(heard.total.mseconds().abs_diff(8000) < 100, "{heard:?}");
         assert!(kept_within(&shown, 0, &tracks[0]), "{shown:?}");
         assert_eq!(player.state.track().as_ref(), Some(&tracks[1]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Albums of one silent WAV file each, in folders of their own, with
+    // their covers beside them
+    fn albums_with_covers(dir: &Path, names: &[&str]) -> Vec<Track> {
+        let files = names
+            .iter()
+            .map(|name| {
+                let folder = dir.join(name);
+                std::fs::create_dir(&folder).unwrap();
+                let file = folder.join("01.wav");
+                utils::write_test_wav(&file, 2);
+                image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 40]))
+                    .save(folder.join("cover.png"))
+                    .unwrap();
+                gio::File::for_path(file)
+            })
+            .collect();
+        let loaded = crate::audio::load_tracks(files, true);
+        let mut tracks: Vec<Track> = std::iter::from_fn(|| loaded.recv_blocking().ok())
+            .flatten()
+            .map(Track::new)
+            .collect();
+        tracks.sort_by_key(Track::uri);
+        assert_eq!(tracks.len(), names.len());
+        assert!(tracks.iter().all(|track| track.album_cover().is_some()));
+        tracks
+    }
+
+    // Takes the covers read, as the main loop does in the app, until
+    // `done`, after a few of them at most
+    fn read_covers_until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..4 {
+            if done() {
+                return;
+            }
+            cover_reader::take_read();
+        }
+        assert!(done(), "{what}");
+    }
+
+    fn next_cover_of(player: &AudioPlayer) -> Option<(AlbumCover, bool)> {
+        (player.next_cover.borrow().as_ref())
+            .map(|(cover, texture)| (cover.clone(), texture.is_some()))
+    }
+
+    // The next track's cover is read ahead once the one shown is, as the
+    // player's asks are read last first, and goes once the track isn't
+    // next anymore, with its ask
+    #[test]
+    #[ignore = "plays in real time, in an isolated folder: see above"]
+    fn the_next_cover_is_read_after_the_one_shown_while_it_is_next() {
+        let (player, _, dir) = isolated_player();
+        let tracks = albums_with_covers(&dir, &["A", "B", "C"]);
+        let cover = |i: usize| tracks[i].album_cover().unwrap();
+        player.queue.add_tracks(&tracks);
+        player.skip_to(0);
+        assert!(player.cover_pending.get());
+        assert!(next_cover_of(&player).is_none());
+        let asked = |cover: &AlbumCover| {
+            (player.cover_asks.borrow().iter()).any(|(asked, _)| asked.same(cover))
+        };
+        assert!(asked(&cover(0)) && !asked(&cover(1)));
+
+        read_covers_until("the covers weren't read", || {
+            next_cover_of(&player).is_some_and(|(_, read)| read)
+        });
+        assert!(player.state.cover().is_some());
+        assert!(next_cover_of(&player).unwrap().0.same(&cover(1)));
+
+        // Neither B nor C is next once both are taken out
+        player.queue.remove_tracks(&tracks[1..]);
+        assert!(next_cover_of(&player).is_none());
+        assert!(!asked(&cover(1)) && !asked(&cover(2)));
+
+        // Nor once the queue is cleared
+        player.queue.add_tracks(&tracks[1..]);
+        read_covers_until("B's cover wasn't read ahead", || {
+            next_cover_of(&player).is_some_and(|(_, read)| read)
+        });
+        player.clear_queue();
+        assert!(next_cover_of(&player).is_none());
+        assert!(player.cover_asks.borrow().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
