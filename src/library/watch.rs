@@ -86,6 +86,8 @@ impl FolderWatch {
         });
 
         let mut added = false;
+        // A folder that can't be watched at all, which isn't in `monitors`
+        let mut failed = false;
         for folder in list.folders {
             if monitors.contains_key(&folder) {
                 continue;
@@ -107,19 +109,22 @@ impl FolderWatch {
                     monitors.insert(folder, monitor);
                     added = true;
                 }
-                Err(e) => warn!("Unable to watch {folder:?}: {e}"),
+                Err(e) => {
+                    warn!("Unable to watch {folder:?}: {e}");
+                    failed = true;
+                }
             }
         }
         debug!("Watching {} folders", monitors.len());
         // Folders that all had a watch keep it, so they're only checked
         // again once some have none, or there are new ones
-        let unwatched = (added || self.unwatched.get()) && lacks_watches(monitors.keys());
-        if unwatched {
+        let lacking = (added || self.unwatched.get()) && lacks_watches(monitors.keys());
+        if lacking {
             warn!(
                 "Some music folders can't be watched for changes: there are too few inotify watches"
             );
         }
-        self.unwatched.set(unwatched);
+        self.unwatched.set(failed || lacking);
         watching && added
     }
 
