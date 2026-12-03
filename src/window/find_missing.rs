@@ -136,7 +136,14 @@ impl Window {
                 .flatten()?
         };
         let n_missing = missing.len();
-        let uris = moved_uris(find_moved(missing).await);
+        let moved = find_moved(missing.clone()).await;
+        // The entries, as `missing` counts them: a file listed twice is
+        // one URI
+        let found = missing
+            .iter()
+            .filter(|path| moved.contains_key(*path))
+            .count();
+        let uris = moved_uris(moved);
         if !uris.is_empty() {
             // The load this counts as kept appends and switches out since
             // the file was read, so it's read again as it is now
@@ -148,7 +155,7 @@ impl Window {
             self.shown_playlist_changed(name, &uris).await;
         }
         Some(Found {
-            found: uris.len(),
+            found,
             missing: n_missing,
         })
     }
