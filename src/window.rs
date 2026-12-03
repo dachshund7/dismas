@@ -309,6 +309,9 @@ mod imp {
         // Where the pointer last moved to, as only moving it counts in
         // fullscreen
         pub(crate) zen_pointer: Cell<Option<(f64, f64)>>,
+        // Whether the controls were faded out as the touch the window's tap
+        // handles came down, see `block_while_faded()`
+        pub(crate) zen_tap_found_faded: Cell<bool>,
 
         // Fullscreen: the cover the backdrop is blurred from, and the page
         // and the pane to go back to
@@ -903,6 +906,7 @@ mod imp {
                 zen_timeout: RefCell::default(),
                 zen_animation: RefCell::default(),
                 zen_pointer: Cell::new(None),
+                zen_tap_found_faded: Cell::new(false),
                 backdrop_source: RefCell::default(),
                 full_cover: RefCell::default(),
                 page_before_fullscreen: RefCell::default(),

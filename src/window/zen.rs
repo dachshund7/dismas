@@ -65,7 +65,9 @@ impl Window {
         // A tap brings the controls back, as touch has no pointer to enter
         // the window with, and the wait before fading them out starts again,
         // so they stay while they're used. Faded out, they don't take the
-        // tap, see `block_while_faded()`
+        // tap, see `block_while_faded()`, which sees it after the window:
+        // whether they were is kept for it, as without animations they're
+        // back at once
         let tap = gtk::GestureClick::new();
         tap.set_touch_only(true);
         tap.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -73,16 +75,17 @@ impl Window {
             #[weak(rename_to = win)]
             self,
             move |_, _, _, _| {
+                win.imp().zen_tap_found_faded.set(win.controls_faded_out());
                 win.show_controls();
                 win.update_zen();
             }
         ));
-        self.add_controller(tap);
+        self.add_controller(tap.clone());
 
         for widget in
             std::iter::once(imp.player_header_bar.get().upcast()).chain(imp.main_box.controls())
         {
-            self.block_while_faded(&widget);
+            self.block_while_faded(&widget, &tap);
         }
 
         // A key brings the controls back too, and starts the wait again, as
@@ -167,8 +170,9 @@ impl Window {
     // targets of the pointer all the same: GTK looks for the widget under
     // the pointer only when it moves, before the window sees the move, so
     // the move that brings them back would find what's behind them, which
-    // would take the clicks until the pointer moved again
-    fn block_while_faded(&self, widget: &gtk::Widget) {
+    // would take the clicks until the pointer moved again. A touch goes
+    // by how the window's `tap` found them, as it brought them back first
+    fn block_while_faded(&self, widget: &gtk::Widget, tap: &gtk::GestureClick) {
         let click = gtk::GestureClick::new();
         // Any button, and touch
         click.set_button(0);
@@ -176,8 +180,18 @@ impl Window {
         click.connect_pressed(clone!(
             #[weak(rename_to = win)]
             self,
+            #[weak]
+            tap,
             move |gesture, _, _, _| {
-                if win.controls_faded_out() {
+                // A touch the tap took: a pointer has no sequence, and the
+                // tap takes only the first finger
+                let sequence = gesture.current_sequence();
+                let faded = if sequence.is_some() && tap.handles_sequence(sequence.as_ref()) {
+                    win.imp().zen_tap_found_faded.get()
+                } else {
+                    win.controls_faded_out()
+                };
+                if faded {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     win.show_controls();
                     win.update_zen();
