@@ -51,6 +51,9 @@ const COVER_SEARCH_TIME: Duration = Duration::from_secs(10);
 pub(crate) struct CoverInfo {
     row_texture: gdk::Texture,
     theme: CoverTheme,
+    // The file of the track it was read from, which the player's is read
+    // from too, see `CoverCache::read_cover()`
+    source: PathBuf,
 }
 
 impl CoverInfo {
@@ -281,21 +284,23 @@ impl CoverCache {
 
     // Reads the cover of `cover`'s album from the file of one of its
     // tracks, `path`, and gives it at the size of the player's; its slot is
-    // set if it wasn't, with the thumbnail for the rows and the colors. A
-    // file that can't be read gives nothing and leaves the slot unset. This
-    // blocks, so it must not be called on the main thread
+    // set if it wasn't, with the thumbnail for the rows and the colors. Once
+    // it's set, the cover comes from the file it was read from, as the
+    // album's tracks can have pictures of their own, which the rows and the
+    // colors wouldn't go with; or from `path`, if that file can't be read
+    // anymore, as when it was renamed. A file that can't be read gives
+    // nothing and leaves the slot unset. This blocks, so it must not be
+    // called on the main thread
     pub(crate) fn read_cover(cover: &AlbumCover, path: &Path) -> Option<gdk::Texture> {
-        let image = if cover.by_folder {
-            // Only the folder's files can be the cover, but the track's
-            // file has to be there, or the folder could be on a drive
-            // that's gone
-            utils::open_regular_file(path).ok()?;
-            let no_tag = lofty::tag::Tag::new(lofty::tag::TagType::Id3v2);
-            Self::load_cover(&no_tag, path.parent(), COVER_SIZE)
-        } else {
-            let tags = crate::audio::read_file_tags(path, crate::audio::ReadOptions::COVERS)?;
-            Self::load_cover(&tags.tag, path.parent(), COVER_SIZE)
-        };
+        if let Some(source) = cover
+            .info()
+            .map(|info| info.source.as_path())
+            .filter(|source| *source != path)
+            && let Some(Some(image)) = Self::read_image(cover, source)
+        {
+            return Some(image.into_texture());
+        }
+        let image = Self::read_image(cover, path)?;
 
         if cover.known().is_none() {
             let info = image.as_ref().and_then(|image| {
@@ -304,7 +309,11 @@ impl CoverCache {
                 // has, though they're none for a grey one
                 let theme = image.theme();
                 let row_texture = image.thumbnail(ROW_COVER_SIZE)?.into_texture();
-                Some(CoverInfo { row_texture, theme })
+                Some(CoverInfo {
+                    row_texture,
+                    theme,
+                    source: path.to_path_buf(),
+                })
             });
             let _ = cover.slot.info.set(info);
         }
@@ -312,6 +321,22 @@ impl CoverCache {
         image
             .filter(|_| cover.known() == Some(true))
             .map(CoverImage::into_texture)
+    }
+
+    // The cover in the file of one of the album's tracks, at the size of
+    // the player's, if it has one; None if the file can't be read
+    fn read_image(cover: &AlbumCover, path: &Path) -> Option<Option<CoverImage>> {
+        if cover.by_folder {
+            // Only the folder's files can be the cover, but the track's
+            // file has to be there, or the folder could be on a drive
+            // that's gone
+            utils::open_regular_file(path).ok()?;
+            let no_tag = lofty::tag::Tag::new(lofty::tag::TagType::Id3v2);
+            Some(Self::load_cover(&no_tag, path.parent(), COVER_SIZE))
+        } else {
+            let tags = crate::audio::read_file_tags(path, crate::audio::ReadOptions::COVERS)?;
+            Some(Self::load_cover(&tags.tag, path.parent(), COVER_SIZE))
+        }
     }
 
     // Writes the cover of `cover`'s album in `dir` for the MPRIS
@@ -907,6 +932,29 @@ pub(crate) mod tests {
         CoverCache::write_file(&other, &texture, &blocked);
         assert!(other.file_tried());
         assert_eq!(other.file(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The rows show the thumbnail of the first read, in the colors of its
+    // cover, so the player shows its cover too, whichever track it plays,
+    // unless that file is gone
+    #[test]
+    fn an_album_has_the_cover_of_the_file_it_was_first_read_from() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-read-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(4, 8)));
+        let cover = key(&first);
+        assert!(cover.same(&key(&second)));
+
+        let texture = CoverCache::read_cover(&cover, &first).unwrap();
+        assert_eq!(size(&texture), (8, 4));
+        let texture = CoverCache::read_cover(&cover, &second).unwrap();
+        assert_eq!(size(&texture), (8, 4));
+
+        std::fs::remove_file(&first).unwrap();
+        let texture = CoverCache::read_cover(&cover, &second).unwrap();
+        assert_eq!(size(&texture), (4, 8));
+        assert_eq!(size(cover.info().unwrap().row_texture()), (8, 4));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
