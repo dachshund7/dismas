@@ -28,8 +28,10 @@ use crate::{
 };
 
 mod followings;
+mod store;
 
 pub(crate) use followings::{Following, Followings};
+pub(crate) use store::PlaylistStore;
 
 const EXTENSION: &str = "m3u8";
 

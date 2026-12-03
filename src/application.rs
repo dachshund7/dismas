@@ -23,7 +23,7 @@ use crate::{
     audio::AudioPlayer,
     config::{APPLICATION_ID, VERSION},
     i18n::i18n,
-    playlists,
+    playlists::{self, PlaylistStore},
     resume_point::{ResumePoint, ResumePoints},
     utils,
     window::Window,
@@ -51,6 +51,7 @@ mod imp {
     #[derive(Debug)]
     pub(crate) struct Application {
         pub(crate) player: Rc<AudioPlayer>,
+        pub(crate) playlists: PlaylistStore,
         pub(crate) receiver: RefCell<Option<Receiver<ApplicationAction>>>,
         pub(crate) background_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
         pub(crate) settings: gio::Settings,
@@ -70,6 +71,7 @@ mod imp {
 
             Self {
                 player: AudioPlayer::new(sender),
+                playlists: PlaylistStore::new(playlists::data_dir(), utils::settings_manager()),
                 receiver,
                 background_hold: RefCell::default(),
                 settings: utils::settings_manager(),
@@ -329,6 +331,10 @@ impl Application {
         self.imp().player.clone()
     }
 
+    pub(crate) fn playlists(&self) -> PlaylistStore {
+        self.imp().playlists.clone()
+    }
+
     // Whether closing the window keeps the music playing
     pub(crate) fn plays_in_background(&self) -> bool {
         self.imp().background_hold.borrow().is_some()
@@ -427,7 +433,7 @@ impl Application {
         };
         // A deleted playlist could still be playing, while the queue
         // loads; its point would come back
-        let playlist: String = imp.settings.string("selected-playlist").into();
+        let playlist = imp.playlists.selected();
         if !playlist.is_empty() && !playlists::exists(&playlist) {
             return;
         }

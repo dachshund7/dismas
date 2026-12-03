@@ -44,15 +44,16 @@ impl Window {
 
     // The name of the selected playlist, empty for the queue
     pub(super) fn selected_playlist(&self) -> String {
-        self.imp().settings.string("selected-playlist").into()
+        self.playlists().selected()
     }
 
     // Only changes which playlist the tracks of the queue are saved to
     pub(super) fn set_selected_playlist(&self, name: &str) {
-        // The key can be locked down by the system administrator
-        if let Err(e) = self.imp().settings.set_string("selected-playlist", name) {
-            log::warn!("Unable to store the selected playlist: {e}");
-        }
+        self.playlists().select(name);
+        self.selected_playlist_changed();
+    }
+
+    fn selected_playlist_changed(&self) {
         self.update_playlist_labels();
         self.update_playlists_menu();
         if self.playlists_visible() {
@@ -174,24 +175,22 @@ impl Window {
     // in between can't leave tracks it added unmarked for good, as they
     // don't come in again; marks removed since go, see `Track::picked_by`
     pub(super) fn store_queue(&self) {
-        let player = self.player();
-        // A deleted playlist could still be playing, while the queue loads
         let name = self.selected_playlist();
-        if !name.is_empty() && !playlists::exists(&name) {
-            return;
+        let picks = name.is_empty().then(|| self.queue_picks());
+        let files = self.player().queue().files();
+        if self.playlists().save_queue(&name, &files, picks.as_deref()) {
+            self.playlist_saved(&name);
         }
-        if name.is_empty() {
-            self.save_queue_picks();
-        }
-        playlists::save(&name, &player.queue().files());
-        self.playlist_saved(&name);
     }
 
     // Keeps which of the tracks of the queue, while it's selected, the
     // smart playlists put in, and the name of each, in the queue's order
     pub(super) fn save_queue_picks(&self) {
-        let picks: Vec<playlists::Pick> = self
-            .player()
+        playlists::save_picked(&self.queue_picks());
+    }
+
+    fn queue_picks(&self) -> Vec<playlists::Pick> {
+        self.player()
             .queue()
             .tracks()
             .iter()
@@ -200,8 +199,7 @@ impl Window {
                 by: track.picked_by(),
                 file: track.file(),
             })
-            .collect();
-        playlists::save_picked(&picks);
+            .collect()
     }
 
     // Whether the tracks of the selected playlist, `name`, can be put in

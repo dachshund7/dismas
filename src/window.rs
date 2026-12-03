@@ -63,7 +63,7 @@ use crate::{
     playback_control::PlaybackControl,
     player_box::PlayerBox,
     playlist_view::PlaylistView,
-    playlists,
+    playlists::{self, PlaylistStore},
     playlists_page::PlaylistsPage,
     preferences_dialog::PreferencesDialog,
     push_bin::PushBin,
@@ -336,6 +336,9 @@ mod imp {
 
         // The application's player, see `Window::player()`
         pub(crate) player: std::cell::OnceCell<Rc<AudioPlayer>>,
+        // What's kept of each playlist, the application's, see
+        // `Window::playlists()`
+        pub(crate) playlists: std::cell::OnceCell<PlaylistStore>,
         // The open dialogs, kept for its `items-changed`: libadwaita makes
         // the list when it's asked for, and it's gone with the last
         // reference, see `Window::setup_dialog_click_guard()`
@@ -908,6 +911,7 @@ mod imp {
                 provider_css: RefCell::default(),
                 settings: utils::settings_manager(),
                 player: std::cell::OnceCell::new(),
+                playlists: std::cell::OnceCell::new(),
                 dialogs: std::cell::OnceCell::new(),
                 menu_requests: Cell::new(0),
                 more_menu_adder: RefCell::default(),
@@ -1371,6 +1375,7 @@ impl Window {
             .build();
         // Before anything uses it
         win.imp().player.set(application.player()).unwrap();
+        win.imp().playlists.set(application.playlists()).unwrap();
 
         win.setup_waveform();
         win.setup_actions();
@@ -1500,6 +1505,13 @@ impl Window {
             .player
             .get()
             .expect("the window has the player from when it's made")
+    }
+
+    fn playlists(&self) -> &PlaylistStore {
+        self.imp()
+            .playlists
+            .get()
+            .expect("the window has the playlists from when it's made")
     }
 
     fn setup_actions(&self) {
