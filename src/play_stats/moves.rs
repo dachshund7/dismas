@@ -377,11 +377,18 @@ fn apply_moves(tx: &rusqlite::Transaction, moves: &[UriMove], now: i64) -> rusql
         )?;
         moved_count += 1;
     }
-    if moved_count > 0 {
-        exec(
+    // As the log does, by its own time, see `kept_from()`. Runs are seldom
+    // less than a week apart, so it keeps about the last 52 runs, which can
+    // be years of them
+    if moved_count > 0
+        && let Err(e) = prune(
+            tx,
+            "SELECT DISTINCT moved FROM uri_moves WHERE moved <= ?1 ORDER BY moved DESC",
             "DELETE FROM uri_moves WHERE moved < ?1",
-            params![now - KEPT],
-        )?;
+            now,
+        )
+    {
+        warn!("Unable to drop the oldest moves of the journal: {e}");
     }
     Ok(moved_count)
 }

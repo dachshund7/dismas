@@ -6,8 +6,9 @@
 //! Each listen to a track is logged with the seconds heard, in a database
 //! of its own: the library's is a cache that is made again when its schema
 //! changes, and neither the history nor the favorites can be read again
-//! from anywhere. The log keeps the last year; the totals of each track
-//! are kept for good.
+//! from anywhere. The log keeps a year of listening, by its own time rather
+//! than the clock's, which can be wrong, see `kept_from()`; the totals of
+//! each track are kept for good.
 
 use std::{
     cell::RefCell,
@@ -78,7 +79,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
     -- of moves at a time; what each side had before, NULL where it had
     -- nothing; the numbers of the listens moved, by commas; and how many
     -- favorite recordings and albums. Nothing reads it while Dismas runs;
-    -- it keeps a year, as the log does
+    -- it keeps the runs of a year, or more when they're far apart, see
+    -- `apply_moves()`
     CREATE TABLE IF NOT EXISTS uri_moves (
         run INTEGER NOT NULL,
         moved INTEGER NOT NULL,
@@ -99,8 +101,13 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS listens (
 
 const DAY: i64 = 24 * 60 * 60;
 // How long the log keeps the listens: a year, as `plays@-1y` counts the
-// plays of, which is a day longer in a leap year
+// plays of, which is a day longer in a leap year; by the log's own time,
+// see `kept_from()`
 const KEPT: i64 = 366 * DAY;
+// The most that a stretch without a listen counts for in that time: more
+// than the stretches between listening, so that a listener who listens
+// once a week keeps the year of the clock
+const GAP_COUNTED: i64 = 7 * DAY;
 // As the built-in smart playlists had them before they were rules: how far
 // back Most Played looks; how long the tracks of Not Heard Lately haven't
 // been heard, about 2 months, and the plays they need, all time, to have
@@ -447,11 +454,62 @@ fn write_listen(tx: &rusqlite::Transaction, listen: &Listen) -> rusqlite::Result
             listen.ended
         ],
     )?;
-    tx.execute(
+    // Housekeeping, which mustn't lose the listen when it fails
+    if let Err(e) = prune(
+        tx,
+        "SELECT ended FROM listens WHERE ended <= ?1 ORDER BY ended DESC",
         "DELETE FROM listens WHERE ended < ?1",
-        [listen.ended - KEPT],
-    )?;
+        listen.ended,
+    ) {
+        warn!("Unable to drop the listens older than a year: {e}");
+    }
     Ok(row)
+}
+
+// Drops the rows of a log that `kept_from()` doesn't keep, from `time`, the
+// time of the row written: `times` gives the times of the log up to it,
+// from the newest, and `drop` drops those before the time it's given
+fn prune(tx: &rusqlite::Transaction, times: &str, drop: &str, time: i64) -> rusqlite::Result<()> {
+    let kept = {
+        let mut stmt = tx.prepare_cached(times)?;
+        kept_from(stmt.query_map([time], |row| row.get(0))?)?
+    };
+    if let Some(kept) = kept {
+        tx.execute(drop, [kept])?;
+    }
+    Ok(())
+}
+
+// The oldest time that a log keeps, `newest_first` being its times from
+// the one written to the oldest; none when it keeps them all. The log goes
+// by its own time, as the clock can be wrong: each stretch between two of
+// its times counts for its length, but `GAP_COUNTED` at most, and the times
+// that the stretches after them add up to more than `KEPT` for are
+// dropped. Equal times go together, as there's no stretch between them.
+// Each time is no older by this than by the clock, so nothing is dropped
+// that a year by the clock wouldn't drop. A clock set ahead makes one
+// stretch, which counts for a week: the log drops its listens a week early
+// at most, and only while the clock is wrong, as once it's put right the
+// times written start at the real time, before the ones written ahead. A
+// clock set back writes the oldest time, which drops nothing, and isn't
+// dropped, as the walk starts there
+fn kept_from(
+    newest_first: impl IntoIterator<Item = rusqlite::Result<i64>>,
+) -> rusqlite::Result<Option<i64>> {
+    let mut times = newest_first.into_iter();
+    let Some(mut kept) = times.next().transpose()? else {
+        return Ok(None);
+    };
+    let mut age: i64 = 0;
+    for time in times {
+        let time = time?;
+        age = age.saturating_add(kept.saturating_sub(time).clamp(0, GAP_COUNTED));
+        if age > KEPT {
+            return Ok(Some(kept));
+        }
+        kept = time;
+    }
+    Ok(None)
 }
 
 // Forgets the listens and the totals of the tracks, but not the favorites,
@@ -1517,32 +1575,225 @@ mod tests {
         );
     }
 
-    #[test]
-    fn listens_older_than_a_year_are_dropped_but_not_their_totals() {
-        let mut conn = test_db();
-        let now = 1_800_000_000;
-        let mut old = listen("a", now - 400 * DAY, 100);
-        old.counted = true;
-        insert_listen(&mut conn, &old).unwrap();
-        insert_listen(&mut conn, &listen("a", now, 50)).unwrap();
+    const NOW: i64 = 1_800_000_000;
 
-        let ended: Vec<i64> = conn
-            .prepare("SELECT ended FROM listens")
+    // The ends of the listens of the log, from the oldest
+    fn log_times(conn: &Connection) -> Vec<i64> {
+        conn.prepare("SELECT ended FROM listens ORDER BY ended")
             .unwrap()
             .query_map([], |row| row.get(0))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(ended, [now]);
+            .unwrap()
+    }
 
-        let totals: (i64, i64, i64) = conn
-            .query_row(
-                "SELECT plays, heard, last_played FROM totals WHERE uri = 'a'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(totals, (1, 150, now));
+    fn track_totals(conn: &Connection, uri: &str) -> (i64, i64, i64) {
+        conn.query_row(
+            "SELECT plays, heard, last_played FROM totals WHERE uri = ?1",
+            [uri],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    // The times of a listen a day, on `days` after `start`
+    fn days(start: i64, days: std::ops::RangeInclusive<i64>) -> Vec<i64> {
+        days.map(|day| start + day * DAY).collect()
+    }
+
+    // Writes a listen a day, on `days` after `start`, in that order
+    fn daily(conn: &mut Connection, start: i64, days: std::ops::RangeInclusive<i64>) {
+        for time in self::days(start, days) {
+            insert_listen(conn, &played("a", time)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_log_keeps_a_year_of_its_own_time() {
+        let kept = |times: &[i64]| kept_from(times.iter().map(|&time| Ok(time))).unwrap();
+        assert_eq!(kept(&[]), None);
+        assert_eq!(kept(&[NOW]), None);
+        // A listen a day: those more than 366 days back go
+        let daily: Vec<i64> = (0..400).map(|day| NOW - day * DAY).collect();
+        assert_eq!(kept(&daily), Some(NOW - 366 * DAY));
+        // A stretch of 30 days counts for 7
+        let broken: Vec<i64> = (0..=100)
+            .chain(130..500)
+            .map(|day| NOW - day * DAY)
+            .collect();
+        assert_eq!(kept(&broken), Some(NOW - 389 * DAY));
+        // Equal times go together, kept or dropped
+        let mut twice = daily[..=365].to_vec();
+        twice.extend([NOW - 366 * DAY, NOW - 366 * DAY, NOW - 367 * DAY]);
+        assert_eq!(kept(&twice), Some(NOW - 366 * DAY));
+        let mut twice = daily[..=365].to_vec();
+        twice.extend([NOW - 367 * DAY, NOW - 367 * DAY]);
+        assert_eq!(kept(&twice), Some(NOW - 365 * DAY));
+        // Two listens more than a year apart are a stretch of a week
+        assert_eq!(kept(&[NOW, NOW - 400 * DAY]), None);
+    }
+
+    #[test]
+    fn listens_older_than_a_year_are_dropped_but_not_their_totals() {
+        let mut conn = test_db();
+        daily(&mut conn, NOW, -399..=0);
+        assert_eq!(log_times(&conn), days(NOW, -366..=0));
+        assert_eq!(track_totals(&conn, "a"), (400, 400 * 600, NOW));
+    }
+
+    // A clock put two years ahead for a month drops the log a week early at
+    // most, and only while it's wrong: once it's put right, the log keeps a
+    // year back from the real time again, and the listens logged ahead
+    #[test]
+    fn a_clock_set_ahead_keeps_the_log() {
+        let mut conn = test_db();
+        daily(&mut conn, NOW, -399..=0);
+        let ahead = NOW + 2 * 365 * DAY;
+        daily(&mut conn, ahead, 1..=30);
+        // By the clock it would be from 336 days back, a month on
+        let mut expected = days(NOW, -330..=0);
+        expected.extend(days(ahead, 1..=30));
+        assert_eq!(log_times(&conn), expected);
+
+        // Put right a month on, for 200 days. The month logged ahead is a
+        // stretch of the real times, which counts for a week, so the log
+        // keeps more than a year back
+        daily(&mut conn, NOW, 31..=230);
+        let mut expected = days(NOW, -160..=0);
+        expected.extend(days(NOW, 31..=230));
+        expected.extend(days(ahead, 1..=30));
+        assert_eq!(log_times(&conn), expected);
+        assert!(expected[0] < NOW + 230 * DAY - KEPT);
+    }
+
+    // A listen at a time set back is the oldest of the log, which drops
+    // nothing, and isn't dropped: so a listen saved while it goes on is
+    // still one when it ends, and counted once
+    #[test]
+    fn a_clock_set_back_drops_nothing() {
+        let mut conn = test_db();
+        daily(&mut conn, NOW, -399..=0);
+        // In 2000
+        let back = 946_684_800;
+        let going_on = Listen {
+            counted: true,
+            ..listen("b", back, 240)
+        };
+        let id = insert_listen(&mut conn, &going_on).unwrap();
+        let ended = Listen {
+            counted: true,
+            row: Some(SavedRow { id, ended: back }),
+            ..listen("b", back + 60, 300)
+        };
+        insert_listen(&mut conn, &ended).unwrap();
+
+        let mut expected = vec![back + 60];
+        expected.extend(days(NOW, -366..=0));
+        assert_eq!(log_times(&conn), expected);
+        assert_eq!(track_totals(&conn, "b"), (1, 300, back + 60));
+    }
+
+    // Whatever a write drops, a year back from it by the clock drops too,
+    // and never the listen written: on logs whose listens are minutes to
+    // months apart, written now and then with the clock years ahead or back
+    #[test]
+    fn the_log_drops_no_more_than_a_year_back() {
+        let mut dropped = 0;
+        // Long enough for the log to hold a year of its own time
+        for seed in 1..=4_u64 {
+            // xorshift64, so that a failure is the same each time
+            let mut state = seed;
+            let mut random = move |below: i64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % below as u64) as i64
+            };
+            let rows = |conn: &Connection| -> HashMap<i64, i64> {
+                conn.prepare("SELECT rowid, ended FROM listens")
+                    .unwrap()
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            };
+            let mut conn = test_db();
+            let (mut clock, mut offset) = (NOW, 0);
+            for _ in 0..800 {
+                clock += 1 + match random(10) {
+                    0 => random(90 * DAY),
+                    1..=3 => random(3 * DAY),
+                    _ => random(3600),
+                };
+                if random(40) == 0 {
+                    offset = [0, 2 * 365 * DAY, -10 * 365 * DAY][random(3) as usize];
+                }
+                let time = clock + offset;
+                let before = rows(&conn);
+                let id = insert_listen(&mut conn, &played("a", time)).unwrap();
+                let after = rows(&conn);
+                assert_eq!(after.get(&id), Some(&time), "seed {seed}");
+                for (row, ended) in before {
+                    if !after.contains_key(&row) {
+                        dropped += 1;
+                        assert!(ended < time - KEPT, "seed {seed}: {ended} at {time}");
+                    }
+                }
+            }
+        }
+        assert!(dropped > 0);
+    }
+
+    // How long writing a listen takes with a log of 50,000, a year of a
+    // listen every ten minutes, as each write walks the year back to drop
+    // what's past it, see `kept_from()`; on the main thread too, at quit
+    // and before a smart playlist reads the stats, see `save_listen()`
+    #[test]
+    #[ignore]
+    fn time_listen_writes() {
+        let mut conn = test_db();
+        let n: i64 = 50_000;
+        {
+            let tx = conn.transaction().unwrap();
+            for i in 0..n {
+                tx.execute(
+                    "INSERT INTO listens (uri, ended, heard, counted) VALUES (?1, ?2, 300, 1)",
+                    params![format!("file:///music/{}", i % 20_000), NOW - i * 632],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let writes = 100;
+        let start = std::time::Instant::now();
+        for i in 1..=writes {
+            insert_listen(&mut conn, &played("a", NOW + i * 600)).unwrap();
+        }
+        let each = start.elapsed() / writes as u32;
+        println!(
+            "A listen written with a log of {n}: {} µs",
+            each.as_micros()
+        );
+    }
+
+    // A break counts for a week: the listens from before it are kept until
+    // a year of listening has passed, though by the clock it has
+    #[test]
+    fn a_break_counts_for_a_week() {
+        let mut conn = test_db();
+        daily(&mut conn, NOW, 0..=179);
+        let back = NOW + (179 + 270) * DAY;
+        daily(&mut conn, back, 0..=0);
+        let mut expected = days(NOW, 0..=179);
+        expected.push(back);
+        assert_eq!(log_times(&conn), expected);
+
+        // 200 days back to the first listen after the break, and a week for
+        // the break: those more than 159 days before it go
+        daily(&mut conn, back, 1..=200);
+        let mut expected = days(NOW, 20..=179);
+        expected.extend(days(back, 0..=200));
+        assert_eq!(log_times(&conn), expected);
     }
 
     #[test]

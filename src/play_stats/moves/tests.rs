@@ -227,27 +227,39 @@ fn the_journal_can_take_a_run_back() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// The journal keeps a year, as the log does
+// The journal keeps a year of runs, by its own time as the log does, see
+// `kept_from()`: runs a week apart go after a year; a run at a time set
+// ahead drops a week of them at most, and one at a time set back drops
+// nothing, nor itself
 #[test]
-fn the_journal_keeps_a_year() {
+fn the_journal_keeps_about_a_year_of_runs() {
     let dir = test_dir();
     let mut conn = test_db();
-    conn.execute(
-        "INSERT INTO uri_moves (run, moved, old_uri, new_uri, listen_rows, recordings, albums)
-         VALUES (1, ?1, 'x', 'y', '', 0, 0)",
-        [NOW - KEPT - 1],
-    )
-    .unwrap();
-    heard(&mut conn, "old", NOW - 20, true);
-    run(&mut conn, &dir, &[to("old", "new")]);
-    let runs: Vec<i64> = conn
-        .prepare("SELECT run FROM uri_moves")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(runs, [2]);
+    let run_at = |conn: &mut Connection, week: i64, time: i64| {
+        let (old, new) = (format!("old{week}"), format!("new{week}"));
+        heard(conn, &old, time - 20, true);
+        move_in(conn, &dir, &[to(&old, &new)], history_generation(), time).unwrap();
+    };
+    for week in 0..60 {
+        run_at(&mut conn, week, NOW + week * 7 * DAY);
+    }
+    let runs = |conn: &Connection| -> Vec<i64> {
+        conn.prepare("SELECT run FROM uri_moves ORDER BY run")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    // 52 weeks back are 364 days, 53 are 371
+    assert_eq!(runs(&conn), (8..=60).collect::<Vec<_>>());
+    // Two years on is a stretch of a week, which takes the oldest run
+    // past the year: a year back by the clock would take them all
+    run_at(&mut conn, 60, NOW + (59 * 7 + 2 * 365) * DAY);
+    assert_eq!(runs(&conn), (9..=61).collect::<Vec<_>>());
+    // In 2000
+    run_at(&mut conn, 61, 946_684_800);
+    assert_eq!(runs(&conn), (9..=62).collect::<Vec<_>>());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
