@@ -716,6 +716,10 @@ impl AudioPlayer {
 
         if ask {
             self.ask_cover(track, &cover);
+        } else if self.cover_pending.get() {
+            // Read for another track of the album, as the next one, whose
+            // file can fail where this one's doesn't
+            cover_reader::player_went_on(track, &cover);
         }
         self.read_next_cover();
         self.take_back_cover_asks();

@@ -431,6 +431,20 @@ impl Covers {
         }
     }
 
+    // The player went on to `track`, of the album whose cover it waits
+    // for, as one read ahead from the track before: its file is tried
+    // first if the one being read fails, see `read()`, as it's the one
+    // whose file is surely there
+    fn player_went_on(&self, track: &Track, cover: &AlbumCover) {
+        let mut waiting = self.waiting.borrow_mut();
+        if let Some(player) = waiting
+            .get_mut(&cover.id())
+            .and_then(|entry| entry.player.as_mut())
+        {
+            player.track = track.downgrade();
+        }
+    }
+
     // A row shows another track than `track`, which doesn't wait for the
     // cover anymore, nor does the album if no other track does
     fn unwant(&self, track: &Track, cover: &AlbumCover) {
@@ -525,6 +539,12 @@ impl Covers {
 // is told once it's read
 pub(crate) fn want(track: &Track, cover: AlbumCover, path: PathBuf, player: Option<&PlayerAsk>) {
     Covers::get().want(track, cover, path, player);
+}
+
+// The player shows `track`, whose album's cover it waits for already,
+// see `Covers::player_went_on()`
+pub(crate) fn player_went_on(track: &Track, cover: &AlbumCover) {
+    Covers::get().player_went_on(track, cover);
 }
 
 // Takes back the player's ask for `cover`'s album, once it doesn't wait
@@ -1085,6 +1105,39 @@ mod tests {
         super::take_read();
         assert_eq!(*answers.borrow(), [(false, false)]);
         assert!(playing.cover_waiting());
+        super::take_read();
+        assert_eq!(*answers.borrow(), [(false, false), (true, true)]);
+        assert_eq!(playing.cover_known(), Some(true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The player went on to another track of the album whose cover it read
+    // ahead from the track before, whose file is gone: no row shows either
+    // of them, and the cover is read from the file of the track it plays
+    #[test]
+    fn the_player_is_answered_from_the_track_it_went_on_to() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (ahead, playing) = (track(&first), track(&second));
+        std::fs::remove_file(&first).unwrap();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let answered = answers.clone();
+        super::connect_read(move |read| {
+            answered
+                .borrow_mut()
+                .push((read.now, read.texture.is_some()));
+        });
+
+        ahead.want_cover_now(&PlayerAsk::new());
+        super::player_went_on(&playing, &playing.album_cover().unwrap());
+        super::take_read();
+        assert_eq!(*answers.borrow(), [(false, false)]);
         super::take_read();
         assert_eq!(*answers.borrow(), [(false, false), (true, true)]);
         assert_eq!(playing.cover_known(), Some(true));
