@@ -282,19 +282,20 @@ glib::wrapper! {
 
 impl PlayerBox {
     // Fades out the controls, from 0 to 1, as the cover and the track details
-    // move to the middle. Once faded out, they don't take clicks and taps,
-    // which would press buttons that can't be seen
+    // move to the middle; the window keeps them from being used once
+    // they're faded out (`Window::block_while_faded()`)
     pub(crate) fn set_zen_progress(&self, progress: f64) {
         self.imp().zen_progress.set(progress);
-        let mut child = self.first_child();
-        while let Some(widget) = child {
-            if widget.has_css_class(CONTROLS) {
-                widget.set_opacity(1.0 - progress);
-                widget.set_can_target(progress < 1.0);
-            }
-            child = widget.next_sibling();
+        for widget in self.controls() {
+            widget.set_opacity(1.0 - progress);
         }
         self.queue_allocate();
+    }
+
+    // The children that fade out in zen mode
+    pub(crate) fn controls(&self) -> impl Iterator<Item = gtk::Widget> {
+        std::iter::successors(self.first_child(), WidgetExt::next_sibling)
+            .filter(|widget| widget.has_css_class(CONTROLS))
     }
 
     pub(crate) fn zen_progress(&self) -> f64 {

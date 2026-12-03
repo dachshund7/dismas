@@ -65,7 +65,7 @@ impl Window {
         // A tap brings the controls back, as touch has no pointer to enter
         // the window with, and the wait before fading them out starts again,
         // so they stay while they're used. Faded out, they don't take the
-        // tap, which would press a button that can't be seen
+        // tap, see `block_while_faded()`
         let tap = gtk::GestureClick::new();
         tap.set_touch_only(true);
         tap.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -78,6 +78,12 @@ impl Window {
             }
         ));
         self.add_controller(tap);
+
+        for widget in
+            std::iter::once(imp.player_header_bar.get().upcast()).chain(imp.main_box.controls())
+        {
+            self.block_while_faded(&widget);
+        }
 
         // A key brings the controls back too, and starts the wait again, as
         // moving the pointer does, so that Tab doesn't go through buttons
@@ -154,6 +160,53 @@ impl Window {
             }
             win.set_zen_progress(0.0);
         });
+    }
+
+    // Faded out, the controls don't take clicks, taps or scrolls, which would
+    // work buttons that can't be seen, and come back instead. They stay
+    // targets of the pointer all the same: GTK looks for the widget under
+    // the pointer only when it moves, before the window sees the move, so
+    // the move that brings them back would find what's behind them, which
+    // would take the clicks until the pointer moved again
+    fn block_while_faded(&self, widget: &gtk::Widget) {
+        let click = gtk::GestureClick::new();
+        // Any button, and touch
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |gesture, _, _, _| {
+                if win.controls_faded_out() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    win.show_controls();
+                    win.update_zen();
+                }
+            }
+        ));
+        widget.add_controller(click);
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll(clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _, _| {
+                if !win.controls_faded_out() {
+                    return glib::Propagation::Proceed;
+                }
+                win.show_controls();
+                win.update_zen();
+                glib::Propagation::Stop
+            }
+        ));
+        widget.add_controller(scroll);
+    }
+
+    fn controls_faded_out(&self) -> bool {
+        self.imp().main_box.zen_progress() >= 1.0
     }
 
     // Whether the controls can fade out, on the player without the playlist:
@@ -267,7 +320,6 @@ impl Window {
         let imp = self.imp();
         imp.main_box.set_zen_progress(progress);
         imp.player_header_bar.set_opacity(1.0 - progress);
-        imp.player_header_bar.set_can_target(progress < 1.0);
 
         // In fullscreen, the pointer hides once the controls are gone
         let hide = progress >= 1.0 && self.is_fullscreen();
