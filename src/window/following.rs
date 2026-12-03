@@ -1021,8 +1021,8 @@ impl Window {
         let added = if let Some(tracks) = tracks {
             self.put_lacked(tracks, None)
         } else {
-            let had = playlists::load(playlist).unwrap_or_default();
-            let files = files_of(lacked(paths, &had));
+            // Those it has are left out as it's read, see `append_arrivals()`
+            let files = files_of(paths);
             match self.playlists().append_arrivals(playlist, &files) {
                 Ok(added) => {
                     self.shown_playlist_added_to(playlist, &added);

@@ -255,7 +255,7 @@ impl PlaylistStore {
     // found again, which moves nothing else twice, rather than the order,
     // the marks or the point at the old places for good. Fails before the
     // file is written if the playlist can't be read, or its order or its
-    // marks written
+    // marks read or written
     pub(crate) fn relocate(
         &self,
         name: &str,
@@ -576,27 +576,32 @@ impl PlaylistStore {
     // Adds the new tracks of the smart playlist that a saved playlist that
     // isn't selected follows, those it lacks, once each, to its order from
     // before a shuffle, if it was, then to its file, so that a crash in
-    // between can't leave Unshuffle without them. Gives those added
+    // between can't leave Unshuffle without them. Gives those added. Fails
+    // before anything is written if the playlist can't be read, as all the
+    // tracks would seem lacked
     pub(crate) fn append_arrivals(
         &self,
         name: &str,
         files: &[gio::File],
     ) -> Result<Vec<gio::File>, glib::Error> {
-        self.append_unshuffled(name, files);
-        append_missing_in(&self.dir, name, files)
+        let had = load_in(&self.dir, name).ok_or_else(|| unreadable_error(name))?;
+        let lacked = missing_files(&had, files);
+        self.append_unshuffled(name, &lacked);
+        append_missing_in(&self.dir, name, &lacked)
     }
 
     // The same for the queue while it isn't selected, whose new tracks are
     // marked as picked by the smart playlist it follows, `by`, first: a
     // crash in between leaves a mark on a track the queue lacks, which no
     // track takes, rather than tracks in it unmarked for good, as they
-    // don't come in again
+    // don't come in again. A queue that can't be read isn't one without
+    // tracks, whose tracks added by hand would all be marked
     pub(crate) fn append_queue_arrivals(
         &self,
         by: &str,
         files: &[gio::File],
     ) -> Result<Vec<gio::File>, glib::Error> {
-        let had = load_in(&self.dir, "").unwrap_or_default();
+        let had = load_in(&self.dir, "").ok_or_else(|| unreadable_error(""))?;
         let lacked = missing_files(&had, files);
         if let Err(e) = append_picked_in(&self.dir, by, &lacked) {
             warn!("Unable to mark the new tracks of the queue: {e}");
@@ -1303,6 +1308,73 @@ mod tests {
         }
     }
 
+    // A file that can't be read, until the guard goes. None where its mode
+    // doesn't stop reads, as for root, who runs the tests in CI's container
+    struct Unreadable(PathBuf);
+
+    impl Unreadable {
+        fn new(path: PathBuf) -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let guard = Self(path);
+            std::fs::read(&guard.0).is_err().then_some(guard)
+        }
+    }
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    // A move that would leave the tracks' order from before a shuffle, or
+    // their marks, at the old places for good waits until they can be read
+    #[test]
+    fn a_move_waits_for_what_cannot_be_read() {
+        let store = store();
+        filled(&store, "Mix");
+        filled(&store, "");
+        {
+            let order = unshuffled_path_in(&store.dir, "Mix").unwrap();
+            let Some(_unreadable) = Unreadable::new(order) else {
+                return;
+            };
+            assert!(store.relocate("Mix", &moved()).is_err());
+            assert_eq!(
+                uris(&load_in(&store.dir, "Mix").unwrap()),
+                uris(&files(&["a", "b"]))
+            );
+        }
+        {
+            let Some(_unreadable) = Unreadable::new(picked_path(&store.dir)) else {
+                return;
+            };
+            assert!(store.relocate("", &moved()).is_err());
+            assert_eq!(
+                uris(&load_in(&store.dir, "").unwrap()),
+                uris(&files(&["a", "b"]))
+            );
+        }
+
+        store.relocate("Mix", &moved()).unwrap();
+        store.relocate("", &moved()).unwrap();
+        for name in ["Mix", ""] {
+            assert_eq!(
+                uris(&load_in(&store.dir, name).unwrap()),
+                uris(&files(&["c", "b"]))
+            );
+            assert_eq!(
+                uris(&load_unshuffled_in(&store.dir, name).unwrap()),
+                uris(&files(&["c"]))
+            );
+        }
+        assert_eq!(
+            picks(&store),
+            [("Bach".to_string(), uris(&files(&["c"]))[0].clone())]
+        );
+    }
+
     #[test]
     fn a_move_that_failed_is_finished_by_the_next() {
         let store = store();
@@ -1565,9 +1637,10 @@ mod tests {
             uris(&load_in(&store.dir, "Mix").unwrap()),
             uris(&files(&["a", "b", "c"]))
         );
+        // Only those the playlist lacked, as `b` didn't come in
         assert_eq!(
             uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
-            uris(&files(&["a", "b", "c"]))
+            uris(&files(&["a", "c"]))
         );
 
         // Not into one that isn't shuffled, which it would make shuffled
@@ -1590,6 +1663,32 @@ mod tests {
         );
         let marked: Vec<String> = picks(&store).into_iter().map(|(_, uri)| uri).collect();
         assert_eq!(marked, uris(&files(&["a", "c"])));
+    }
+
+    // As all its tracks would seem new: those of the queue added by hand
+    // would be marked, and those of a playlist added to its order again
+    #[test]
+    fn nothing_comes_into_a_playlist_that_cannot_be_read() {
+        let store = store();
+        filled(&store, "Mix");
+        filled(&store, "");
+        let Some(_mix) = Unreadable::new(path_in(&store.dir, "Mix").unwrap()) else {
+            return;
+        };
+        let Some(_queue) = Unreadable::new(path_in(&store.dir, "").unwrap()) else {
+            return;
+        };
+        assert!(store.append_arrivals("Mix", &files(&["b", "c"])).is_err());
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["a"]))
+        );
+        assert!(
+            store
+                .append_queue_arrivals("Händel", &files(&["b", "c"]))
+                .is_err()
+        );
+        assert_eq!(picks(&store).len(), 1);
     }
 
     #[test]

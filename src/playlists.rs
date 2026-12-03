@@ -336,12 +336,24 @@ fn save_unshuffled_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(),
 
 // The order the playlist had before it was shuffled, if it was
 fn load_unshuffled_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
-    let path = unshuffled_path_in(dir, name)?;
-    if path.is_file() {
-        read_m3u(&path)
-    } else {
-        None
+    read_unshuffled_in(dir, name).ok().flatten()
+}
+
+// The same, failing if the order is there and can't be read, as for what's
+// written over it
+fn read_unshuffled_in(dir: &Path, name: &str) -> Result<Option<Vec<gio::File>>, glib::Error> {
+    let path = unshuffled_path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            warn!("Unable to look for the order of the playlist '{name}' before shuffling: {e}");
+            return Err(unreadable_error(name));
+        }
+        _ => return Ok(None),
     }
+    read_m3u(&path)
+        .map(Some)
+        .ok_or_else(|| unreadable_error(name))
 }
 
 // Forgets the order from before shuffling, once it's restored, or when the
@@ -447,8 +459,13 @@ fn load_picked_in(dir: &Path) -> Vec<Pick> {
 // a change to it doesn't write over its marks
 fn read_picked_in(dir: &Path) -> Option<Vec<Pick>> {
     let path = picked_path(dir);
-    if !path.exists() {
-        return Some(Vec::new());
+    match path.try_exists() {
+        Ok(true) => {}
+        Ok(false) => return Some(Vec::new()),
+        Err(e) => {
+            warn!("Unable to look for which tracks of the queue its smart playlists picked: {e}");
+            return None;
+        }
     }
     match std::fs::read(&path) {
         Ok(contents) => {
@@ -497,11 +514,12 @@ fn rename_picked_in(dir: &Path, name: &str, new_name: &str) {
 
 // The marked tracks that moved keep their marks, see `relocate()`
 fn relocate_picked_in(dir: &Path, moved: &HashMap<String, gio::File>) -> Result<(), glib::Error> {
-    // A file of marks that can't be read is left as it is, as are its
-    // marks, which can't be moved
-    let Some(mut picks) = read_picked_in(dir).filter(|picks| !picks.is_empty()) else {
+    // A file of marks that can't be read fails the move, which tries again
+    // later, as its marks would stay at the old places for good
+    let mut picks = read_picked_in(dir).ok_or_else(|| unreadable_error("picked"))?;
+    if picks.is_empty() {
         return Ok(());
-    };
+    }
     for pick in &mut picks {
         pick.file = relocated_file(&pick.file, moved);
     }
@@ -698,7 +716,7 @@ fn relocate_unshuffled_in(
     name: &str,
     moved: &HashMap<String, gio::File>,
 ) -> Result<(), glib::Error> {
-    match load_unshuffled_in(dir, name) {
+    match read_unshuffled_in(dir, name)? {
         Some(files) => save_unshuffled_in(dir, name, &relocated(files, moved)),
         None => Ok(()),
     }
