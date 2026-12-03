@@ -276,8 +276,8 @@ impl PreferencesDialog {
             #[weak(rename_to = dialog)]
             self,
             move |_| {
-                let app = gio::Application::default().and_downcast::<Application>();
-                if app.is_some_and(|app| app.playlists().stop_keeping_all()) {
+                let win = dialog.root().and_downcast::<crate::window::Window>();
+                if win.is_some_and(|win| win.let_go_of_all_copies()) {
                     dialog.toast(&i18n("Copies of playlists are no longer kept up to date"));
                 }
                 // The button goes, so the focus goes to the one next to it

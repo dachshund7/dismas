@@ -248,13 +248,13 @@ impl PlaylistStore {
     // Stop Keeping Copies, in Preferences: no copy is kept from then on, of
     // the playlists or of the smart playlists, and the export folder goes
     // after them, as otherwise the next one chosen would get their copies
-    // without being asked. Gives whether some were kept
-    pub(crate) fn stop_keeping_all(&self) -> bool {
-        let mut was_kept = false;
-        self.update_all_kept(|kept| {
-            was_kept |= !kept.is_empty();
-            kept.clear();
-        });
+    // without being asked. Gives the names whose copies were kept, which
+    // the window lets go of, see `Window::let_go_of_all_copies()`
+    pub(crate) fn stop_keeping_all(&self) -> Vec<String> {
+        let mut was_kept = Vec::new();
+        self.update_all_kept(|kept| was_kept.append(kept));
+        was_kept.sort();
+        was_kept.dedup();
         kept_copies::store_export_folder(&self.settings, None);
         was_kept
     }
@@ -1286,11 +1286,11 @@ mod tests {
         store.keep_copy("Mix", false);
         assert_eq!(kept(&store), ["Mix"]);
 
-        assert!(store.stop_keeping_all());
+        assert_eq!(store.stop_keeping_all(), ["Bach", "Mix"]);
         assert!(kept_copies::export_folder(&store.settings).is_none());
         assert!(kept(&store).is_empty());
         assert!(kept_copies::kept_smart_playlists(&store.settings).is_empty());
-        assert!(!store.stop_keeping_all());
+        assert!(store.stop_keeping_all().is_empty());
     }
 
     #[test]

@@ -416,9 +416,26 @@ impl Window {
     fn let_go_of_copy(&self, name: &str) {
         self.stop_keeping(name);
         self.send_copy_job(|config| Job::Forget {
-            name: name.to_string(),
+            names: vec![name.to_string()],
             config,
         });
+    }
+
+    // Stop Keeping Copies, in Preferences: no copy is kept from then on,
+    // and those of the playlists and the smart playlists that were are the
+    // user's, as when keeping one is turned off. Gives whether some were
+    pub(crate) fn let_go_of_all_copies(&self) -> bool {
+        // Of the export folder, which goes with them
+        let config = CopyConfig::from_settings(&self.imp().settings);
+        let names = self.playlists().stop_keeping_all();
+        self.imp().kept_copies.dirty.borrow_mut().clear();
+        if names.is_empty() {
+            return false;
+        }
+        if let (Some(config), Some(writer)) = (config, self.imp().kept_copies.writer.get()) {
+            writer.send(Job::Forget { names, config });
+        }
+        true
     }
 
     // Turns keeping a playlist's copy off; the copy stays as it is, and so

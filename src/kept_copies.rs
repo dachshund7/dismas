@@ -259,12 +259,12 @@ pub(crate) enum Job {
         config: CopyConfig,
         collided: Option<String>,
     },
-    // Keeping a playlist's copy was turned off: the copy stays, and is the
-    // user's from then on. Its record goes, or a playlist kept later under
-    // the same name would write over it without asking, as the record says
-    // Dismas wrote it
+    // Keeping the copies of playlists was turned off: the copies stay, and
+    // are the user's from then on. Their records go, or a playlist kept
+    // later under the same name would write over its copy without asking,
+    // as the record says Dismas wrote it
     Forget {
-        name: String,
+        names: Vec<String>,
         config: CopyConfig,
     },
     Flush(mpsc::Sender<()>),
@@ -420,7 +420,11 @@ fn run(jobs: &mpsc::Receiver<Job>, reports: &async_channel::Sender<Report>, dir:
                     report(&name, Outcome::Collided { other, removed }, true, false);
                 }
             }
-            Job::Forget { name, config } => forget_copy(&name, &config, &mut records),
+            Job::Forget { names, config } => {
+                for name in &names {
+                    forget_copy(name, &config, &mut records);
+                }
+            }
             Job::Flush(done) => {
                 let _ = done.send(());
                 continue;
