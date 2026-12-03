@@ -271,13 +271,66 @@ impl FieldParts<'_> {
         let credits = self.credits;
         let tag = self.tag;
 
+        // The fields of a value each first, which all fit in
+        // `MAX_FIELDS_LEN`, and then the lists of the tags, whose values
+        // can fill it, as a crafted tag can have thousands. The length
+        // before them all, as a smart playlist's limit reads it for every
+        // track (`dismas_length`)
+        if let Some(properties) = self.properties {
+            lines.push_number(
+                FieldCode::Length,
+                Some(properties.length).filter(|l| *l > 0),
+            );
+            lines.push_number(FieldCode::SampleRate, properties.sample_rate);
+            lines.push_number(FieldCode::BitDepth, properties.bit_depth);
+            lines.push_number(FieldCode::Bitrate, properties.bitrate);
+            lines.push_number(FieldCode::Channels, properties.channels);
+        }
+
+        let is_live = credits.performance_attributes.iter().any(|a| a == "live")
+            || credits
+                .release_types
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case("live"));
+        let flags = [
+            (Flag::Movement, credits.is_movement()),
+            (Flag::Arrangement, credits.work_arrangement.is_some()),
+            (Flag::Live, is_live),
+            (
+                Flag::Partial,
+                credits
+                    .performance_attributes
+                    .iter()
+                    .any(|a| a == "partial"),
+            ),
+            (
+                Flag::Lossless,
+                self.properties.is_some_and(|p| p.bit_depth.is_some()),
+            ),
+        ];
+        for (flag, set) in flags {
+            if set {
+                lines.push(FieldCode::Is, Some(flag.name()));
+            }
+        }
+
+        // The whole date, which `year:` finds by its year, month or day
+        lines.push(FieldCode::Year, credits.year_date());
+        lines.push_number(FieldCode::Disc, tag.disk());
+        lines.push_number(FieldCode::Track, tag.track());
+        lines.push(FieldCode::Recorded, credits.recording_date.as_deref());
+        lines.push(FieldCode::Original, credits.original_date.as_deref());
+        lines.push(FieldCode::Released, credits.released_date());
+
+        lines.push(FieldCode::Format, self.format);
         lines.push(FieldCode::Title, self.title);
+        lines.push(FieldCode::Album, self.album);
+
         lines.extend(FieldCode::Artist, tag.get_strings(ItemKey::TrackArtist));
         lines.extend(
             FieldCode::AlbumArtist,
             tag.get_strings(ItemKey::AlbumArtist),
         );
-        lines.push(FieldCode::Album, self.album);
 
         lines.extend(FieldCode::Composer, &credits.composers);
         lines.extend(FieldCode::Composer, &credits.composer_sorts);
@@ -323,7 +376,6 @@ impl FieldParts<'_> {
         lines.extend(FieldCode::CatalogueNumber, &credits.catalog_numbers);
         lines.extend(FieldCode::ReleaseType, &credits.release_types);
         lines.extend(FieldCode::Media, &credits.media);
-        lines.push(FieldCode::Format, self.format);
 
         let ids = &credits.musicbrainz;
         for id in [&ids.recording, &ids.track, &ids.release, &ids.release_group]
@@ -339,52 +391,6 @@ impl FieldParts<'_> {
             FieldCode::MusicBrainzId,
             credits.composer_ids.iter().flatten(),
         );
-
-        // The whole date, which `year:` finds by its year, month or day
-        lines.push(FieldCode::Year, credits.year_date());
-        lines.push_number(FieldCode::Disc, tag.disk());
-        lines.push_number(FieldCode::Track, tag.track());
-        lines.push(FieldCode::Recorded, credits.recording_date.as_deref());
-        lines.push(FieldCode::Original, credits.original_date.as_deref());
-        lines.push(FieldCode::Released, credits.released_date());
-
-        let is_live = credits.performance_attributes.iter().any(|a| a == "live")
-            || credits
-                .release_types
-                .iter()
-                .any(|kind| kind.eq_ignore_ascii_case("live"));
-        let flags = [
-            (Flag::Movement, credits.is_movement()),
-            (Flag::Arrangement, credits.work_arrangement.is_some()),
-            (Flag::Live, is_live),
-            (
-                Flag::Partial,
-                credits
-                    .performance_attributes
-                    .iter()
-                    .any(|a| a == "partial"),
-            ),
-            (
-                Flag::Lossless,
-                self.properties.is_some_and(|p| p.bit_depth.is_some()),
-            ),
-        ];
-        for (flag, set) in flags {
-            if set {
-                lines.push(FieldCode::Is, Some(flag.name()));
-            }
-        }
-
-        if let Some(properties) = self.properties {
-            lines.push_number(
-                FieldCode::Length,
-                Some(properties.length).filter(|l| *l > 0),
-            );
-            lines.push_number(FieldCode::SampleRate, properties.sample_rate);
-            lines.push_number(FieldCode::BitDepth, properties.bit_depth);
-            lines.push_number(FieldCode::Bitrate, properties.bitrate);
-            lines.push_number(FieldCode::Channels, properties.channels);
-        }
 
         lines.text
     }
@@ -565,6 +571,51 @@ mod tests {
             fields.len() <= MAX_FIELDS_LEN + MAX_SEARCHED_TEXT + 8,
             "{} bytes",
             fields.len()
+        );
+    }
+
+    // A track whose tags fill the fields keeps its length, for a smart
+    // playlist's limit, and what's measured of it, as `is:lossless`
+    #[test]
+    fn the_fields_of_a_value_each_outlast_long_lists() {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        for i in 0..1000 {
+            let genre = ItemValue::Text(format!("{i} {}", "g".repeat(1000)));
+            tag.push_unchecked(TagItem::new(ItemKey::Genre, genre));
+        }
+        tag.insert_text(ItemKey::RecordingDate, "1986-11".to_string());
+        let credits = TrackCredits::from_tag(&tag, &ExtraComments::default());
+        let fields = FieldParts {
+            tag: &tag,
+            credits: &credits,
+            performers: &credits.listed_performers(),
+            title: Some("Song"),
+            album: Some("Album"),
+            format: Some("FLAC"),
+            properties: Some(AudioProperties {
+                length: 301,
+                sample_rate: Some(96_000),
+                bit_depth: Some(24),
+                bitrate: Some(2_300),
+                channels: Some(2),
+            }),
+        }
+        .encode();
+        assert!(fields.len() >= MAX_FIELDS_LEN, "{} bytes", fields.len());
+        for line in [
+            "ln\t301",
+            "bd\t24",
+            "is\tlossless",
+            "re\t1986-11",
+            "ft\tflac",
+            "ti\tsong",
+            "al\talbum",
+        ] {
+            assert!(fields.contains(&format!("{line}\n")), "{line}");
+        }
+        assert_eq!(
+            field_values(&fields, &[FieldCode::Length]).next(),
+            Some("301")
         );
     }
 
