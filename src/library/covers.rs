@@ -58,8 +58,8 @@ struct CoverJob {
     // thumbnail, "" when there are none
     cover_files: String,
     listed: Listed,
-    // Whether its row is made again only as its tracks changed, which the
-    // next scan doesn't know: if it can't be written, the row goes, see
+    // Whether its row is made again as its tracks changed, which the next
+    // scan doesn't know: if it can't be written, the row goes, see
     // `Made::Unsaved`
     for_tracks: bool,
 }
@@ -153,13 +153,14 @@ pub(super) fn update_covers(
             // A track that's gone since the scan would leave its album
             // without a cover for good
             if cue_sheet::real_path(&first_track).is_file() {
+                let for_tracks = stale_albums.contains(&id);
                 missing.push(CoverJob {
                     id,
                     first_track,
                     larger: None,
                     cover_files,
                     listed,
-                    for_tracks: !made_again,
+                    for_tracks,
                 });
             }
         } else if let (ThumbnailUpdate::Shrink(size), Some(cover)) = (update, cover) {
@@ -240,7 +241,9 @@ pub(super) fn update_covers(
                 // next scan makes it again. One made again as its tracks
                 // changed would stay as it was for good, with the cover
                 // from before, as the next scan finds the tracks unchanged:
-                // it goes, as for an album new to the library
+                // it goes, as for an album new to the library, even when it
+                // was made again for another reason too, as the grid's zoom,
+                // which can be back as it was at the next scan
                 Made::Unsaved => {
                     if job.for_tracks {
                         delete.execute([&job.id])?;

@@ -1330,6 +1330,17 @@ fn a_thumbnail_that_could_not_be_written_is_made_at_the_next_scan() {
 // tracks unchanged
 #[test]
 fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
+    changed_cover_not_written(false);
+}
+
+// The same when the grid was zoomed meanwhile, which makes every
+// thumbnail again, and was zoomed back before the next scan
+#[test]
+fn a_changed_cover_not_written_while_zoomed_is_made_at_the_next_scan() {
+    changed_cover_not_written(true);
+}
+
+fn changed_cover_not_written(zoomed: bool) {
     use lofty::{
         id3::v2::Id3v2Tag,
         picture::{MimeType, Picture, PictureType},
@@ -1339,8 +1350,13 @@ fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
 
     use crate::utils::{write_test_id3v2, write_test_wav};
 
-    let music = test_dir("unwritten-changed-cover");
-    let covers = test_dir("unwritten-changed-cover-thumbnails");
+    let name = if zoomed {
+        "unwritten-zoomed-cover"
+    } else {
+        "unwritten-changed-cover"
+    };
+    let music = test_dir(name);
+    let covers = test_dir(&format!("{name}-thumbnails"));
     let track = music.join("1.wav");
     write_test_wav(&track, 1);
     let tag_with = |image: image::DynamicImage| {
@@ -1365,12 +1381,17 @@ fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
     };
     let (sender, _receiver) = async_channel::unbounded();
     let roots = roots_of(&[&music]);
-    let scan = |conn: &mut rusqlite::Connection| {
+    let zoomed_in = ThumbnailSizes {
+        wanted: 480,
+        scale_2: 960,
+    };
+    let scan_at = |conn: &mut rusqlite::Connection, sizes| {
         let (_, stale) = scan_roots(conn, &roots, &sender).unwrap();
         super::update_covers(conn, &covers, &stale, &[], sizes, &sender)
             .unwrap()
             .count
     };
+    let scan = |conn: &mut rusqlite::Connection| scan_at(conn, sizes);
     let thumbnail = |conn: &rusqlite::Connection| -> Option<(String, Option<String>)> {
         conn.query_row("SELECT album_id, path FROM covers", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -1386,9 +1407,12 @@ fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
     assert_eq!(scan(&mut conn), 1);
     let (id, _) = thumbnail(&conn).unwrap();
     tag_with(image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 128])).into());
-    let blocked = covers.join(thumbnail_name(&id, 240, true));
+    let blocked = covers.join(thumbnail_name(&id, if zoomed { 480 } else { 240 }, true));
     std::fs::create_dir(&blocked).unwrap();
-    assert_eq!(scan(&mut conn), 0);
+    assert_eq!(
+        scan_at(&mut conn, if zoomed { zoomed_in } else { sizes }),
+        0
+    );
     let unwritten = thumbnail(&conn);
 
     std::fs::remove_dir(&blocked).unwrap();
@@ -1397,7 +1421,8 @@ fn a_changed_cover_that_could_not_be_written_is_made_at_the_next_scan() {
     std::fs::remove_dir_all(&music).unwrap();
     std::fs::remove_dir_all(&covers).unwrap();
     assert_eq!(unwritten, None);
-    assert_eq!(after, Some((id, Some(blocked.to_string_lossy().into()))));
+    let made = covers.join(thumbnail_name(&id, 240, true));
+    assert_eq!(after, Some((id, Some(made.to_string_lossy().into()))));
 }
 
 // A cover file added next to the tracks of an album makes the scan list
