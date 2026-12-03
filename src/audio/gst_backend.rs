@@ -189,18 +189,22 @@ impl Gapless {
     // The tracks the pipeline plays or is to play, in order: the one the
     // player shows, the one it went on to or that was handed over, and
     // the queued ones. Until the player follows a track, it's both there
-    // and in `next`, so a track with the id of the one before it is left
-    // out. Tracks are told apart by their id, as the player makes their
-    // sources again at each change to the queue, with other gains or
-    // `album_order`
+    // and in `next`, which is left out then. Tracks are told apart by their
+    // id, as the player makes their sources again at each change to the
+    // queue, with other gains or `album_order`. Not `next` with the id of
+    // the one the player shows, which it is when the track is queued again
+    // right after itself, or plays again under Repeat Track: the run ends
+    // with it, as it doesn't go on from itself
     fn chain(&self) -> impl Iterator<Item = &TrackSource> {
-        let slots = [&self.current, &self.advanced, &self.handed, &self.next];
-        let mut last: Option<&str> = None;
-        slots
+        // The one handed over comes after the one the pipeline went on to
+        let before_next = self.handed.as_ref().or(self.advanced.as_ref());
+        let next = (self.next.as_ref())
+            .filter(|next| before_next.is_none_or(|before| before.id != next.id));
+        [&self.current, &self.advanced, &self.handed]
             .into_iter()
             .flatten()
+            .chain(next)
             .chain(&self.then)
-            .filter(move |track| last.replace(&track.id) != Some(&track.id))
     }
 
     // The chain from the track of `id` on, if it's in it. It's walked for
@@ -1011,14 +1015,23 @@ impl GstBackend {
     }
 
     // The player follows the track that was handed over, or that the
-    // pipeline went on to in the same file
+    // pipeline went on to in the same file. The run of the one handed over
+    // can have got shorter after its audio went through the audio filter,
+    // which `set_upcoming()` leaves until then, as it would seek in the
+    // file before it: the audio past the run is dropped now
     pub(crate) fn confirm_switch(&self, source: TrackSource) {
-        let mut gapless = self.gapless();
-        gapless.handed = None;
-        gapless.handed_at_filter = false;
-        gapless.started = false;
-        gapless.current = Some(source);
-        gapless.advanced = None;
+        let past_the_run = {
+            let mut gapless = self.gapless();
+            gapless.handed = None;
+            gapless.handed_at_filter = false;
+            gapless.started = false;
+            gapless.current = Some(source);
+            gapless.advanced = None;
+            gapless.passed_past_the_run()
+        };
+        if past_the_run && self.start_position.get().is_none() {
+            self.drop_audio_past_the_run();
+        }
     }
 
     // The track the player shows has a new file, as the queue followed a
@@ -1748,6 +1761,40 @@ mod tests {
         assert!(ended);
     }
 
+    // A track queued again right after itself, as with Play Next on the one
+    // that plays, or that plays again under Repeat Track, doesn't go on
+    // from itself: the run ends with it, rather than go on into the part of
+    // the file after it, which the player doesn't follow
+    #[test]
+    fn a_track_queued_again_after_itself_ends_the_run() {
+        let (buffers, ended) = play_through_end_probe(Gapless {
+            current: Some(source("track01", 0, Some(300))),
+            next: Some(source("track01", 0, Some(300))),
+            then: vec![source("track02", 300, Some(600))],
+            ..Default::default()
+        });
+        assert_eq!(buffers, vec![300]);
+        assert!(ended);
+
+        // While the player is yet to follow the first part of another file,
+        // handed over after the last part of this one, `next` is still the
+        // part handed over, whose run goes on into the second part
+        let other = |id, start, end| TrackSource {
+            uri: "file:///music/other.flac".to_string(),
+            ..source(id, start, end)
+        };
+        let (buffers, ended) = play_through_end_probe(Gapless {
+            current: Some(source("track01", 0, Some(300))),
+            advanced: Some(source("track02", 300, None)),
+            handed: Some(other("other01", 0, Some(300))),
+            next: Some(other("other01", 0, Some(300))),
+            then: vec![other("other02", 300, Some(600))],
+            ..Default::default()
+        });
+        assert_eq!(buffers, vec![300, 300]);
+        assert!(ended);
+    }
+
     // The audio filter passed into the next part of the file, which the
     // sink is yet to play, and the run got shorter
     #[test]
@@ -2102,6 +2149,118 @@ mod tests {
             0
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // The same once the first part of a file is handed over: its audio
+    // went through the audio filter into the second part while the sink
+    // plays the file before, then the second part was taken out of the
+    // queue. The audio past the first part is dropped as the player
+    // follows it, and the track ends where it should
+    #[test]
+    fn audio_past_a_run_cut_short_after_a_hand_over_is_not_heard() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("wavparse").is_none() {
+            return;
+        }
+        let ms = gst::ClockTime::from_mseconds;
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-handed-run-XXXXXX")).unwrap();
+        let wav = |name: &str, seconds| {
+            let path = dir.join(name);
+            crate::utils::write_test_wav(&path, seconds);
+            gio::File::for_path(&path).uri().to_string()
+        };
+        let first = file_source(&wav("first.wav", 5));
+        let album = wav("album.wav", 6);
+        let part = |id, start, end| TrackSource {
+            uri: album.clone(),
+            ..source(id, start, end)
+        };
+        let (track01, track02) = (part("track01", 0, Some(500)), part("track02", 500, None));
+
+        let (sender, receiver) = async_channel::unbounded();
+        let backend: &GstBackend = Box::leak(Box::new(GstBackend::new(sender)));
+        let heard = backend.use_lagging_sink();
+        let start = || {
+            backend.set_track(Some(first.clone()));
+            // See `a_seek_after_the_hand_over_stays_in_the_track()`
+            backend.gapless().loaded_at = Instant::now().checked_sub(Duration::from_secs(1));
+            backend.set_upcoming(Some(track01.clone()), vec![track02.clone()]);
+            backend.play();
+        };
+        // The actions it sends, past those of loads, which the player would
+        // take in
+        let pump = || {
+            let mut actions = Vec::new();
+            while let Ok(action) = receiver.try_recv() {
+                match action {
+                    PlaybackAction::TrackLoaded => backend.loaded(),
+                    action => actions.push(action),
+                }
+            }
+            actions
+        };
+        let ended = |actions: &[PlaybackAction]| {
+            actions
+                .iter()
+                .any(|action| matches!(action, PlaybackAction::PlayNext(_)))
+        };
+
+        start();
+        let mut starts = 1;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline, "nothing was handed over");
+            {
+                let gapless = backend.gapless();
+                if gapless.handed_at_filter && gapless.passed > Some(ms(700)) {
+                    break;
+                }
+            }
+            if ended(&pump()) {
+                assert!(starts < 4, "nothing was handed over in {starts} starts");
+                starts += 1;
+                start();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The second part was taken out
+        backend.set_upcoming(Some(track01.clone()), Vec::new());
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "the sink didn't reach the hand-over"
+            );
+            let actions = pump();
+            assert!(
+                !ended(&actions),
+                "the file before ended without a hand-over"
+            );
+            if actions
+                .iter()
+                .any(|action| matches!(action, PlaybackAction::TrackAdvanced(..)))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        *heard.lock().unwrap() = Heard::default();
+        // As the player follows it, see `AudioPlayer::track_advanced()`
+        backend.set_upcoming(None, Vec::new());
+        backend.confirm_switch(track01.clone());
+
+        let mut ended_at = None;
+        // A little after the end, for any second one
+        while ended_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_millis(300)) {
+            assert!(Instant::now() < deadline, "the track didn't end");
+            if ended(&pump()) {
+                ended_at.get_or_insert_with(Instant::now);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let heard = *heard.lock().unwrap();
+        backend.set_track(None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(heard.reached <= ms(501), "{heard:?}");
     }
 
     #[test]
