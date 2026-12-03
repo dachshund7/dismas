@@ -12,8 +12,8 @@
 // used. Once typing stops, the rule's line says what it finds instead, see
 // `find()`. An empty rule picks every track. What's saved is the rule as
 // `Query::to_text()` prints it, so a rule edited by hand keeps its text
-// until it's changed. Examples has rules to start from. Closing with a
-// rule changed since the editor opened asks first, as Esc would lose it.
+// until it's changed. Examples has rules to start from. Closing with
+// anything changed since the editor opened asks first, as Esc would lose it.
 // A description, if one is given, shows on the smart playlist's row in
 // place of its rule. Keep Going makes a rule with a limit endless, see
 // `SmartRule::is_endless()`. The window writes the file, see `connect_save()`
@@ -219,13 +219,15 @@ impl SmartPlaylistDialog {
         dialog.set_title(&i18n("Edit Smart Playlist"));
         let imp = dialog.imp();
         imp.save_button.set_label(&i18n("_Save"));
-        // Before the fields are filled in, which checks them against it
+        // Before the fields are filled in, which checks them against these,
+        // see `changed()`
         let text = rule.text().to_string();
+        let description = rule.description().unwrap_or_default().to_string();
+        let endless = rule.is_endless();
         imp.opening_rule.replace(text.clone());
-        imp.description_row
-            .set_text(rule.description().unwrap_or_default());
-        imp.endless_row.set_active(rule.is_endless());
         imp.edited.replace(Some((name.to_string(), rule)));
+        imp.description_row.set_text(&description);
+        imp.endless_row.set_active(endless);
         imp.name_row.set_text(name);
         imp.rule_row.set_text(&text);
         dialog
@@ -372,6 +374,16 @@ impl SmartPlaylistDialog {
             self,
             move |_| dialog.save()
         ));
+        imp.description_row.connect_changed(clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.update_can_close()
+        ));
+        imp.endless_row.connect_active_notify(clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.update_can_close()
+        ));
         imp.save_button.connect_clicked(clone!(
             #[weak(rename_to = dialog)]
             self,
@@ -426,6 +438,7 @@ impl SmartPlaylistDialog {
             let error = checked.as_ref().is_err_and(|e| *e != NameError::Empty);
             line.update(checked.err().as_ref().and_then(NameError::message), error);
         }
+        self.update_can_close();
         self.update_save();
     }
 
@@ -451,8 +464,7 @@ impl SmartPlaylistDialog {
             line.update(problem, error);
         }
         self.find_later();
-        // Esc and Cancel ask before they lose a changed rule
-        self.set_can_close(!self.rule_typed());
+        self.update_can_close();
         self.update_save();
     }
 
@@ -596,6 +608,32 @@ impl SmartPlaylistDialog {
         *imp.rule_row.text() != *imp.opening_rule.borrow()
     }
 
+    // Whether anything was changed since the dialog opened: the rule, the
+    // name, the description or Keep Going. A new smart playlist opens with
+    // none of them but its rule; the one edited with its file's, and with
+    // the name it was renamed to, see `renamed()`
+    fn changed(&self) -> bool {
+        let imp = self.imp();
+        let edited = imp.edited.borrow();
+        let (name, description, endless) = match &*edited {
+            Some((name, rule)) => (
+                name.as_str(),
+                rule.description().unwrap_or_default(),
+                rule.is_endless(),
+            ),
+            None => ("", "", false),
+        };
+        self.rule_typed()
+            || imp.name_row.text().trim() != name
+            || imp.description_row.text() != description
+            || imp.endless_row.is_active() != endless
+    }
+
+    // Esc and Cancel ask before they lose a change, see `ask_to_discard()`
+    fn update_can_close(&self) {
+        self.set_can_close(!self.changed());
+    }
+
     fn update_save(&self) {
         let imp = self.imp();
         imp.save_button
@@ -637,11 +675,11 @@ impl SmartPlaylistDialog {
         }
     }
 
-    // Closing with a changed rule: asks whether to lose it. Cancel leaves the
-    // field that had the focus as it was. The dialog gives the focus back as
-    // the question closes, by grabbing it, which selects all of a field's
-    // text, and the next key typed would replace the rule just kept
-    // (`adw_dialog_set_shadowed()` in libadwaita 1.9)
+    // Closing with a change, see `changed()`: asks whether to lose it.
+    // Cancel leaves the field that had the focus as it was. The dialog gives
+    // the focus back as the question closes, by grabbing it, which selects
+    // all of a field's text, and the next key typed would replace the text
+    // just kept (`adw_dialog_set_shadowed()` in libadwaita 1.9)
     fn ask_to_discard(&self) {
         let focus = self.focus();
         let selection = focus
@@ -650,7 +688,7 @@ impl SmartPlaylistDialog {
             .map(utils::Selection::of);
         let alert = adw::AlertDialog::builder()
             .heading(i18n("Discard the Changes?"))
-            .body(i18n("The changes to the rule will be lost."))
+            .body(i18n("The changes to the smart playlist will be lost."))
             .close_response("cancel")
             .default_response("cancel")
             .build();
