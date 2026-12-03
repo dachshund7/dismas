@@ -101,8 +101,9 @@ pub(crate) fn set_export_mapping(settings: &gio::Settings, folder: &Path, mapped
 }
 
 // Gives a music folder a path in exported playlists, unless it has one:
-// the one it had at another path, or before it was removed. It's listed
-// in `music-folders` first, as the paths of the others are dropped
+// the one it had at another path, or before it was removed. It needn't be
+// in `music-folders` yet, so that its row shows the path as it's made:
+// the paths of the folders that aren't there are dropped, not its own
 pub(crate) fn keep_export_mapping(settings: &gio::Settings, folder: &Path, mapped: &str) {
     if !export_mappings(settings).contains_key(folder) {
         set_export_mapping(settings, folder, mapped);

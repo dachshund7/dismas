@@ -587,19 +587,20 @@ impl PreferencesDialog {
 
         // This blocks, as the files of the document portal can be slow
         let folders = self.folder_list();
-        let Ok((folder, key, keys)) = gio::spawn_blocking(move || {
+        let Ok((folder, key, keys, folders)) = gio::spawn_blocking(move || {
             let folder = library::resolve_folder(&path);
             let key = library::folder_key(&folder);
             let keys: Vec<PathBuf> = folders.iter().map(library::folder_key).collect();
-            (folder, key, keys)
+            (folder, key, keys, folders)
         })
         .await
         else {
             return;
         };
 
+        // The list changed meanwhile, which `keys` no longer go with
         let store = self.folders();
-        if keys.len() != store.n_items() as usize {
+        if self.folder_list() != folders {
             return;
         }
 
@@ -622,15 +623,15 @@ impl PreferencesDialog {
                 .as_ref()
                 .map(|old| old.borrow::<MusicFolder>().path.clone());
             let same = old.is_some_and(|old| *old.borrow::<MusicFolder>() == folder);
-            let path = folder.path.clone();
-            store.splice(pos as u32, 1, &[glib::BoxedAnyObject::new(folder)]);
-            self.store_folders();
-            // At its new path, it keeps its path in exported playlists
+            // At its new path, it keeps its path in exported playlists,
+            // before its row is made, which shows it
             if let Some(old_path) = old_path
                 && let Some(mapped) = library::export_mappings(self.settings()).get(&old_path)
             {
-                library::keep_export_mapping(self.settings(), &path, mapped);
+                library::keep_export_mapping(self.settings(), &folder.path, mapped);
             }
+            store.splice(pos as u32, 1, &[glib::BoxedAnyObject::new(folder)]);
+            self.store_folders();
             self.imp().rescan.set(true);
             if same {
                 self.toast(&i18n("The folder is already included"));
@@ -854,31 +855,54 @@ impl PreferencesDialog {
         // This blocks, as the files of the document portal can be slow
         let folder = item.borrow::<MusicFolder>().clone();
         let folders = self.folder_list();
-        let Ok((key, keys)) = gio::spawn_blocking(move || {
+        let Ok((key, keys, folders)) = gio::spawn_blocking(move || {
             let keys: Vec<PathBuf> = folders.iter().map(library::folder_key).collect();
-            (library::folder_key(&folder), keys)
+            (library::folder_key(&folder), keys, folders)
         })
         .await
         else {
             return;
         };
-        // The list changed meanwhile
-        if keys.len() != store.n_items() as usize || store.find(item).is_some() {
+        // The list changed meanwhile, which `keys` no longer go with
+        if self.folder_list() != folders || store.find(item).is_some() {
             return;
         }
 
-        let mapped_path = match put_back_place(&keys, &key) {
+        let place = put_back_place(&keys, &key);
+        // Its path in exported playlists is kept before its row is made,
+        // which shows it: that of the folder it's put back as, or into
+        let listed = match &place {
             PutBack::Into(at, inner) => {
-                let Some(listed) = store.item(at as u32).and_downcast::<glib::BoxedAnyObject>()
+                let Some(listed) = store
+                    .item(*at as u32)
+                    .and_downcast::<glib::BoxedAnyObject>()
                 else {
+                    return;
+                };
+                let path = listed.borrow::<MusicFolder>().path.clone();
+                Some((listed, inner.as_os_str().is_empty().then_some(path)))
+            }
+            PutBack::Over(_) => None,
+        };
+        let mapped_path = match &listed {
+            Some((_, path)) => path.clone(),
+            None => Some(item.borrow::<MusicFolder>().path.clone()),
+        };
+        if let Some(path) = mapped_path
+            && let Some(mapped) = mapped
+        {
+            library::keep_export_mapping(self.settings(), &path, &mapped);
+        }
+
+        match place {
+            PutBack::Into(at, inner) => {
+                let Some((listed, _)) = listed else {
                     return;
                 };
                 let excluded = item.borrow::<MusicFolder>().excluded.clone();
                 library::leave_out_as(&mut listed.borrow_mut::<MusicFolder>(), &inner, &excluded);
                 // Its row shows what it leaves out
                 store.splice(at as u32, 1, std::slice::from_ref(&listed));
-                let path = listed.borrow::<MusicFolder>().path.clone();
-                inner.as_os_str().is_empty().then_some(path)
             }
             PutBack::Over(inside) => {
                 let mut pos = pos;
@@ -899,15 +923,9 @@ impl PreferencesDialog {
                     }
                 }
                 store.insert(pos.min(store.n_items()), item);
-                Some(item.borrow::<MusicFolder>().path.clone())
             }
-        };
-        self.store_folders();
-        if let Some(path) = mapped_path
-            && let Some(mapped) = mapped
-        {
-            library::keep_export_mapping(self.settings(), &path, &mapped);
         }
+        self.store_folders();
     }
 }
 
