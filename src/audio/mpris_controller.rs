@@ -397,20 +397,7 @@ impl MprisController {
         metadata.set_track_number(number(credits.track_number));
         metadata.set_disc_number(number(credits.disc_number));
 
-        // MPRIS should really support passing a bytes buffer for the cover
-        // art, instead of requiring this ridiculous charade
-        if let Some(file) = track.cover_cache_file() {
-            match file.query_info(
-                "standard::type",
-                gio::FileQueryInfoFlags::NONE,
-                gio::Cancellable::NONE,
-            ) {
-                Ok(info) if info.file_type() == gio::FileType::Regular => {
-                    metadata.set_art_url(Some(file.uri()));
-                }
-                _ => metadata.set_art_url(None::<String>),
-            }
-        }
+        metadata.set_art_url(art_url(track));
 
         metadata
     }
@@ -522,6 +509,24 @@ impl Controller for MprisController {
         self.shared.has_track.set(false);
         self.set_position(Duration::ZERO, false);
         self.publish_track();
+    }
+
+    // Only the cover's file, once it's read: setting the track again would
+    // read its stats and its lyrics again, which wait while tracks are
+    // skipped
+    fn update_cover(&self, track: &Track) {
+        let art = art_url(track);
+        let mut metadata = self.shared.metadata.borrow_mut();
+        if metadata.art_url() == art {
+            return;
+        }
+        metadata.set_art_url(art);
+        drop(metadata);
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = shared)]
+            self.shared,
+            async move { shared.publish_metadata().await }
+        ));
     }
 
     fn update_track(&self, track: &Track) {
@@ -837,6 +842,21 @@ fn setup_signals(
             error!("Unable to send Seek({offset}): {e}");
         }
     });
+}
+
+// The file of the track's cover, once it's read. MPRIS should really
+// support passing a bytes buffer for the cover art, instead of requiring
+// this ridiculous charade
+fn art_url(track: &Track) -> Option<String> {
+    let file = track.cover_cache_file()?;
+    let info = file
+        .query_info(
+            "standard::type",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    (info.file_type() == gio::FileType::Regular).then(|| file.uri().into())
 }
 
 #[cfg(test)]

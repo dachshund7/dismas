@@ -11,7 +11,7 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use glib::clone;
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use log::{debug, error, warn};
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -20,7 +20,10 @@ use crate::{
     application::ApplicationAction,
     audio::{
         Controller, GstBackend, InhibitController, MprisController, PlayerState, Queue, RemovedRun,
-        SleepTimer, Track, TrackSource, WaveformGenerator, is_muted, same_volume,
+        SleepTimer, Track, TrackSource, WaveformGenerator,
+        cover_cache::{AlbumCover, CoverInfo},
+        cover_reader::{self, CoverRead},
+        is_muted, same_volume,
     },
     play_stats::{self, Listen, ListenTracker},
     utils,
@@ -409,6 +412,18 @@ pub(crate) struct AudioPlayer {
     // one whose every track fails
     failed: RefCell<HashSet<Track>>,
     kept_volume: Rc<KeptVolume>,
+    // The album whose cover the state shows, or is waiting for, see
+    // `show_cover()`
+    shown_cover: RefCell<Option<AlbumCover>>,
+    cover_pending: Cell<bool>,
+    // The next track's album, whose cover is read ahead with its large
+    // texture, which is none until it's read
+    next_cover: RefCell<Option<(AlbumCover, Option<gdk::Texture>)>>,
+}
+
+// The colors of an album's cover, once it's read
+fn cover_theme(cover: &AlbumCover) -> Option<crate::cover_theme::CoverTheme> {
+    cover.info().map(CoverInfo::theme)
 }
 
 impl fmt::Debug for AudioPlayer {
@@ -486,6 +501,16 @@ impl AudioPlayer {
             listens: RefCell::default(),
             failed: RefCell::default(),
             kept_volume: Rc::new(kept_volume),
+            shown_cover: RefCell::default(),
+            cover_pending: Cell::new(false),
+            next_cover: RefCell::default(),
+        });
+
+        let player = Rc::downgrade(&res);
+        cover_reader::connect_read(move |read| {
+            if let Some(player) = player.upgrade() {
+                player.cover_read(read);
+            }
         });
 
         res.setup_channel();
@@ -594,6 +619,118 @@ impl AudioPlayer {
             }
         }
         self.backend.set_upcoming(next, then);
+        self.read_next_cover(next_pos.and_then(|pos| self.queue.track_at(pos)));
+    }
+
+    // Shows the cover of the player's track. The large texture isn't kept
+    // with the album, so it's read for the player, before the rows'
+    // covers, unless it was read ahead as the next track's; until it's
+    // read, the cover shown before stays, with its colors, rather than the
+    // placeholder for a moment, which would restyle the window twice
+    fn show_cover(&self, track: Option<&Track>) {
+        let Some((track, cover)) = track.and_then(|track| Some((track, track.album_cover()?)))
+        else {
+            self.shown_cover.take();
+            self.cover_pending.set(false);
+            self.state.set_cover(None, None);
+            return;
+        };
+        let shown = self
+            .shown_cover
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| shown.same(&cover));
+        if shown && (self.cover_pending.get() || self.state.cover().is_some()) {
+            return;
+        }
+
+        self.shown_cover.replace(Some(cover.clone()));
+        let ahead = self
+            .next_cover
+            .borrow()
+            .as_ref()
+            .filter(|(next, _)| next.same(&cover))
+            .map(|(_, texture)| texture.clone());
+        self.cover_pending.set(false);
+        if cover.known() == Some(false) {
+            self.state.set_cover(None, None);
+        } else if let Some(Some(texture)) = ahead {
+            self.state.set_cover(Some(texture), cover_theme(&cover));
+        } else {
+            self.cover_pending.set(true);
+            // Unless it's being read ahead already
+            if ahead.is_none() {
+                track.want_cover_now();
+            }
+        }
+    }
+
+    // Reads the next track's cover ahead, with its large texture, when its
+    // album isn't the one shown: the next album's cover then shows as its
+    // first track starts, as it did when every cover was read as the queue
+    // loaded
+    fn read_next_cover(&self, track: Option<Track>) {
+        let Some((track, cover)) = track.and_then(|track| {
+            let cover = track.album_cover()?;
+            Some((track, cover))
+        }) else {
+            return;
+        };
+        let shown = self
+            .shown_cover
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| shown.same(&cover));
+        let asked = self
+            .next_cover
+            .borrow()
+            .as_ref()
+            .is_some_and(|(next, _)| next.same(&cover));
+        if shown || asked || cover.known() == Some(false) {
+            return;
+        }
+        self.next_cover.replace(Some((cover, None)));
+        track.want_cover_now();
+    }
+
+    // A cover was read, which can be the player's or the next track's. A
+    // read that failed answers the player's ask only if it was the
+    // player's: a row's file can fail while the player's is still read
+    fn cover_read(&self, read: &CoverRead) {
+        let answered = read.texture.is_some() || read.now || read.cover.known() == Some(false);
+        {
+            let mut next = self.next_cover.borrow_mut();
+            if answered
+                && next
+                    .as_ref()
+                    .is_some_and(|(cover, _)| cover.same(&read.cover))
+            {
+                *next = read
+                    .texture
+                    .clone()
+                    .map(|texture| (read.cover.clone(), Some(texture)));
+            }
+        }
+
+        let shown = self
+            .shown_cover
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| shown.same(&read.cover));
+        // A cover that failed for the player can still come from a row's
+        let missing = self.state.cover().is_none() && read.texture.is_some();
+        if !shown || !answered || !(self.cover_pending.get() || missing) {
+            return;
+        }
+        self.cover_pending.set(false);
+        let theme = read.texture.as_ref().and(cover_theme(&read.cover));
+        self.state.set_cover(read.texture.clone(), theme);
+        // For MPRIS, which has the file of the cover once it's read
+        if let Some(track) = self.state.track() {
+            for c in &self.controllers {
+                c.update_cover(&track);
+            }
+        }
     }
 
     // Tells the controllers whether Previous would do anything, which goes
@@ -1057,6 +1194,7 @@ impl AudioPlayer {
         }
         track.set_playing(true);
         self.state.set_current_track(Some(track));
+        self.show_cover(self.state.track().as_ref());
         // The controllers too, as a track that doesn't play yet reports
         // no position
         self.update_position(Duration::ZERO, false);
@@ -1312,6 +1450,7 @@ impl AudioPlayer {
         // that's gone
         self.sleep_timer.track_gone();
         self.state.set_current_track(None);
+        self.show_cover(None);
         for c in &self.controllers {
             c.clear_track();
         }
@@ -1396,6 +1535,8 @@ impl AudioPlayer {
         self.backend.replace_current(self.source_of(&track));
         self.listens.borrow_mut().follow(track.uri());
         self.state.track_changed();
+        // Its album's cover is another one when it was read again
+        self.show_cover(Some(&track));
         for c in &self.controllers {
             c.update_track(&track);
         }

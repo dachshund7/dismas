@@ -51,7 +51,7 @@ Files in the music folders can be crafted and are scanned at every start, so a r
 - Files lofty can't read are read by GStreamer's Discoverer in a sandboxed child process (`audio/track/discovered.rs`, `sandbox.rs`). A call the sandbox doesn't allow fails with ENOSYS, a file it doesn't grant with EACCES: grant what GStreamer or glibc needs in `sandbox.rs`, after tracing `dismas --discover-file covers <file>`.
 - Each read of an untrusted file goes through `utils::guarded`, which catches a panic, and opens it with `utils::open_regular_file`, never `File::open`, as a named pipe would block.
 - Everything read from a file has a limit on its size, count or time (the `MAX_*` constants), and no work grows faster than what the file holds. A new reader needs one too.
-- Cover art is decoded with glycin in sandboxed loaders (`cover_image.rs`), never on the main thread.
+- Cover art is decoded with glycin in sandboxed loaders (`cover_image.rs`), never on the main thread, and only once a row or the player asks `CoverReader` (`audio/cover_reader.rs`) for it: loading a track only makes its album's key (`CoverCache::cover_key`).
 - Tracks are read in worker threads as `TrackData` (`audio/track/loader.rs`); only the main thread makes `Track` GObjects, which aren't `Send`.
 - A track of a CUE sheet (`cue_sheet.rs`) has a path under the sheet (`Album.cue/track03`), kept everywhere like a file's path. `Track::audio_file()` is the file that plays; positions are relative to the track.
 

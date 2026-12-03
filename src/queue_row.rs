@@ -76,8 +76,10 @@ mod imp {
         #[template_child]
         pub(crate) picked_image: TemplateChild<gtk::Image>,
 
-        #[property(get, set, nullable)]
+        #[property(get, set = Self::set_track, nullable)]
         pub(crate) track: RefCell<Option<Track>>,
+        // Whether the row asked for its track's cover, see `snapshot()`
+        pub(crate) cover_asked: Cell<bool>,
         #[property(get, set = Self::set_playing, explicit_notify)]
         pub(crate) playing: Cell<bool>,
         // Whether the player is paused, for the icon of the current track
@@ -180,7 +182,21 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for QueueRow {}
+    impl WidgetImpl for QueueRow {
+        // The row asks for its track's cover when it's first drawn: a list
+        // binds a couple of hundred rows around the ones on screen, which
+        // it only draws, and covers are read once asked for, see
+        // `CoverReader`. Asking changes nothing that's drawn; the cover
+        // comes later, from the main loop
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if !self.cover_asked.replace(true)
+                && let Some(track) = self.track.borrow().as_ref()
+            {
+                track.want_cover();
+            }
+            self.parent_snapshot(snapshot);
+        }
+    }
 
     impl QueueRow {
         fn set_playing(&self, playing: bool) {
@@ -277,6 +293,24 @@ mod imp {
                 let obj = self.obj();
                 obj.update_stop();
                 obj.notify_timer_finishes();
+            }
+        }
+
+        // A row that shows another track takes back its ask for the
+        // track before, so that the covers of rows scrolled past aren't
+        // all read. Its new track is told when its cover is read, as
+        // another row or the player can ask for it before this one is
+        // drawn
+        fn set_track(&self, track: Option<Track>) {
+            let old = self.track.replace(track.clone());
+            if old != track {
+                if let Some(old) = old {
+                    old.unwant_cover();
+                }
+                if let Some(track) = &track {
+                    track.watch_cover();
+                }
+                self.cover_asked.set(false);
             }
         }
 

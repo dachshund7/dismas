@@ -38,8 +38,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    audio::cover_cache::{AlbumCover, CoverArt, CoverCache},
-    cover_theme::CoverTheme,
+    audio::{
+        cover_cache::{AlbumCover, CoverCache, CoverInfo},
+        cover_reader,
+    },
     cue_sheet::{self, Claims, CueTrack, SplitSheet},
     i18n::{i18n, i18n_f},
     library::{Disc, folder_album_title, is_mbid},
@@ -411,9 +413,10 @@ impl TrackData {
         self.uuid.as_deref()
     }
 
-    // The id of the cover, if the track has one
+    // The id of the cover, if the track has one, which is known once it's
+    // read
     pub(crate) fn cover_uuid(&self) -> Option<&str> {
-        self.cover_art().and(self.album_cover_uuid())
+        self.cover_info().and(self.album_cover_uuid())
     }
 
     // The id of the cover the track shares with its album in the cache,
@@ -435,24 +438,21 @@ impl TrackData {
         &self.details
     }
 
-    fn cover_art(&self) -> Option<&CoverArt> {
-        self.cover.as_ref()?.art()
+    // The cover the track shares with its album, none for a placeholder
+    pub(crate) fn album_cover(&self) -> Option<&AlbumCover> {
+        self.cover.as_ref()
     }
 
-    pub(crate) fn cover_texture(&self) -> Option<&gdk::Texture> {
-        self.cover_art().map(CoverArt::texture)
+    fn cover_info(&self) -> Option<&CoverInfo> {
+        self.cover.as_ref()?.info()
     }
 
     pub(crate) fn row_cover_texture(&self) -> Option<&gdk::Texture> {
-        self.cover_art().map(CoverArt::row_texture)
-    }
-
-    pub(crate) fn cover_theme(&self) -> Option<CoverTheme> {
-        self.cover_art().map(CoverArt::theme)
+        self.cover_info().map(CoverInfo::row_texture)
     }
 
     pub(crate) fn cover_cache(&self) -> Option<&PathBuf> {
-        self.cover_art()?.cache()
+        self.cover_info()?.cache()
     }
 
     // A track of a playlist whose file isn't there, e.g. on a drive that
@@ -590,8 +590,8 @@ mod imp {
         // composer, with the artist; empty otherwise
         #[property(name = "row-credits", get = Self::row_credits, type = String)]
         #[property(name = "duration", get = Self::duration, type = u64)]
-        #[property(name = "cover", get = Self::cover, nullable, type = Option<gdk::Texture>)]
-        // A small copy of the cover, for the rows of the lists
+        // A small copy of the cover, for the rows of the lists, once it's
+        // read; a row asks for it, see `want_cover()`
         #[property(name = "row-cover", get = Self::row_cover, nullable, type = Option<gdk::Texture>)]
         // The file wasn't found when the playlist loaded
         #[property(name = "missing", get = Self::missing, type = bool)]
@@ -625,6 +625,9 @@ mod imp {
         #[property(get, set = Self::set_timer_finishes, explicit_notify)]
         pub(crate) timer_finishes: Cell<bool>,
         pub(crate) search_key: RefCell<Option<String>>,
+        // A row or the player asked for the cover, which is asked for again
+        // when the track is read again, with its album's new slot
+        pub(crate) wants_cover: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -777,10 +780,6 @@ mod imp {
             self.data.borrow().is_missing()
         }
 
-        fn cover(&self) -> Option<gdk::Texture> {
-            self.data.borrow().cover_texture().cloned()
-        }
-
         fn row_cover(&self) -> Option<gdk::Texture> {
             self.data.borrow().row_cover_texture().cloned()
         }
@@ -861,9 +860,11 @@ impl Track {
         self.notify_row_subtitle();
         self.notify_row_credits();
         self.notify_duration();
-        self.notify_cover();
         self.notify_row_cover();
         self.notify_missing();
+        if imp.wants_cover.get() {
+            self.want_cover();
+        }
     }
 
     // Why the track has none of its file's tags, if it's a placeholder
@@ -929,11 +930,6 @@ impl Track {
         self.imp().data.borrow().details().clone()
     }
 
-    // The colors that "Match Cover Art" takes, if the track has a cover
-    pub(crate) fn cover_theme(&self) -> Option<CoverTheme> {
-        self.imp().data.borrow().cover_theme()
-    }
-
     pub(crate) fn cover_uuid(&self) -> Option<String> {
         self.imp()
             .data
@@ -948,6 +944,83 @@ impl Track {
             .borrow()
             .album_cover_uuid()
             .map(ToString::to_string)
+    }
+
+    pub(crate) fn album_cover(&self) -> Option<AlbumCover> {
+        self.imp().data.borrow().album_cover().cloned()
+    }
+
+    // Whether the album has a cover, once it's read
+    pub(crate) fn cover_known(&self) -> Option<bool> {
+        self.imp().data.borrow().album_cover()?.known()
+    }
+
+    // Whether the cover was asked for and isn't read yet
+    pub(crate) fn cover_waiting(&self) -> bool {
+        self.album_cover()
+            .is_some_and(|cover| cover_reader::is_waiting(&cover))
+    }
+
+    // Whether the track is read again for its cover once its album is new
+    // to the library, as its cover can have come after it was read: if the
+    // album is known to have none, or is being read, as that read can be
+    // from before. One that wasn't asked for is read from the files as they
+    // are when it's shown, and a library made anew lists every track
+    pub(crate) fn may_lack_cover(&self) -> bool {
+        match self.cover_known() {
+            Some(has) => !has,
+            None => self.cover_waiting(),
+        }
+    }
+
+    // Asks for the cover, for a row that shows the track, unless it's read
+    pub(crate) fn want_cover(&self) {
+        self.imp().wants_cover.set(true);
+        if self.cover_known().is_none() {
+            self.ask_cover(false);
+        }
+    }
+
+    // Asks for the cover of the player's track, before the rows' covers,
+    // and with the large texture, which is read again for an album that's
+    // read already, see `AudioPlayer::show_cover()`
+    pub(crate) fn want_cover_now(&self) {
+        self.imp().wants_cover.set(true);
+        self.ask_cover(true);
+    }
+
+    fn ask_cover(&self, now: bool) {
+        let Some(cover) = self.album_cover() else {
+            return;
+        };
+        if let Some(path) = self.audio_file().path() {
+            cover_reader::want(self, cover, path, now);
+        }
+    }
+
+    // Tells the track once its cover is read, for a row bound to it that
+    // isn't drawn yet, which asks once it is, see `QueueRow::snapshot()`
+    pub(crate) fn watch_cover(&self) {
+        if let Some(cover) = self.album_cover()
+            && cover.known().is_none()
+        {
+            cover_reader::watch(self, &cover);
+        }
+    }
+
+    // Takes back a row's ask, once the row shows another track
+    pub(crate) fn unwant_cover(&self) {
+        if let Some(cover) = self.album_cover() {
+            cover_reader::unwant(self, &cover);
+        }
+    }
+
+    // The cover of the album was read, for this track if its album still
+    // has that slot
+    pub(crate) fn cover_read(&self, cover: &AlbumCover) {
+        if self.album_cover().is_some_and(|own| own.same(cover)) {
+            self.notify_row_cover();
+        }
     }
 
     pub(crate) fn cover_cache_file(&self) -> Option<gio::File> {

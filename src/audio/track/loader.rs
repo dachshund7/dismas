@@ -96,8 +96,8 @@ impl FileRead {
 // An audio file that a CUE sheet splits, with what its tracks take from it
 struct CueFile {
     path: PathBuf,
-    // The tags of the album, without the pictures, which the cover is
-    // read from
+    // The tags of the album, without the pictures, which the cover's key
+    // is made from
     tag: Tag,
     cover: AlbumCover,
     duration: Duration,
@@ -112,7 +112,7 @@ impl CueFile {
     fn new(sheet: &cue_sheet::CueSheet, read: FileRead) -> Self {
         let mut tag = cue_sheet::album_tag(Some(&read.tags.tag), sheet);
         // All the tracks have the same album, so they share the cover
-        let cover = CoverCache::cover_art(&read.path, &tag);
+        let cover = CoverCache::cover_key(&read.path, &tag);
         while !tag.pictures().is_empty() {
             tag.remove_picture(0);
         }
@@ -232,12 +232,14 @@ fn placeholder(uri: &str, files: &FileCache) -> Option<TrackData> {
     Some(TrackData::missing(file, reason))
 }
 
-// Reading the tags and decoding the covers takes a while, so the tracks
-// are read in a few threads (`utils::in_threads`). They are sent in the
-// order of the files, all the tracks of a file at once, which can be none;
-// the threads stop once the receiver is dropped. With `placeholders`, for
-// the tracks of a playlist, a file that gives no track is one that
-// `placeholder()` makes, so that saving the playlist doesn't lose it
+// Reading the tags takes a while, so the tracks are read in a few threads
+// (`utils::in_threads`). Their covers aren't decoded, only their albums'
+// keys made: a cover is read when it's shown, see `CoverReader`. They are
+// sent in the order of the files, all the tracks of a file at once, which
+// can be none; the threads stop once the receiver is dropped. With
+// `placeholders`, for the tracks of a playlist, a file that gives no track
+// is one that `placeholder()` makes, so that saving the playlist doesn't
+// lose it
 pub(crate) fn load_tracks(
     files: Vec<gio::File>,
     placeholders: bool,
@@ -418,7 +420,7 @@ impl TrackData {
             tag_text: track_search_text(tag, &credits),
             fields,
             credits,
-            cover: Some(CoverCache::cover_art(path, tag)),
+            cover: Some(CoverCache::cover_key(path, tag)),
             uuid,
             length: sane_length(read.tags.properties.duration()),
             details: read.details(replay_gain),

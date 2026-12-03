@@ -246,6 +246,12 @@ impl ReadOptions {
         properties: true,
         lyrics: false,
     };
+    // The tags with their pictures, for the cover of a track shown
+    pub(crate) const COVERS: Self = Self {
+        covers: true,
+        properties: false,
+        lyrics: false,
+    };
     // The tags with the synchronized lyrics
     pub(crate) const LYRICS: Self = Self {
         covers: false,

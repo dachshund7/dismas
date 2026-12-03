@@ -45,7 +45,6 @@ impl Window {
         let state = player.state();
         self.scroll_queue_to_track();
         self.update_title(state.track().as_ref());
-        self.update_style(state.track().as_ref());
         self.sync_track_favorite();
         self.update_lyrics_action();
         // Its menu is about the playing track, see `setup_more_button()`
@@ -129,10 +128,13 @@ impl Window {
         }
     }
 
-    // The colors of "Match Cover Art", see cover_theme.rs; they're made
-    // again when the track, the setting or high contrast change, but not
-    // the color scheme, as the stylesheet has the colors of both
-    pub(super) fn update_style(&self, track: Option<&Track>) {
+    // The colors of "Match Cover Art", see cover_theme.rs, which are the
+    // cover's shown, `theme`; they're made again when the cover, the
+    // setting or high contrast change, but not the color scheme, as the
+    // stylesheet has the colors of both. They change with the cover, not
+    // the track, whose cover is read once it's current, so that the
+    // window isn't restyled twice meanwhile
+    pub(super) fn update_style(&self, theme: Option<cover_theme::CoverTheme>) {
         let imp = self.imp();
 
         // In high contrast, the colors of the cover would only take some of
@@ -142,7 +144,7 @@ impl Window {
         {
             None
         } else {
-            track.and_then(Track::cover_theme)
+            theme
         }
         .unwrap_or_default();
 

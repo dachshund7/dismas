@@ -702,26 +702,27 @@ impl Window {
             .map(|track| {
                 let uri = track.uri();
                 let changed = uris.contains(uri.as_str())
-                    || (without_cover.contains(uri.as_str()) && track.cover_uuid().is_none());
+                    || (without_cover.contains(uri.as_str()) && track.may_lack_cover());
                 (track, changed)
             })
             .collect();
 
         // The cover in their tags might have changed too, and the other
-        // tracks of the album share it, so they are read again with them.
-        // The tracks without a cover share the lack of one by folder, which
-        // can be a whole folder of single tracks, so they aren't: when the
-        // cover files of an album change, the scan lists all its tracks.
-        // The cache keeps the lack of a cover too, which the tracks of the
-        // album still hold, so it's forgotten as well, so that the tracks
-        // read again look for their cover again
+        // tracks of the album share it, so they are read again with them,
+        // taking the album's new slot together; a cover that wasn't read yet
+        // may be one. The tracks without a cover share the lack of one by
+        // folder, which can be a whole folder of single tracks, so they
+        // aren't: when the cover files of an album change, the scan lists
+        // all its tracks. The cache keeps the lack of a cover too, which the
+        // tracks of the album still hold, so it's forgotten as well, so that
+        // the tracks read again look for their cover again
         let mut covers = HashSet::new();
         let mut forgotten = HashSet::new();
         for (track, _) in shown.iter().filter(|(_, changed)| *changed) {
             let Some(uuid) = track.album_cover_uuid() else {
                 continue;
             };
-            if track.cover_uuid().is_some() {
+            if track.cover_known() != Some(false) {
                 covers.insert(uuid.clone());
             }
             forgotten.insert(uuid);
@@ -731,9 +732,10 @@ impl Window {
             .filter(|(track, changed)| {
                 track.missing()
                     || *changed
-                    || track
-                        .cover_uuid()
-                        .is_some_and(|uuid| covers.contains(&uuid))
+                    || (track.cover_known() != Some(false)
+                        && track
+                            .album_cover_uuid()
+                            .is_some_and(|uuid| covers.contains(&uuid)))
             })
             .map(|(track, _)| track)
             .collect();
@@ -796,9 +798,9 @@ impl Window {
         self.imp().album_tracks.track_changed(track);
         self.imp().lyrics_view.track_changed(track);
         if player.state().track().as_ref() == Some(track) {
+            // Its cover comes once it's read, with its colors
             player.current_track_changed();
             self.update_title(Some(track));
-            self.update_style(Some(track));
             // Whether it's a movement can have changed, which the More
             // menu has an item for (see `setup_more_button()`); what
             // else it has is looked up in the library, whose reload

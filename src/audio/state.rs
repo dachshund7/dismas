@@ -12,6 +12,7 @@ use gtk::{gdk, glib, prelude::*, subclass::prelude::*};
 
 use crate::{
     audio::{PlaybackState, Track},
+    cover_theme::CoverTheme,
     i18n::i18n_k,
 };
 
@@ -37,8 +38,14 @@ mod imp {
         #[property(name = "heading", get = Self::heading, nullable, type = Option<String>)]
         #[property(name = "movement", get = Self::movement, nullable, type = Option<String>)]
         #[property(name = "duration", get = Self::duration, type = u64)]
-        #[property(name = "cover", get = Self::cover, nullable, type = Option<gdk::Texture>)]
         pub(crate) current_track: RefCell<Option<Track>>,
+        // The track's cover, at the size of the shared covers, once it's
+        // read: the player sets it, see `AudioPlayer::show_cover()`, and
+        // keeps the previous one meanwhile, rather than none
+        #[property(get, nullable)]
+        pub(crate) cover: RefCell<Option<gdk::Texture>>,
+        // Its colors, which change with it
+        pub(crate) cover_theme: Cell<Option<CoverTheme>>,
         #[property(get, minimum = 0.0, maximum = 1.0, default = 1.0)]
         pub(crate) volume: Cell<f64>,
         // How many times a track was set to play, the same one again
@@ -63,6 +70,8 @@ mod imp {
                 playback_state: Cell::new(PlaybackState::Stopped),
                 position: Cell::new(Duration::ZERO),
                 current_track: RefCell::new(None),
+                cover: RefCell::new(None),
+                cover_theme: Cell::new(None),
                 volume: Cell::new(1.0),
                 starts: Cell::new(0),
                 wants_tracks: Cell::new(false),
@@ -146,10 +155,6 @@ mod imp {
                 .as_ref()
                 .map_or(0, Track::duration)
         }
-
-        fn cover(&self) -> Option<gdk::Texture> {
-            self.current_track.borrow().as_ref().and_then(Track::cover)
-        }
     }
 }
 
@@ -204,7 +209,6 @@ impl PlayerState {
         self.notify_heading();
         self.notify_movement();
         self.notify_duration();
-        self.notify_cover();
         self.notify_position();
     }
 
@@ -224,7 +228,21 @@ impl PlayerState {
         self.notify_heading();
         self.notify_movement();
         self.notify_duration();
-        self.notify_cover();
+    }
+
+    // Shows a cover, and its colors, telling of it only if it changed
+    pub(crate) fn set_cover(&self, cover: Option<gdk::Texture>, theme: Option<CoverTheme>) {
+        let imp = self.imp();
+        let theme_changed = imp.cover_theme.replace(theme) != theme;
+        if *imp.cover.borrow() != cover || theme_changed {
+            imp.cover.replace(cover);
+            self.notify_cover();
+        }
+    }
+
+    // The colors of the cover shown
+    pub(crate) fn cover_theme(&self) -> Option<CoverTheme> {
+        self.imp().cover_theme.get()
     }
 
     pub(crate) fn emit_track_failed(&self, track: &Track) {
@@ -346,6 +364,25 @@ mod tests {
         let notified = notified.borrow();
         assert!(notified.iter().any(|name| name == "track"));
         assert!(notified.iter().any(|name| name == "starts"));
-        assert!(notified.iter().any(|name| name == "cover"));
+        // The player sets the cover once it's read
+        assert!(!notified.iter().any(|name| name == "cover"));
+    }
+
+    #[test]
+    fn the_cover_is_told_of_only_when_it_changes() {
+        let state = PlayerState::default();
+        let texture = || -> gtk::gdk::Texture {
+            let bytes = glib::Bytes::from_owned(vec![0u8; 4]);
+            gtk::gdk::MemoryTexture::new(1, 1, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, 4).upcast()
+        };
+        let cover = texture();
+        let notified = record_notifies(&state);
+        state.set_cover(Some(cover.clone()), None);
+        state.set_cover(Some(cover.clone()), None);
+        assert_eq!(*notified.borrow(), ["cover"]);
+        state.set_cover(Some(cover), Some(CoverTheme::default()));
+        state.set_cover(Some(texture()), Some(CoverTheme::default()));
+        state.set_cover(None, None);
+        assert_eq!(notified.borrow().len(), 4);
     }
 }

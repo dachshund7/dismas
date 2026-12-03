@@ -8,20 +8,35 @@
 // the reader's threads decode it. The player's asks come first: one thread
 // takes only those, so that crafted covers, each of which can hold a
 // thread for the search's whole time, can't keep the playing track's cover
-// waiting. The rows bound last are read first, as they're the ones on
-// screen. What's read comes back over a channel, to the main thread, which
-// tells the tracks waiting for it and the player
+// waiting. A row asks when it's first drawn, as a list binds rows far past
+// the ones on screen, which it doesn't draw; the rows drawn last are read
+// first, as they're the ones on screen after a scroll, and a row that
+// shows another track takes back its ask, so that the albums scrolled
+// past aren't all read. What's read comes back over a channel, to the main
+// thread, which tells the tracks waiting for it and the player
+// (`connect_read()`)
 
 use std::{
-    collections::VecDeque,
+    cell::{OnceCell, RefCell},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    rc::Rc,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use gtk::gdk;
+use gtk::{gdk, glib, prelude::*};
 use log::warn;
 
-use crate::{audio::cover_cache::AlbumCover, utils};
+use crate::{
+    audio::{
+        Track,
+        cover_cache::{self, AlbumCover, CoverCache},
+    },
+    utils,
+};
 
 // The threads that read the rows' covers too; another reads only the
 // player's. Decoding mostly waits for glycin's sandboxed loader
@@ -34,6 +49,11 @@ const ROW_READERS: usize = 2;
 pub(crate) struct CoverJob {
     pub(crate) cover: AlbumCover,
     pub(crate) path: PathBuf,
+    // The player's
+    pub(crate) now: bool,
+    // Whether a track still waits for it, which a row's job is skipped
+    // without, once the rows that asked show other tracks
+    wanted: Arc<AtomicBool>,
 }
 
 // What a job gave: its album's slot is set if the read was definitive, and
@@ -42,6 +62,8 @@ pub(crate) struct CoverJob {
 #[derive(Debug)]
 pub(crate) struct CoverRead {
     pub(crate) cover: AlbumCover,
+    pub(crate) path: PathBuf,
+    pub(crate) now: bool,
     pub(crate) texture: Option<gdk::Texture>,
 }
 
@@ -57,8 +79,8 @@ struct Jobs {
 }
 
 impl Jobs {
-    fn push(&mut self, job: CoverJob, now: bool) {
-        if now {
+    fn push(&mut self, job: CoverJob) {
+        if job.now {
             self.now.push_back(job);
         } else {
             self.rows.push(job);
@@ -67,9 +89,9 @@ impl Jobs {
 
     // The next job for a thread, which takes the rows' if `rows`, with its
     // slot claimed. A slot being read already isn't read twice at once: the
-    // job reading it answers for both. A row's job for a slot that's read
-    // is done; the player's isn't, as only a read gives the large texture,
-    // which the slot doesn't keep
+    // job reading it answers for both. A row's job for a slot that's read,
+    // or that no row waits for anymore, is done; the player's isn't, as
+    // only a read gives the large texture, which the slot doesn't keep
     fn take(&mut self, rows: bool) -> Option<CoverJob> {
         while let Some(job) = self.now.pop_front() {
             if !self.is_claimed(&job.cover) {
@@ -78,7 +100,10 @@ impl Jobs {
             }
         }
         while rows && let Some(job) = self.rows.pop() {
-            if job.cover.known().is_none() && !self.is_claimed(&job.cover) {
+            if job.cover.known().is_none()
+                && job.wanted.load(Ordering::Relaxed)
+                && !self.is_claimed(&job.cover)
+            {
                 self.claimed.push(job.cover.clone());
                 return Some(job);
             }
@@ -152,6 +177,8 @@ impl CoverReader {
                         shared.jobs().done(&job.cover);
                         let answer = CoverRead {
                             cover: job.cover,
+                            path: job.path,
+                            now: job.now,
                             texture,
                         };
                         if sender.send_blocking(answer).is_err() {
@@ -167,9 +194,21 @@ impl CoverReader {
     }
 
     // Reads the cover of `cover`'s album from `path`, before the rows'
-    // covers if it's for the player (`now`)
-    pub(crate) fn want(&self, cover: AlbumCover, path: PathBuf, now: bool) {
-        self.shared.jobs().push(CoverJob { cover, path }, now);
+    // covers if it's for the player (`now`); a row's job is skipped once
+    // `wanted` is false
+    pub(crate) fn want(
+        &self,
+        cover: AlbumCover,
+        path: PathBuf,
+        now: bool,
+        wanted: Arc<AtomicBool>,
+    ) {
+        self.shared.jobs().push(CoverJob {
+            cover,
+            path,
+            now,
+            wanted,
+        });
         self.shared.ready.notify_all();
     }
 }
@@ -181,17 +220,248 @@ impl Drop for CoverReader {
     }
 }
 
+// A slot asked for on the main thread and not read yet, with the tracks
+// waiting for it
+#[derive(Debug)]
+struct Waiting {
+    cover: AlbumCover,
+    // The tracks of the rows bound and of the player, which are told once
+    // it's read, whoever asked for it
+    tracks: Vec<glib::WeakRef<Track>>,
+    // Whether it was asked for, or only watched for, see `watch()`
+    asked: bool,
+    // The player asked for it too, whose ask is always answered
+    now: bool,
+    // The files of its tracks that couldn't be read
+    failed: Vec<PathBuf>,
+    // Shared with its jobs, see `CoverJob::wanted`
+    wanted: Arc<AtomicBool>,
+}
+
+type Listener = Rc<dyn Fn(&CoverRead)>;
+
+// The main thread's side of the reader, which tracks aren't `Send` for:
+// the asks, by their slot's address, and the reads told to the tracks
+// that wait for them and to the player
+#[derive(Default)]
+struct Covers {
+    // Started at the first ask
+    reader: OnceCell<CoverReader>,
+    waiting: RefCell<HashMap<usize, Waiting>>,
+    listeners: RefCell<Vec<Listener>>,
+    #[cfg(test)]
+    receiver: OnceCell<async_channel::Receiver<CoverRead>>,
+}
+
+thread_local! {
+    static COVERS: Rc<Covers> = Rc::default();
+}
+
+impl Covers {
+    fn get() -> Rc<Self> {
+        COVERS.with(Rc::clone)
+    }
+
+    fn reader(self: &Rc<Self>) -> &CoverReader {
+        self.reader.get_or_init(|| {
+            let dir = cover_cache::cache_dir();
+            let (reader, receiver) =
+                CoverReader::new(move |job| CoverCache::read_cover(&job.cover, &job.path, &dir));
+            self.receive(receiver);
+            reader
+        })
+    }
+
+    // At the default priority: idle callbacks don't run while a list
+    // scrolls, which is when the rows' covers are read
+    #[cfg(not(test))]
+    fn receive(self: &Rc<Self>, receiver: async_channel::Receiver<CoverRead>) {
+        let covers = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(read) = receiver.recv().await {
+                let Some(covers) = covers.upgrade() else {
+                    break;
+                };
+                covers.read(read);
+            }
+        });
+    }
+
+    // The tests run no main loop, and take each read themselves
+    #[cfg(test)]
+    fn receive(self: &Rc<Self>, receiver: async_channel::Receiver<CoverRead>) {
+        let _ = self.receiver.set(receiver);
+    }
+
+    // The entry of `cover`, with `track` among the tracks told of it
+    fn entry<'a>(
+        waiting: &'a mut HashMap<usize, Waiting>,
+        track: &Track,
+        cover: &AlbumCover,
+    ) -> &'a mut Waiting {
+        let entry = waiting.entry(cover.id()).or_insert_with(|| Waiting {
+            cover: cover.clone(),
+            tracks: Vec::new(),
+            asked: false,
+            now: false,
+            failed: Vec::new(),
+            wanted: Arc::new(AtomicBool::new(true)),
+        });
+        if !entry
+            .tracks
+            .iter()
+            .any(|t| t.upgrade().as_ref() == Some(track))
+        {
+            entry.tracks.push(track.downgrade());
+        }
+        entry
+    }
+
+    // A row bound to `track`, which isn't drawn yet, is told when the
+    // cover is read for another row or the player, without asking
+    fn watch(&self, track: &Track, cover: &AlbumCover) {
+        Self::entry(&mut self.waiting.borrow_mut(), track, cover);
+    }
+
+    // A track's row asks once for its album, while it's being read; the
+    // player asks each time, as its ask comes first, and its read gives
+    // the large texture
+    fn want(self: &Rc<Self>, track: &Track, cover: AlbumCover, path: PathBuf, now: bool) {
+        let (ask, wanted) = {
+            let mut waiting = self.waiting.borrow_mut();
+            let entry = Self::entry(&mut waiting, track, &cover);
+            let ask = !entry.asked || now;
+            entry.asked = true;
+            entry.now |= now;
+            (ask, entry.wanted.clone())
+        };
+        if ask {
+            self.reader().want(cover, path, now, wanted);
+        }
+    }
+
+    // A row shows another track than `track`, which doesn't wait for the
+    // cover anymore, nor does the album if no other track does
+    fn unwant(&self, track: &Track, cover: &AlbumCover) {
+        let mut waiting = self.waiting.borrow_mut();
+        let Entry::Occupied(mut entry) = waiting.entry(cover.id()) else {
+            return;
+        };
+        let tracks = &mut entry.get_mut().tracks;
+        tracks.retain(|t| t.upgrade().is_some_and(|t| &t != track));
+        if tracks.is_empty() && !entry.get().now {
+            entry.remove().wanted.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn read(self: &Rc<Self>, mut read: CoverRead) {
+        let mut waiting = self.waiting.borrow_mut();
+        if let Entry::Occupied(mut entry) = waiting.entry(read.cover.id()) {
+            if read.cover.known().is_some() {
+                let tracks = entry.remove().tracks;
+                drop(waiting);
+                for track in tracks.iter().filter_map(glib::WeakRef::upgrade) {
+                    track.cover_read(&read.cover);
+                }
+            } else {
+                // From the file of another track that waits for it, once
+                // each, as that file can still be there, before the rows'
+                // covers if the player waits for it too. A read from before
+                // the tracks bound now asked doesn't make them ask
+                let entry = entry.get_mut();
+                if !entry.asked {
+                    drop(waiting);
+                    self.tell(&read);
+                    return;
+                }
+                entry.failed.push(read.path.clone());
+                let retry = entry
+                    .tracks
+                    .iter()
+                    .filter_map(glib::WeakRef::upgrade)
+                    .filter(|track| track.album_cover().is_some_and(|c| c.same(&entry.cover)))
+                    .filter_map(|track| track.audio_file().path())
+                    .find(|path| !entry.failed.contains(path));
+                let (cover, now, wanted) = (entry.cover.clone(), entry.now, entry.wanted.clone());
+                drop(waiting);
+                if let Some(path) = retry {
+                    self.reader().want(cover, path, now, wanted);
+                } else {
+                    // Asked again when a row shows one of them again; the
+                    // player's ask is answered, even if a row's job read it
+                    self.waiting.borrow_mut().remove(&cover.id());
+                    wanted.store(false, Ordering::Relaxed);
+                    read.now |= now;
+                }
+            }
+        } else {
+            drop(waiting);
+        }
+        self.tell(&read);
+    }
+
+    fn tell(&self, read: &CoverRead) {
+        let listeners = self.listeners.borrow().clone();
+        for listener in &listeners {
+            listener(read);
+        }
+    }
+}
+
+// Asks for the cover of `cover`'s album, read from `path`, for `track`'s
+// row, or for the player first if `now`; the track is told once it's read
+pub(crate) fn want(track: &Track, cover: AlbumCover, path: PathBuf, now: bool) {
+    Covers::get().want(track, cover, path, now);
+}
+
+// Tells `track` once its album's cover is read, for its row, which is
+// bound and isn't drawn yet
+pub(crate) fn watch(track: &Track, cover: &AlbumCover) {
+    Covers::get().watch(track, cover);
+}
+
+// Takes back `track`'s row's ask, once the row shows another track
+pub(crate) fn unwant(track: &Track, cover: &AlbumCover) {
+    Covers::get().unwant(track, cover);
+}
+
+// Whether the cover was asked for and isn't read yet
+pub(crate) fn is_waiting(cover: &AlbumCover) -> bool {
+    Covers::get()
+        .waiting
+        .borrow()
+        .get(&cover.id())
+        .is_some_and(|entry| entry.asked)
+}
+
+// Calls `f` with each read, after the tracks that waited for it were told
+pub(crate) fn connect_read(f: impl Fn(&CoverRead) + 'static) {
+    Covers::get().listeners.borrow_mut().push(Rc::new(f));
+}
+
+// Waits for the next read and tells it, as the main loop does in the app
+#[cfg(test)]
+pub(crate) fn take_read() {
+    let covers = Covers::get();
+    let read = covers.receiver.get().unwrap().recv_blocking().unwrap();
+    covers.read(read);
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use gtk::prelude::*;
+
     use super::{CoverJob, CoverReader, Jobs};
     use crate::audio::cover_cache::AlbumCover;
 
-    fn job(cover: &AlbumCover, path: &str) -> CoverJob {
+    fn job(cover: &AlbumCover, path: &str, now: bool) -> CoverJob {
         CoverJob {
             cover: cover.clone(),
             path: PathBuf::from(path),
+            now,
+            wanted: std::sync::Arc::new(true.into()),
         }
     }
 
@@ -210,10 +480,10 @@ mod tests {
             AlbumCover::unread("d"),
         );
         let mut jobs = Jobs::default();
-        jobs.push(job(&a, "a"), false);
-        jobs.push(job(&b, "b"), false);
-        jobs.push(job(&c, "c"), true);
-        jobs.push(job(&d, "d"), true);
+        jobs.push(job(&a, "a", false));
+        jobs.push(job(&b, "b", false));
+        jobs.push(job(&c, "c", true));
+        jobs.push(job(&d, "d", true));
 
         // A thread for the player alone doesn't take the rows'
         assert_eq!(taken(&mut jobs, false).as_deref(), Some("c"));
@@ -229,16 +499,32 @@ mod tests {
         let (reading, read) = (AlbumCover::unread("reading"), AlbumCover::unread("read"));
         read.set_read(None);
         let mut jobs = Jobs::default();
-        jobs.push(job(&reading, "first"), false);
+        jobs.push(job(&reading, "first", false));
         let first = jobs.take(true).unwrap();
 
         // Asked again by rows while it's read, and once it's read
-        jobs.push(job(&reading, "again"), false);
-        jobs.push(job(&read, "read"), false);
+        jobs.push(job(&reading, "again", false));
+        jobs.push(job(&read, "read", false));
         assert!(jobs.take(true).is_none());
         jobs.done(&first.cover);
-        jobs.push(job(&reading, "after"), false);
+        jobs.push(job(&reading, "after", false));
         assert_eq!(taken(&mut jobs, true).as_deref(), Some("after"));
+    }
+
+    #[test]
+    fn a_cover_no_row_waits_for_is_not_read_for_the_rows() {
+        use std::sync::atomic::Ordering;
+
+        let cover = AlbumCover::unread("album");
+        let mut jobs = Jobs::default();
+        let (row, player) = (job(&cover, "row", false), job(&cover, "player", true));
+        row.wanted.store(false, Ordering::Relaxed);
+        player.wanted.store(false, Ordering::Relaxed);
+        jobs.push(row);
+        assert!(jobs.take(true).is_none());
+        // The player's ask isn't taken back
+        jobs.push(player);
+        assert_eq!(taken(&mut jobs, true).as_deref(), Some("player"));
     }
 
     #[test]
@@ -247,8 +533,8 @@ mod tests {
         let mut jobs = Jobs::default();
         // Asked by a row first, as at startup when the rows are bound before
         // the player's track
-        jobs.push(job(&cover, "row"), false);
-        jobs.push(job(&cover, "player"), true);
+        jobs.push(job(&cover, "row", false));
+        jobs.push(job(&cover, "player", true));
         let first = jobs.take(true).unwrap();
         assert_eq!(first.path, PathBuf::from("player"));
         assert!(jobs.take(true).is_none());
@@ -256,8 +542,196 @@ mod tests {
 
         // For its large texture, which the slot doesn't keep
         cover.set_read(None);
-        jobs.push(job(&cover, "player again"), true);
+        jobs.push(job(&cover, "player again", true));
         assert_eq!(taken(&mut jobs, false).as_deref(), Some("player again"));
+    }
+
+    // The track of a file, as the queue reads it
+    fn track(path: &std::path::Path) -> crate::audio::Track {
+        crate::audio::Track::new(read(path))
+    }
+
+    fn read(path: &std::path::Path) -> crate::audio::TrackData {
+        let files = vec![gtk::gio::File::for_path(path)];
+        let mut read = crate::audio::load_tracks(files, false)
+            .recv_blocking()
+            .unwrap();
+        read.remove(0)
+    }
+
+    fn row_size(track: &crate::audio::Track) -> Option<(i32, i32)> {
+        let texture = track.row_cover()?;
+        Some((texture.width(), texture.height()))
+    }
+
+    fn count_row_covers(track: &crate::audio::Track) -> std::rc::Rc<std::cell::Cell<u32>> {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = count.clone();
+        track.connect_notify_local(Some("row-cover"), move |_, _| {
+            counted.set(counted.get() + 1);
+        });
+        count
+    }
+
+    #[test]
+    fn a_row_gets_the_new_cover_of_its_track_read_again() {
+        use crate::audio::{CoverCache, cover_cache::tests::png};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        std::fs::write(dir.join("cover.png"), png(8, 4)).unwrap();
+        let path = crate::audio::cover_cache::tests::wav(&dir, "1.wav", None, None);
+        let track = track(&path);
+        let notified = count_row_covers(&track);
+
+        // Not read until a row asks for it
+        assert_eq!(row_size(&track), None);
+        assert!(!track.cover_waiting());
+        track.want_cover();
+        assert!(track.cover_waiting());
+        super::take_read();
+        assert!(!track.cover_waiting());
+        assert_eq!(row_size(&track), Some((8, 4)));
+        assert_eq!(notified.get(), 1);
+
+        // The scan finds its cover changed, and reads the track again,
+        // whose row isn't bound again
+        std::fs::write(dir.join("cover.png"), png(4, 4)).unwrap();
+        let uuid = track.album_cover_uuid().unwrap();
+        CoverCache::global().lock().unwrap().forget(&uuid);
+        track.update(read(&path));
+        assert!(track.cover_waiting());
+        super::take_read();
+        assert_eq!(row_size(&track), Some((4, 4)));
+        assert_eq!(notified.get(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cover_whose_file_is_gone_is_read_from_another_tracks() {
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (one, two) = (track(&first), track(&second));
+        std::fs::remove_file(&first).unwrap();
+
+        // Asked for once, from the first file
+        one.want_cover();
+        two.want_cover();
+        super::take_read();
+        assert_eq!(one.cover_known(), None);
+        assert!(one.cover_waiting());
+        super::take_read();
+        assert_eq!(row_size(&one), Some((8, 4)));
+        assert_eq!(row_size(&two), Some((8, 4)));
+        assert!(!one.cover_waiting());
+
+        // Once each file failed, it's asked for again when a row shows it
+        let third = wav(&dir, "3.wav", Some("Other"), Some(png(8, 4)));
+        let three = track(&third);
+        std::fs::remove_file(&third).unwrap();
+        three.want_cover();
+        super::take_read();
+        assert!(!three.cover_waiting());
+        assert_eq!(three.cover_known(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_row_bound_is_told_of_a_cover_read_for_another() {
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (playing, bound) = (track(&first), track(&second));
+        let notified = count_row_covers(&bound);
+
+        // The player's track is read first, while the other's row is bound
+        // and not drawn
+        bound.watch_cover();
+        assert!(!bound.cover_waiting());
+        playing.want_cover_now();
+        super::take_read();
+        assert_eq!(notified.get(), 1);
+        assert_eq!(row_size(&bound), Some((8, 4)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cover_no_row_shows_anymore_is_not_waited_for() {
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (one, two) = (track(&first), track(&second));
+        one.want_cover();
+        two.want_cover();
+        one.unwant_cover();
+        assert!(two.cover_waiting());
+        two.unwant_cover();
+        assert!(!one.cover_waiting());
+        assert!(!two.cover_waiting());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_player_is_answered_when_a_row_failed_to_read_its_track() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let path = wav(&dir, "1.wav", None, Some(png(8, 4)));
+        let track = track(&path);
+        std::fs::remove_file(&path).unwrap();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let answered = answers.clone();
+        super::connect_read(move |read| answered.borrow_mut().push(read.now));
+
+        // The row asked first, whose job can read it while the player's is
+        // skipped
+        track.want_cover();
+        track.want_cover_now();
+        super::take_read();
+        assert_eq!(*answers.borrow(), [true]);
+        assert!(!track.cover_waiting());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cover_never_read_is_not_one_that_lacks() {
+        use crate::audio::{
+            CoverCache,
+            cover_cache::tests::{png, wav},
+        };
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let path = wav(&dir, "1.wav", None, None);
+        let track = track(&path);
+        assert!(!track.may_lack_cover());
+        // The read can be from before the cover came
+        track.want_cover();
+        assert!(track.may_lack_cover());
+        super::take_read();
+        assert_eq!(track.cover_known(), Some(false));
+        assert!(track.may_lack_cover());
+
+        std::fs::write(dir.join("cover.png"), png(4, 4)).unwrap();
+        let uuid = track.album_cover_uuid().unwrap();
+        CoverCache::global().lock().unwrap().forget(&uuid);
+        track.update(read(&path));
+        super::take_read();
+        assert!(!track.may_lack_cover());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -273,7 +747,8 @@ mod tests {
             } else {
                 i.to_string()
             };
-            reader.want(cover.clone(), PathBuf::from(path), i % 2 == 0);
+            let wanted = std::sync::Arc::new(true.into());
+            reader.want(cover.clone(), PathBuf::from(path), i % 2 == 0, wanted);
         }
         let mut answered: Vec<String> = (0..covers.len())
             .map(|_| {

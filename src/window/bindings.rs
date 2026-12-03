@@ -106,15 +106,17 @@ impl Window {
         );
         self.disconnect_on_close(state, notify_track_id);
 
-        // Update the cover, if any is available
+        // Update the cover, if any is available, and its colors
         self.update_cover();
+        self.update_style(state.cover_theme());
         let notify_cover_id = state.connect_notify_local(
             Some("cover"),
             clone!(
                 #[weak(rename_to = win)]
                 self,
-                move |_, _| {
+                move |state, _| {
                     win.update_cover();
+                    win.update_style(state.cover_theme());
                 }
             ),
         );
@@ -362,9 +364,7 @@ impl Window {
                         "GSettings:enable-recoloring: {}",
                         settings.boolean("enable-recoloring")
                     );
-                    let player = this.player();
-                    let state = player.state();
-                    this.update_style(state.track().as_ref());
+                    this.update_style(this.player().state().cover_theme());
                 }
             ),
         );
@@ -376,9 +376,7 @@ impl Window {
             #[weak(rename_to = this)]
             self,
             move |_| {
-                let player = this.player();
-                let state = player.state();
-                this.update_style(state.track().as_ref());
+                this.update_style(this.player().state().cover_theme());
                 this.update_backdrop();
             }
         ));

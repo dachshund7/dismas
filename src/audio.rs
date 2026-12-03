@@ -42,7 +42,6 @@ mod controller;
 pub(crate) use controller::Controller;
 
 mod cover_cache;
-#[allow(dead_code, reason = "the queue's covers are read with it next")]
 mod cover_reader;
 pub(crate) use cover_cache::{CoverCache, FolderCovers, folder_covers};
 
