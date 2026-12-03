@@ -81,8 +81,18 @@ impl NameError {
     }
 }
 
+#[cfg(not(test))]
 pub(crate) fn data_dir() -> PathBuf {
     glib::user_data_dir().join("dismas")
+}
+
+// In the tests, a folder of their own for the process, so that no test can
+// reach the user's playlists, even through a function that takes no folder
+#[cfg(test)]
+pub(crate) fn data_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| glib::mkdtemp(std::env::temp_dir().join("dismas-data-XXXXXX")).unwrap())
+        .clone()
 }
 
 // The file of a playlist, empty for the queue
@@ -90,8 +100,12 @@ pub(crate) fn playlist_path(name: &str) -> Option<PathBuf> {
     path_in(&data_dir(), name)
 }
 
-fn unshuffled_path(name: &str) -> Option<PathBuf> {
-    path_in(&data_dir().join("unshuffled"), name)
+fn unshuffled_dir(dir: &Path) -> PathBuf {
+    dir.join("unshuffled")
+}
+
+fn unshuffled_path_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    path_in(&unshuffled_dir(dir), name)
 }
 
 fn queue_path_in(dir: &Path) -> PathBuf {
@@ -269,7 +283,7 @@ fn create_in(dir: &Path, name: &str, files: &[gio::File]) -> std::io::Result<()>
     write_new_bytes(&path, format_m3u(files).as_bytes())?;
     // An order left from a playlist of the same name, e.g. deleted outside
     // the app, doesn't make the new one shuffled
-    if let Some(unshuffled) = path_in(&dir.join("unshuffled"), name)
+    if let Some(unshuffled) = unshuffled_path_in(dir, name)
         && let Err(e) = utils::remove_if_exists(&unshuffled)
     {
         warn!("Unable to remove the order of the playlist '{name}' before shuffling: {e}");
@@ -287,7 +301,7 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let path = |dir: &Path, name: &str| path_in(dir, name).ok_or_else(|| invalid_name(name));
     utils::rename_without_replacing(&path(dir, name)?, &path(dir, new_name)?)?;
 
-    let unshuffled_dir = dir.join("unshuffled");
+    let unshuffled_dir = unshuffled_dir(dir);
     let unshuffled = path(&unshuffled_dir, name)?;
     let new_unshuffled = path(&unshuffled_dir, new_name)?;
     let result = if unshuffled.is_file() {
@@ -304,27 +318,43 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
 // Moves a saved playlist to the trash, from where it can be restored; the
 // order it had before it was shuffled is gone
 pub(crate) fn trash(name: &str) -> Result<(), glib::Error> {
-    let path = playlist_path(name).ok_or_else(|| invalid_name_error(name))?;
+    trash_in(&data_dir(), name)
+}
+
+fn trash_in(dir: &Path, name: &str) -> Result<(), glib::Error> {
+    let path = path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     gio::File::for_path(path).trash(gio::Cancellable::NONE)?;
-    drop_unshuffled(name);
+    drop_unshuffled_in(dir, name);
     Ok(())
 }
 
 // Whether the playlist was shuffled, and keeps the order it had before
 pub(crate) fn is_shuffled(name: &str) -> bool {
-    unshuffled_path(name).is_some_and(|path| path.is_file())
+    is_shuffled_in(&data_dir(), name)
+}
+
+fn is_shuffled_in(dir: &Path, name: &str) -> bool {
+    unshuffled_path_in(dir, name).is_some_and(|path| path.is_file())
 }
 
 // Keeps the order of a playlist before it's shuffled; it's written before
 // the shuffled one, so that a crash in between can't lose it
 pub(crate) fn save_unshuffled(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    let path = unshuffled_path(name).ok_or_else(|| invalid_name_error(name))?;
+    save_unshuffled_in(&data_dir(), name, files)
+}
+
+fn save_unshuffled_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
+    let path = unshuffled_path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     write_path(&path, files)
 }
 
 // The order the playlist had before it was shuffled, if it was
 pub(crate) fn load_unshuffled(name: &str) -> Option<Vec<gio::File>> {
-    let path = unshuffled_path(name)?;
+    load_unshuffled_in(&data_dir(), name)
+}
+
+fn load_unshuffled_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
+    let path = unshuffled_path_in(dir, name)?;
     if path.is_file() {
         read_m3u(&path)
     } else {
@@ -335,7 +365,11 @@ pub(crate) fn load_unshuffled(name: &str) -> Option<Vec<gio::File>> {
 // Forgets the order from before shuffling, once it's restored, or when the
 // tracks are replaced
 pub(crate) fn drop_unshuffled(name: &str) {
-    let Some(path) = unshuffled_path(name) else {
+    drop_unshuffled_in(&data_dir(), name);
+}
+
+fn drop_unshuffled_in(dir: &Path, name: &str) {
+    let Some(path) = unshuffled_path_in(dir, name) else {
         return;
     };
     if let Err(e) = utils::remove_if_exists(&path) {
@@ -345,13 +379,17 @@ pub(crate) fn drop_unshuffled(name: &str) {
 
 // A playlist made with the tracks of another one is shuffled like it
 pub(crate) fn copy_unshuffled(name: &str, new_name: &str) {
-    match load_unshuffled(name) {
+    copy_unshuffled_in(&data_dir(), name, new_name);
+}
+
+fn copy_unshuffled_in(dir: &Path, name: &str, new_name: &str) {
+    match load_unshuffled_in(dir, name) {
         Some(files) => {
-            if let Err(e) = save_unshuffled(new_name, &files) {
+            if let Err(e) = save_unshuffled_in(dir, new_name, &files) {
                 warn!("Unable to copy the order of the playlist '{name}' before shuffling: {e}");
             }
         }
-        None => drop_unshuffled(new_name),
+        None => drop_unshuffled_in(dir, new_name),
     }
 }
 
@@ -362,7 +400,7 @@ pub(crate) fn retain_unshuffled(names: &[String]) {
 }
 
 fn retain_unshuffled_in(dir: &Path, names: &[String]) {
-    let unshuffled_dir = dir.join("unshuffled");
+    let unshuffled_dir = unshuffled_dir(dir);
     let orders = match names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {
         Ok(orders) => orders,
         Err(e) => {
@@ -600,10 +638,18 @@ pub(crate) fn append_missing_unshuffled(
     name: &str,
     files: &[gio::File],
 ) -> Result<Vec<gio::File>, glib::Error> {
-    if !is_shuffled(name) {
+    append_missing_unshuffled_in(&data_dir(), name, files)
+}
+
+fn append_missing_unshuffled_in(
+    dir: &Path,
+    name: &str,
+    files: &[gio::File],
+) -> Result<Vec<gio::File>, glib::Error> {
+    if !is_shuffled_in(dir, name) {
         return Ok(Vec::new());
     }
-    append_missing_in(&data_dir().join("unshuffled"), name, files)
+    append_missing_in(&unshuffled_dir(dir), name, files)
 }
 
 fn append_missing_in(
@@ -709,12 +755,20 @@ fn index_key(path: &Path) -> Option<(String, String, Option<u32>)> {
 // queue, among its marked tracks too, which only logs a failure, as the
 // resume points still have to move
 pub(crate) fn relocate(name: &str, moved: &HashMap<String, gio::File>) -> Result<(), glib::Error> {
-    let files = load(name).ok_or_else(|| unreadable_error(name))?;
-    write(name, &relocated(files, moved))?;
+    relocate_in(&data_dir(), name, moved)
+}
+
+fn relocate_in(
+    dir: &Path,
+    name: &str,
+    moved: &HashMap<String, gio::File>,
+) -> Result<(), glib::Error> {
+    let files = load_in(dir, name).ok_or_else(|| unreadable_error(name))?;
+    write_in(dir, name, &relocated(files, moved))?;
     if name.is_empty() {
-        relocate_picked_in(&data_dir(), moved);
+        relocate_picked_in(dir, moved);
     }
-    relocate_unshuffled(name, moved)
+    relocate_unshuffled_in(dir, name, moved)
 }
 
 // Puts the tracks that moved in their places in a playlist's order from
@@ -724,8 +778,16 @@ pub(crate) fn relocate_unshuffled(
     name: &str,
     moved: &HashMap<String, gio::File>,
 ) -> Result<(), glib::Error> {
-    match load_unshuffled(name) {
-        Some(files) => save_unshuffled(name, &relocated(files, moved)),
+    relocate_unshuffled_in(&data_dir(), name, moved)
+}
+
+fn relocate_unshuffled_in(
+    dir: &Path,
+    name: &str,
+    moved: &HashMap<String, gio::File>,
+) -> Result<(), glib::Error> {
+    match load_unshuffled_in(dir, name) {
+        Some(files) => save_unshuffled_in(dir, name, &relocated(files, moved)),
         None => Ok(()),
     }
 }
@@ -1251,14 +1313,18 @@ fn relative_path(dir: &Path, to: &Path) -> PathBuf {
 }
 
 pub(crate) fn save(name: &str, files: &[gio::File]) {
-    match write(name, files) {
+    save_in(&data_dir(), name, files);
+}
+
+fn save_in(dir: &Path, name: &str, files: &[gio::File]) {
+    match write_in(dir, name, files) {
         Ok(()) => debug!("Playlist '{name}' saved"),
         Err(e) => warn!("Unable to save the playlist '{name}': {e}"),
     }
 }
 
-fn write(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    let path = playlist_path(name).ok_or_else(|| invalid_name_error(name))?;
+fn write_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
+    let path = path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     write_path(&path, files)
 }
 
@@ -1562,6 +1628,14 @@ fn m3u_entry(line: &str, base: &gio::File) -> gio::File {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No test reaches the user's playlists, see `data_dir()`
+    #[test]
+    fn the_tests_have_a_data_folder_of_their_own() {
+        let dir = data_dir();
+        assert!(dir.starts_with(std::env::temp_dir()));
+        assert_ne!(dir, glib::user_data_dir().join("dismas"));
+    }
 
     fn paths(files: &[gio::File]) -> Vec<String> {
         files
@@ -2358,12 +2432,13 @@ mod tests {
     #[test]
     fn the_queue_and_a_playlist_named_queue_have_their_own_files() {
         assert_ne!(playlist_path("").unwrap(), playlist_path("queue").unwrap());
+        let dir = data_dir();
         assert_ne!(
-            unshuffled_path("").unwrap(),
-            unshuffled_path("queue").unwrap()
+            unshuffled_path_in(&dir, "").unwrap(),
+            unshuffled_path_in(&dir, "queue").unwrap()
         );
         assert_ne!(
-            unshuffled_path("Mix").unwrap(),
+            unshuffled_path_in(&dir, "Mix").unwrap(),
             playlist_path("Mix").unwrap()
         );
     }

@@ -413,15 +413,18 @@ pub(crate) fn rename(name: &str, new_name: &str) -> std::io::Result<()> {
     rename_in(&playlists::data_dir(), name, new_name)
 }
 
-fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
+pub(crate) fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
     let path = |name: &str| path_in(dir, name).ok_or_else(|| playlists::invalid_name(name));
     utils::rename_without_replacing(&path(name)?, &path(new_name)?)
 }
 
 // Moves a smart playlist's file to the trash, from where it can be restored
 pub(crate) fn trash(name: &str) -> Result<(), glib::Error> {
-    let path =
-        path_in(&playlists::data_dir(), name).ok_or_else(|| playlists::invalid_name_error(name))?;
+    trash_in(&playlists::data_dir(), name)
+}
+
+pub(crate) fn trash_in(dir: &Path, name: &str) -> Result<(), glib::Error> {
+    let path = path_in(dir, name).ok_or_else(|| playlists::invalid_name_error(name))?;
     gio::File::for_path(path).trash(gio::Cancellable::NONE)
 }
 

@@ -309,7 +309,7 @@ impl Writer {
     pub(crate) fn start() -> (Self, async_channel::Receiver<Report>) {
         let (jobs, receiver) = mpsc::channel();
         let (reports, reports_receiver) = async_channel::unbounded();
-        let dir = glib::user_data_dir().join("dismas");
+        let dir = crate::playlists::data_dir();
         let started = std::thread::Builder::new()
             .name("kept-copies".to_string())
             .spawn(move || run(&receiver, &reports, &dir));
