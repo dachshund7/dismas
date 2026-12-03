@@ -209,12 +209,6 @@ impl Window {
             .update_followings(|followings| followings.retain_playlists(names));
     }
 
-    pub(super) fn playlist_following_deleted(&self, playlist: &str) {
-        if self.following_of(playlist).is_some() {
-            self.set_playlist_following(playlist, None);
-        }
-    }
-
     // Keeps what the queue follows, see `PlaylistStore::set_following()`
     pub(super) fn set_following(&self, following: Option<&Following>) {
         self.playlists().set_following("", following);

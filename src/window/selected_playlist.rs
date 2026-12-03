@@ -811,17 +811,23 @@ impl Window {
     // or once the queue's tracks are read for the selected one, and the
     // focus goes from the row of the one deleted to the row in its place
     fn delete_playlist(&self, name: &str) {
-        if let Err(e) = playlists::trash(name) {
-            log::warn!("Unable to move the playlist '{name}' to the trash: {e}");
-            self.add_toast(i18n("Unable to delete the playlist"));
-            return;
+        let deleted = match self.playlists().delete(name) {
+            Ok(deleted) => deleted,
+            Err(e) => {
+                log::warn!("Unable to move the playlist '{name}' to the trash: {e}");
+                self.add_toast(i18n("Unable to delete the playlist"));
+                return;
+            }
+        };
+        if deleted.kept {
+            self.kept_copy_deleted(name);
         }
-        ResumePoints::update(&self.imp().settings, |points| points.remove(name));
-        self.kept_playlist_deleted(name);
-        self.playlist_following_deleted(name);
+        if deleted.following.is_some() {
+            self.show_following();
+        }
         self.shown_playlist_deleted(name, playlists::Kind::Playlist);
 
-        if self.selected_playlist() == name {
+        if deleted.selected {
             self.select_playlist("");
         } else {
             self.update_playlists_page();

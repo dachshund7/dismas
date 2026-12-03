@@ -206,13 +206,18 @@ impl Window {
     // menu opened on; the row that takes its place takes it once the rows
     // are made again
     fn delete_user_smart_playlist(&self, name: &str) {
-        if let Err(e) = rule_files::trash(name) {
-            log::warn!("Unable to move the smart playlist '{name}' to the trash: {e}");
-            self.add_toast(i18n("Unable to delete the smart playlist"));
-            return;
-        }
+        let kept = match self.playlists().delete_smart(name) {
+            Ok(kept) => kept,
+            Err(e) => {
+                log::warn!("Unable to move the smart playlist '{name}' to the trash: {e}");
+                self.add_toast(i18n("Unable to delete the smart playlist"));
+                return;
+            }
+        };
         self.shown_playlist_deleted(name, playlists::Kind::SmartPlaylist);
-        self.kept_playlist_deleted(name);
+        if kept {
+            self.kept_copy_deleted(name);
+        }
         self.update_user_smart_playlists();
         self.followed_rules_changed();
     }

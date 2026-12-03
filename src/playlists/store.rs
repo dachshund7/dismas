@@ -123,6 +123,58 @@ impl PlaylistStore {
         Ok(Renamed { selected, kept })
     }
 
+    // Deletes a saved playlist: its file goes to the trash, with its order
+    // from before a shuffle, then what else is kept of it, see `forget()`.
+    // One that can't be trashed keeps all it had
+    pub(crate) fn delete(&self, name: &str) -> Result<Deleted, glib::Error> {
+        if name.is_empty() {
+            return Err(invalid_name_error(name));
+        }
+        trash_in(&self.dir, name)?;
+        Ok(self.forget(name))
+    }
+
+    // What's kept of a saved playlist whose file went: its order from
+    // before a shuffle, where playback was in it, what it followed, and
+    // whether its copy is kept. Gives whether it was selected, which the
+    // window switches away from, and kept, whose copy goes
+    fn forget(&self, name: &str) -> Deleted {
+        if name.is_empty() {
+            return Deleted::default();
+        }
+        drop_unshuffled_in(&self.dir, name);
+        ResumePoints::update(&self.settings, |points| points.remove(name));
+        let following = self.end_following(name);
+        let kept = self.stop_keeping(name);
+        Deleted {
+            selected: self.selected() == name,
+            kept,
+            following,
+        }
+    }
+
+    // Deletes a smart playlist: its file goes to the trash, then whether
+    // its copy is kept, which it gives. What follows it is left to the
+    // window, which also checks what follows the rules that changed
+    pub(crate) fn delete_smart(&self, name: &str) -> Result<bool, glib::Error> {
+        crate::rule_files::trash_in(&self.dir, name)?;
+        Ok(self.stop_keeping(name))
+    }
+
+    // Stops keeping the copy of a playlist or a smart playlist, which
+    // stays as it is. Gives whether it was kept
+    pub(crate) fn stop_keeping(&self, name: &str) -> bool {
+        let mut was_kept = false;
+        let mut drop = |kept: &mut Vec<String>| {
+            let before = kept.len();
+            kept.retain(|kept| kept != name);
+            was_kept |= kept.len() != before;
+        };
+        kept_copies::update_kept_playlists(&self.settings, &mut drop);
+        kept_copies::update_kept_smart_playlists(&self.settings, &mut drop);
+        was_kept
+    }
+
     // A playlist or a smart playlist was renamed: its copy is kept under
     // the new name, if it was, unless that's the name of another kept copy,
     // on drives that ignore case too. Then it's no longer kept, as it can't
@@ -254,6 +306,15 @@ pub(crate) enum KeptRename {
     Renamed,
     // No longer kept, as its new name is that of the copy of `other`
     Collided { other: String },
+}
+
+// What `PlaylistStore::delete()` did: whether the playlist deleted was
+// the selected one and kept, and what it followed
+#[derive(Debug, Default)]
+pub(crate) struct Deleted {
+    pub(crate) selected: bool,
+    pub(crate) kept: bool,
+    pub(crate) following: Option<Following>,
 }
 
 // What `PlaylistStore::empty()` did: whether it wrote the playlist's file,
@@ -474,7 +535,7 @@ mod tests {
         let store = store();
         filled(&store, "Mix");
         ResumePoints::update(&store.settings, |points| {
-            points.set("Mix", point("file:///a"))
+            points.set("Mix", point("file:///a"));
         });
         kept_copies::update_kept_playlists(&store.settings, |kept| kept.push("Mix".to_string()));
         store.select("Mix");
@@ -535,6 +596,75 @@ mod tests {
         );
         assert_eq!(kept(&store), ["Other"]);
         assert!(exists_in(&store.dir, "OTHER"));
+    }
+
+    #[test]
+    fn a_forgotten_playlist_leaves_nothing_behind() {
+        let store = store();
+        filled(&store, "Mix");
+        filled(&store, "");
+        for name in ["Mix", ""] {
+            ResumePoints::update(&store.settings, |points| {
+                points.set(name, point("file:///a"));
+            });
+        }
+        kept_copies::update_kept_playlists(&store.settings, |kept| {
+            kept.extend(["Mix".to_string(), "Other".to_string()]);
+        });
+        store.select("Mix");
+
+        let deleted = store.forget("Mix");
+        assert!(deleted.selected);
+        assert!(deleted.kept);
+        assert_eq!(deleted.following, Some(following("Bach")));
+        assert!(!is_shuffled_in(&store.dir, "Mix"));
+        assert_eq!(resume_point(&store, "Mix"), None);
+        assert_eq!(store.following("Mix"), None);
+        assert_eq!(kept(&store), ["Other"]);
+        // The window switches to the queue, which kept all it had
+        assert_eq!(store.selected(), "Mix");
+        assert!(is_shuffled_in(&store.dir, ""));
+        assert!(resume_point(&store, "").is_some());
+        assert_eq!(store.following(""), Some(following("Bach")));
+        assert_eq!(picks(&store).len(), 1);
+
+        // Another playlist, neither selected nor kept
+        filled(&store, "Other mix");
+        let deleted = store.forget("Other mix");
+        assert!(!deleted.selected);
+        assert!(!deleted.kept);
+        assert_eq!(kept(&store), ["Other"]);
+    }
+
+    #[test]
+    fn a_playlist_that_cannot_be_trashed_keeps_all_it_had() {
+        let store = store();
+        filled(&store, "");
+        // The queue can't be deleted, nor a playlist that has no file
+        store.set_following("Gone", Some(&following("Bach")));
+        kept_copies::update_kept_playlists(&store.settings, |kept| kept.push("Gone".to_string()));
+        assert!(store.delete("").is_err());
+        assert!(store.delete("Gone").is_err());
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 2);
+        assert_eq!(store.following(""), Some(following("Bach")));
+        assert_eq!(store.following("Gone"), Some(following("Bach")));
+        assert_eq!(kept(&store), ["Gone"]);
+        assert!(store.delete_smart("Gone").is_err());
+        assert_eq!(kept(&store), ["Gone"]);
+    }
+
+    #[test]
+    fn a_copy_is_no_longer_kept_of_either_kind() {
+        let store = store();
+        kept_copies::update_kept_playlists(&store.settings, |kept| kept.push("Mix".to_string()));
+        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
+            kept.push("Bach".to_string());
+        });
+        assert!(store.stop_keeping("Bach"));
+        assert!(kept_copies::kept_smart_playlists(&store.settings).is_empty());
+        assert!(!store.stop_keeping("Bach"));
+        assert!(store.stop_keeping("Mix"));
+        assert!(kept(&store).is_empty());
     }
 
     #[test]

@@ -520,7 +520,7 @@ fn names_that_would_reach_other_files_have_none() {
     let dir = test_dir();
     for bad in ["", "../x"] {
         assert!(save_in(&dir, bad, &rule("a")).is_err(), "{bad:?}");
-        assert!(trash(bad).is_err(), "{bad:?}");
+        assert!(trash_in(&dir, bad).is_err(), "{bad:?}");
     }
     // Nothing was written, not even the folder
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

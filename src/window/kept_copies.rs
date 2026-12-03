@@ -438,13 +438,7 @@ impl Window {
     // Turns keeping a playlist's copy off; the copy stays as it is, and so
     // does its record, which a removal that follows goes by
     fn stop_keeping(&self, name: &str) {
-        let settings = &self.imp().settings;
-        copies::update_kept_playlists(settings, |kept| {
-            kept.retain(|kept| kept != name);
-        });
-        copies::update_kept_smart_playlists(settings, |kept| {
-            kept.retain(|kept| kept != name);
-        });
+        self.playlists().stop_keeping(name);
         self.imp().kept_copies.dirty.borrow_mut().remove(name);
     }
 
@@ -535,11 +529,10 @@ impl Window {
         }
     }
 
-    pub(super) fn kept_playlist_deleted(&self, name: &str) {
-        if !self.is_kept(name) {
-            return;
-        }
-        self.stop_keeping(name);
+    // A playlist or a smart playlist whose copy was kept was deleted, and
+    // the store no longer keeps it: the copy goes too
+    pub(super) fn kept_copy_deleted(&self, name: &str) {
+        self.imp().kept_copies.dirty.borrow_mut().remove(name);
         self.send_copy_job(|config| Job::Remove {
             name: name.to_string(),
             config,

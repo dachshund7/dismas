@@ -315,10 +315,6 @@ fn rename_in(dir: &Path, name: &str, new_name: &str) -> std::io::Result<()> {
 
 // Moves a saved playlist to the trash, from where it can be restored; the
 // order it had before it was shuffled is gone
-pub(crate) fn trash(name: &str) -> Result<(), glib::Error> {
-    trash_in(&data_dir(), name)
-}
-
 fn trash_in(dir: &Path, name: &str) -> Result<(), glib::Error> {
     let path = path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     gio::File::for_path(path).trash(gio::Cancellable::NONE)?;
