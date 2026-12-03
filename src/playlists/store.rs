@@ -65,6 +65,100 @@ impl PlaylistStore {
         save_in(&self.dir, name, files);
         true
     }
+
+    // Empties a playlist, the selected one, whose tracks the queue no
+    // longer has: its file, so that its tracks don't come back at the next
+    // start, its order from before a shuffle, and what it followed, see
+    // `end_following()`. A saved playlist that's gone isn't written again.
+    // Gives what an Undo needs to put it back
+    pub(crate) fn empty(&self, name: &str) -> Emptied {
+        let no_picks: &[Pick] = &[];
+        let written = self.save_queue(name, &[], name.is_empty().then_some(no_picks));
+        let unshuffled = load_unshuffled_in(&self.dir, name);
+        drop_unshuffled_in(&self.dir, name);
+        let following = self.end_following(name);
+        Emptied {
+            written,
+            unshuffled,
+            following,
+        }
+    }
+
+    // The queue's file was emptied or replaced, without `empty()`, as its
+    // tracks aren't read: its order from before a shuffle goes, and what it
+    // followed. Its file is left as it is, for the tracks that take its
+    // place once they're read, as the files Dismas is opened with at
+    // startup, which leave it as it was if none can be read
+    pub(crate) fn queue_started_over(&self) -> Option<Following> {
+        drop_unshuffled_in(&self.dir, "");
+        self.end_following("")
+    }
+
+    // The same, emptying the queue's file first, as when the queue isn't
+    // restored at startup: it's gone, rather than coming back when it's
+    // switched to
+    pub(crate) fn restart_queue(&self) -> Option<Following> {
+        save_in(&self.dir, "", &[]);
+        self.queue_started_over()
+    }
+
+    // What the playlists follow, see `Followings`
+    pub(crate) fn followings(&self) -> Followings {
+        Followings::load(&self.settings)
+    }
+
+    // What a playlist follows, empty for the queue
+    pub(crate) fn following(&self, name: &str) -> Option<Following> {
+        self.followings().get(name)
+    }
+
+    // Changes what the playlists follow, and keeps it, unless it's the same
+    pub(crate) fn update_followings(&self, change: impl FnOnce(&mut Followings)) {
+        let mut followings = self.followings();
+        let before = followings.variant();
+        change(&mut followings);
+        if followings.variant() != before
+            && let Err(e) = followings.store(&self.settings)
+        {
+            warn!("Unable to store the smart playlists the playlists follow: {e}");
+        }
+    }
+
+    // Keeps what a playlist follows, empty for the queue. Once it stops, at
+    // once, so that a crash can't leave a smart playlist's rule feeding
+    // another playlist
+    pub(crate) fn set_following(&self, name: &str, following: Option<&Following>) {
+        self.update_followings(|followings| followings.set(name, following));
+        if following.is_none() {
+            gio::Settings::sync();
+        }
+    }
+
+    // Ends what a playlist follows, if this version can read it: what a
+    // newer one wrote is kept. For the queue, the marks of the tracks its
+    // smart playlists put in go too, after the following, so that a crash
+    // in between leaves the marks, which the next start drops, rather than
+    // a following whose tracks lost theirs. Gives what it followed
+    pub(crate) fn end_following(&self, name: &str) -> Option<Following> {
+        let following = self.following(name);
+        if following.is_some() {
+            self.set_following(name, None);
+        }
+        if name.is_empty() {
+            save_picked_in(&self.dir, &[]);
+        }
+        following
+    }
+}
+
+// What `PlaylistStore::empty()` did: whether it wrote the playlist's file,
+// and the order from before a shuffle and the following that went, for
+// Remove All's Undo to put them back
+#[derive(Debug, Default)]
+pub(crate) struct Emptied {
+    pub(crate) written: bool,
+    pub(crate) unshuffled: Option<Vec<gio::File>>,
+    pub(crate) following: Option<Following>,
 }
 
 #[cfg(test)]
@@ -93,6 +187,113 @@ mod tests {
 
     fn uris(files: &[gio::File]) -> Vec<String> {
         files.iter().map(|file| file.uri().to_string()).collect()
+    }
+
+    fn following(name: &str) -> Following {
+        Following {
+            name: name.to_string(),
+            rule: format!("composer:{name} by:track"),
+            library_id: "0123".to_string(),
+            last_arrival: 7,
+            random_order: false,
+            offered: None,
+            others: Default::default(),
+        }
+    }
+
+    // A playlist with its file, its order from before a shuffle and a
+    // following, and for the queue, a mark
+    fn filled(store: &PlaylistStore, name: &str) {
+        let tracks = files(&["a", "b"]);
+        if name.is_empty() {
+            save_in(&store.dir, "", &tracks);
+            save_picked_in(
+                &store.dir,
+                &[Pick {
+                    by: "Bach".to_string(),
+                    file: tracks[0].clone(),
+                }],
+            );
+        } else {
+            create_in(&store.dir, name, &tracks).unwrap();
+        }
+        save_unshuffled_in(&store.dir, name, &tracks[..1]).unwrap();
+        store.set_following(name, Some(&following("Bach")));
+    }
+
+    #[test]
+    fn emptying_a_playlist_drops_its_order_and_following() {
+        let store = store();
+        filled(&store, "");
+        filled(&store, "Mix");
+
+        let emptied = store.empty("Mix");
+        assert!(emptied.written);
+        assert_eq!(load_in(&store.dir, "Mix").unwrap().len(), 0);
+        assert_eq!(
+            emptied.unshuffled.map(|files| uris(&files)),
+            Some(uris(&files(&["a"])))
+        );
+        assert!(!is_shuffled_in(&store.dir, "Mix"));
+        assert_eq!(emptied.following, Some(following("Bach")));
+        assert_eq!(store.following("Mix"), None);
+        // The queue's are another playlist's
+        assert_eq!(store.following(""), Some(following("Bach")));
+        assert_eq!(picks(&store).len(), 1);
+
+        // The queue's marks go with it
+        let emptied = store.empty("");
+        assert!(emptied.written && emptied.following.is_some());
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 0);
+        assert!(!is_shuffled_in(&store.dir, ""));
+        assert_eq!(store.following(""), None);
+        assert!(picks(&store).is_empty());
+    }
+
+    #[test]
+    fn emptying_a_playlist_that_is_gone_writes_nothing() {
+        let store = store();
+        save_unshuffled_in(&store.dir, "Gone", &files(&["a"])).unwrap();
+        let emptied = store.empty("Gone");
+        assert!(!emptied.written);
+        assert!(!exists_in(&store.dir, "Gone"));
+        assert!(!is_shuffled_in(&store.dir, "Gone"));
+    }
+
+    // At startup, the queue's file is left for the files Dismas was opened
+    // with, unless the queue isn't restored
+    #[test]
+    fn a_queue_started_over_keeps_its_file_until_it_is_replaced() {
+        let store = store();
+        filled(&store, "");
+        assert_eq!(store.queue_started_over(), Some(following("Bach")));
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 2);
+        assert!(!is_shuffled_in(&store.dir, ""));
+        assert_eq!(store.following(""), None);
+        assert!(picks(&store).is_empty());
+
+        filled(&store, "");
+        assert_eq!(store.restart_queue(), Some(following("Bach")));
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 0);
+        assert!(!is_shuffled_in(&store.dir, ""));
+        assert_eq!(store.following(""), None);
+    }
+
+    // A following that a newer version wrote, which this one can't read,
+    // is kept; the queue's marks still go
+    #[test]
+    fn a_following_this_version_cannot_read_is_kept() {
+        let store = store();
+        filled(&store, "");
+        store.update_followings(|followings| {
+            followings.set_entry(
+                "",
+                [("smart-playlist".to_string(), 3_u8.to_variant())].into(),
+            );
+        });
+        assert_eq!(store.end_following(""), None);
+        assert!(store.followings().has(""));
+        assert!(picks(&store).is_empty());
     }
 
     #[test]

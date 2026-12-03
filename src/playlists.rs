@@ -31,7 +31,7 @@ mod followings;
 mod store;
 
 pub(crate) use followings::{Following, Followings};
-pub(crate) use store::PlaylistStore;
+pub(crate) use store::{Emptied, PlaylistStore};
 
 const EXTENSION: &str = "m3u8";
 

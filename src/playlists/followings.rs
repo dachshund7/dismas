@@ -226,6 +226,12 @@ impl Followings {
         self.0.contains_key(playlist)
     }
 
+    // An entry as a version wrote it, which this one may not read
+    #[cfg(test)]
+    pub(crate) fn set_entry(&mut self, playlist: &str, entry: Entry) {
+        self.0.insert(playlist.to_string(), entry);
+    }
+
     pub(crate) fn set(&mut self, playlist: &str, following: Option<&Following>) {
         match following {
             Some(following) => self.0.insert(playlist.to_string(), following.entry()),

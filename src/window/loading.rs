@@ -90,8 +90,7 @@ impl Window {
         if !self.imp().settings.boolean("restore-playlist") {
             // The queue of the last session is gone, rather than coming
             // back when switching to the queue, and with it what it followed
-            playlists::save("", &[]);
-            self.queue_started_over();
+            self.queue_started_over(true);
             if self.selected_playlist().is_empty() {
                 self.end_startup();
                 return;
@@ -892,7 +891,7 @@ impl Window {
                     return;
                 }
                 win.select_queue_to_play();
-                win.queue_started_over();
+                win.queue_started_over(false);
                 win.load_into_queue(queue, QueueMode::Show, LoadOptions::default());
             });
             return;

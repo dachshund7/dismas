@@ -47,7 +47,6 @@ use adw::prelude::*;
 use super::*;
 use crate::{
     library::Arrivals,
-    playlists::Followings,
     rule_files::{LoadError, SmartRule},
     search_query::Query,
 };
@@ -154,7 +153,7 @@ impl Window {
         // Marks left by a crash, as between a following that ended and the
         // removal of its file; but not those of a following this version
         // can't read, as one a newer Dismas started, which it keeps
-        if !Followings::load(&self.imp().settings).has("") {
+        if !self.playlists().followings().has("") {
             playlists::save_picked(&[]);
         }
         self.show_following();
@@ -183,41 +182,18 @@ impl Window {
     pub(super) fn update_changes_after(&self) {
         let imp = self.imp();
         imp.library_view
-            .set_changes_after(Followings::load(&imp.settings).changes_after());
+            .set_changes_after(self.playlists().followings().changes_after());
     }
 
     // What a playlist follows, empty for the queue
     pub(super) fn following_of(&self, playlist: &str) -> Option<Following> {
-        Followings::load(&self.imp().settings).get(playlist)
-    }
-
-    // Changes what the playlists follow, and keeps it, unless it's the same
-    fn change_followings(&self, change: impl FnOnce(&mut Followings)) {
-        let settings = &self.imp().settings;
-        let mut followings = Followings::load(settings);
-        let before = followings.variant();
-        change(&mut followings);
-        if followings.variant() != before
-            && let Err(e) = followings.store(settings)
-        {
-            log::warn!("Unable to store the smart playlists the playlists follow: {e}");
-        }
-    }
-
-    // Keeps what a playlist follows, empty for the queue. Once it stops, at
-    // once, so that a crash can't leave a smart playlist's rule feeding
-    // another playlist
-    fn store_following(&self, playlist: &str, following: Option<&Following>) {
-        self.change_followings(|followings| followings.set(playlist, following));
-        if following.is_none() {
-            gio::Settings::sync();
-        }
+        self.playlists().following(playlist)
     }
 
     // Keeps what a saved playlist follows, see `set_following()` for the
     // queue's
     fn set_playlist_following(&self, playlist: &str, following: Option<&Following>) {
-        self.store_following(playlist, following);
+        self.playlists().set_following(playlist, following);
         self.show_following();
     }
 
@@ -241,12 +217,14 @@ impl Window {
 
     // Before the rows are made again, which go by what's shown then
     pub(super) fn playlist_following_renamed(&self, playlist: &str, new_name: &str) {
-        self.change_followings(|followings| followings.rename(playlist, new_name));
+        self.playlists()
+            .update_followings(|followings| followings.rename(playlist, new_name));
         self.show_following();
     }
 
     pub(super) fn retain_playlist_followings(&self, names: &[String]) {
-        self.change_followings(|followings| followings.retain_playlists(names));
+        self.playlists()
+            .update_followings(|followings| followings.retain_playlists(names));
     }
 
     pub(super) fn playlist_following_deleted(&self, playlist: &str) {
@@ -255,12 +233,17 @@ impl Window {
         }
     }
 
-    // Keeps what the queue follows, see `store_following()`. The files
-    // read for the tracks that waited for something else go, and those of
-    // the tracks that wait for it are read, if they aren't
+    // Keeps what the queue follows, see `PlaylistStore::set_following()`
     pub(super) fn set_following(&self, following: Option<&Following>) {
+        self.playlists().set_following("", following);
+        self.following_changed(following);
+    }
+
+    // The queue follows something else now, or nothing: the files read for
+    // the tracks that waited for something else go, and those of the
+    // tracks that wait for it are read, if they aren't
+    fn following_changed(&self, following: Option<&Following>) {
         let imp = self.imp();
-        self.store_following("", following);
         let stale = |offer: &Offer| following.is_none_or(|following| !offer.is_for(following));
         if imp.offered_arrivals.borrow().as_ref().is_some_and(stale) {
             imp.offered_arrivals.take();
@@ -278,7 +261,7 @@ impl Window {
     // `arrivals_toast()`
     pub(super) fn show_following(&self) {
         let imp = self.imp();
-        let followings = Followings::load(&imp.settings);
+        let followings = self.playlists().followings();
         let following = followings.get("");
         let offered = following.as_ref().and_then(|following| {
             let offer = imp.offered_arrivals.borrow();
@@ -403,8 +386,15 @@ impl Window {
     // back; Remove All took its Undo out first, which keeps them for the
     // Undo that puts the following back
     pub(super) fn stop_following(&self) {
-        if self.following().is_some() {
-            self.set_following(None);
+        let ended = self.playlists().end_following("");
+        self.following_stopped(ended.as_ref());
+    }
+
+    // The window's half of it, once the store ended what the queue
+    // followed, `ended`, if anything, and dropped the marks of its file
+    pub(super) fn following_stopped(&self, ended: Option<&Following>) {
+        if ended.is_some() {
+            self.following_changed(None);
         }
         let imp = self.imp();
         imp.topped_up_for.take();
@@ -412,7 +402,6 @@ impl Window {
         imp.offer_toast_asked.set(false);
         self.dismiss_arrivals_toast();
         self.unmark_picks();
-        playlists::save_picked(&[]);
         self.release_waiting_helping();
     }
 
@@ -519,7 +508,7 @@ impl Window {
             return;
         }
         let following = self.following();
-        if following.is_none() && !Followings::load(&self.imp().settings).has("") {
+        if following.is_none() && !self.playlists().followings().has("") {
             return;
         }
         let followed = following.as_ref().map(|following| following.name.as_str());
@@ -542,22 +531,6 @@ impl Window {
                 None => {}
             }
         }
-    }
-
-    // The same, for the queue emptied for other tracks, or by Remove All,
-    // and for a saved playlist emptied by Remove All while it's selected;
-    // what it followed, for the Undo to put back, with the tracks that
-    // waited for it. A saved playlist emptied leaves the queue in its file,
-    // still following
-    pub(super) fn queue_cleared(&self) -> Option<Following> {
-        let playlist = self.selected_playlist();
-        let following = self.following_of(&playlist);
-        if playlist.is_empty() {
-            self.stop_following();
-        } else if following.is_some() {
-            self.set_playlist_following(&playlist, None);
-        }
-        following
     }
 
     // An Undo put back the queue that followed, or its tracks
@@ -593,7 +566,7 @@ impl Window {
         self.rename_picks(name, new_name);
         self.removal_following_renamed(name, new_name);
         self.replaced_following_renamed(name, new_name);
-        self.change_followings(|followings| {
+        self.playlists().update_followings(|followings| {
             for (playlist, mut following) in followings.of_playlists() {
                 if following.name == name {
                     following.name = new_name.to_string();
@@ -609,7 +582,8 @@ impl Window {
     // see `check_following()`. The ones that still follow, without those
     // whose rule can't be read now, which still follow, but take in nothing
     pub(super) fn check_playlist_followings(&self) -> Vec<(String, Following)> {
-        Followings::load(&self.imp().settings)
+        self.playlists()
+            .followings()
             .of_playlists()
             .into_iter()
             .filter(|(playlist, following)| {

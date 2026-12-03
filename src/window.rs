@@ -63,7 +63,7 @@ use crate::{
     playback_control::PlaybackControl,
     player_box::PlayerBox,
     playlist_view::PlaylistView,
-    playlists::{self, PlaylistStore},
+    playlists::{self, Emptied, PlaylistStore},
     playlists_page::PlaylistsPage,
     preferences_dialog::PreferencesDialog,
     push_bin::PushBin,
