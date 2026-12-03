@@ -18,7 +18,7 @@
 
 use std::{
     cell::{OnceCell, RefCell},
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{HashMap, hash_map::Entry},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -70,8 +70,9 @@ pub(crate) struct CoverRead {
 // The jobs waiting, and the slots being read
 #[derive(Debug, Default)]
 struct Jobs {
-    // The player's, first come first served
-    now: VecDeque<CoverJob>,
+    // The player's, last asked first read: the track it shows last, as
+    // it asks for the next track's first, and as Next is held down
+    now: Vec<CoverJob>,
     // The rows', last asked first read
     rows: Vec<CoverJob>,
     claimed: Vec<AlbumCover>,
@@ -81,7 +82,7 @@ struct Jobs {
 impl Jobs {
     fn push(&mut self, job: CoverJob) {
         if job.now {
-            self.now.push_back(job);
+            self.now.push(job);
         } else {
             self.rows.push(job);
         }
@@ -93,7 +94,7 @@ impl Jobs {
     // or that no row waits for anymore, is done; the player's isn't, as
     // only a read gives the large texture, which the slot doesn't keep
     fn take(&mut self, rows: bool) -> Option<CoverJob> {
-        while let Some(job) = self.now.pop_front() {
+        while let Some(job) = self.now.pop() {
             if !self.is_claimed(&job.cover) {
                 self.claimed.push(job.cover.clone());
                 return Some(job);
@@ -383,14 +384,30 @@ impl Covers {
                     .filter_map(|track| track.audio_file().path())
                     .find(|path| !entry.failed.contains(path));
                 let (cover, now, wanted) = (entry.cover.clone(), entry.now, entry.wanted.clone());
-                drop(waiting);
                 if let Some(path) = retry {
+                    drop(waiting);
+                    // The player's ask isn't answered yet
+                    read.now = false;
                     self.reader().want(cover, path, now, wanted);
                 } else {
-                    // Asked again when a row shows one of them again; the
+                    // Asked again when a row shows one of them again, and
+                    // its tracks are still told if another reads it; the
                     // player's ask is answered, even if a row's job read it
-                    self.waiting.borrow_mut().remove(&cover.id());
                     wanted.store(false, Ordering::Relaxed);
+                    entry.tracks.retain(|track| {
+                        track.upgrade().is_some_and(|track| {
+                            track.album_cover().is_some_and(|c| c.same(&cover))
+                        })
+                    });
+                    if entry.tracks.is_empty() {
+                        waiting.remove(&cover.id());
+                    } else {
+                        entry.asked = false;
+                        entry.now = false;
+                        entry.failed.clear();
+                        entry.wanted = Arc::new(AtomicBool::new(true));
+                    }
+                    drop(waiting);
                     read.now |= now;
                 }
             }
@@ -472,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn the_players_covers_come_first_then_the_rows_bound_last() {
+    fn the_players_covers_come_first_then_the_rows_drawn_last() {
         let (a, b, c, d) = (
             AlbumCover::unread("a"),
             AlbumCover::unread("b"),
@@ -486,8 +503,8 @@ mod tests {
         jobs.push(job(&d, "d", true));
 
         // A thread for the player alone doesn't take the rows'
-        assert_eq!(taken(&mut jobs, false).as_deref(), Some("c"));
         assert_eq!(taken(&mut jobs, false).as_deref(), Some("d"));
+        assert_eq!(taken(&mut jobs, false).as_deref(), Some("c"));
         assert_eq!(taken(&mut jobs, false), None);
         assert_eq!(taken(&mut jobs, true).as_deref(), Some("b"));
         assert_eq!(taken(&mut jobs, true).as_deref(), Some("a"));
@@ -659,6 +676,71 @@ mod tests {
         super::take_read();
         assert_eq!(notified.get(), 1);
         assert_eq!(row_size(&bound), Some((8, 4)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_row_bound_is_told_of_the_new_cover_of_its_track_read_again() {
+        use crate::audio::{
+            CoverCache,
+            cover_cache::tests::{png, wav},
+        };
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (drawn, bound) = (track(&first), track(&second));
+        drawn.watch_cover();
+        bound.watch_cover();
+        drawn.want_cover();
+        super::take_read();
+        assert_eq!(row_size(&bound), Some((8, 4)));
+
+        // Both are read again, as after a scan; the row that's drawn asks
+        // for the new cover, the other is still told of it
+        let uuid = drawn.album_cover_uuid().unwrap();
+        CoverCache::global().lock().unwrap().forget(&uuid);
+        drawn.update(read(&first));
+        bound.update(read(&second));
+        assert!(
+            drawn
+                .album_cover()
+                .unwrap()
+                .same(&bound.album_cover().unwrap())
+        );
+        let notified = count_row_covers(&bound);
+        assert_eq!(row_size(&bound), None);
+        super::take_read();
+        assert_eq!(notified.get(), 1);
+        assert_eq!(row_size(&bound), Some((8, 4)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rows_are_still_told_of_a_cover_that_failed_for_them() {
+        use crate::audio::cover_cache::tests::{png, wav};
+
+        let dir =
+            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (one, two) = (track(&first), track(&second));
+        let hidden = dir.join("hidden");
+        std::fs::rename(&first, &hidden).unwrap();
+
+        // Its file can't be read, and no other row's waits
+        one.watch_cover();
+        one.want_cover();
+        super::take_read();
+        assert!(!one.cover_waiting());
+
+        // Read for another track, whose row is bound later
+        let notified = count_row_covers(&one);
+        two.want_cover();
+        super::take_read();
+        assert_eq!(notified.get(), 1);
+        assert_eq!(row_size(&one), Some((8, 4)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -103,9 +103,19 @@ impl Window {
                     return;
                 };
 
-                // The track might have changed while we were loading
+                // The track might have changed while we were loading: one
+                // of the same album has the same cover, which doesn't
+                // change as it comes, so it isn't loaded again
                 let player = win.player();
-                if player.state().track().map(|t| t.uri()) != Some(uri) {
+                let track = player.state().track();
+                let same = match &uuid {
+                    Some(uuid) => track.and_then(|t| t.cover_uuid()).as_ref() == Some(uuid),
+                    None => track.map(|t| t.uri()) == Some(uri),
+                };
+                if let Some(uuid) = uuid {
+                    win.imp().full_cover.replace(Some((uuid, cover.clone())));
+                }
+                if !same {
                     return;
                 }
 
@@ -114,9 +124,6 @@ impl Window {
                     .get()
                     .album_image()
                     .set_cover(Some(&cover));
-                if let Some(uuid) = uuid {
-                    win.imp().full_cover.replace(Some((uuid, cover)));
-                }
             }
         ));
     }

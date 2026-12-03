@@ -709,8 +709,9 @@ impl Window {
 
         // The cover in their tags might have changed too, and the other
         // tracks of the album share it, so they are read again with them,
-        // taking the album's new slot together; a cover that wasn't read yet
-        // may be one. The tracks without a cover share the lack of one by
+        // taking the album's new slot together, if it was read or is being
+        // read: one that wasn't is read from the files as they are when
+        // it's shown. The tracks without a cover share the lack of one by
         // folder, which can be a whole folder of single tracks, so they
         // aren't: when the cover files of an album change, the scan lists
         // all its tracks. The cache keeps the lack of a cover too, which the
@@ -722,7 +723,7 @@ impl Window {
             let Some(uuid) = track.album_cover_uuid() else {
                 continue;
             };
-            if track.cover_known() != Some(false) {
+            if cover_read(track) {
                 covers.insert(uuid.clone());
             }
             forgotten.insert(uuid);
@@ -732,7 +733,7 @@ impl Window {
             .filter(|(track, changed)| {
                 track.missing()
                     || *changed
-                    || (track.cover_known() != Some(false)
+                    || (cover_read(track)
                         && track
                             .album_cover_uuid()
                             .is_some_and(|uuid| covers.contains(&uuid)))
@@ -1383,4 +1384,10 @@ fn audio_files(files: Vec<gio::File>, music_folders: &[std::path::PathBuf]) -> V
     }
 
     queue
+}
+
+// Whether the cover of a track's album was read, with a cover, or is being
+// read, so that it can be old
+fn cover_read(track: &Track) -> bool {
+    track.cover_known() == Some(true) || track.cover_waiting()
 }

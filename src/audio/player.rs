@@ -640,28 +640,36 @@ impl AudioPlayer {
             .borrow()
             .as_ref()
             .is_some_and(|shown| shown.same(&cover));
-        if shown && (self.cover_pending.get() || self.state.cover().is_some()) {
-            return;
+        let mut ask = false;
+        if !shown || !(self.cover_pending.get() || self.state.cover().is_some()) {
+            self.shown_cover.replace(Some(cover.clone()));
+            let ahead = self
+                .next_cover
+                .borrow()
+                .as_ref()
+                .filter(|(next, _)| next.same(&cover))
+                .map(|(_, texture)| texture.clone());
+            self.cover_pending.set(false);
+            if cover.known() == Some(false) {
+                self.state.set_cover(None, None);
+            } else if let Some(Some(texture)) = ahead {
+                self.state.set_cover(Some(texture), cover_theme(&cover));
+            } else {
+                self.cover_pending.set(true);
+                // Unless it's being read ahead already
+                ask = ahead.is_none();
+            }
         }
 
-        self.shown_cover.replace(Some(cover.clone()));
-        let ahead = self
-            .next_cover
-            .borrow()
-            .as_ref()
-            .filter(|(next, _)| next.same(&cover))
-            .map(|(_, texture)| texture.clone());
-        self.cover_pending.set(false);
-        if cover.known() == Some(false) {
-            self.state.set_cover(None, None);
-        } else if let Some(Some(texture)) = ahead {
-            self.state.set_cover(Some(texture), cover_theme(&cover));
-        } else {
-            self.cover_pending.set(true);
-            // Unless it's being read ahead already
-            if ahead.is_none() {
-                track.want_cover_now();
-            }
+        // The next track's is asked for first, as the player's asks are
+        // read last first
+        let next = self
+            .queue
+            .peek_next_pos()
+            .and_then(|pos| self.queue.track_at(pos));
+        self.read_next_cover(next);
+        if ask {
+            track.want_cover_now();
         }
     }
 
@@ -676,6 +684,16 @@ impl AudioPlayer {
         }) else {
             return;
         };
+        // The queue goes on to its next track before the player shows it,
+        // whose cover is the one read ahead: the one after is read ahead
+        // once it's taken, see `show_cover()`
+        let current = self
+            .queue
+            .current_track_index()
+            .and_then(|pos| self.queue.track_at(pos));
+        if current != self.state.track() {
+            return;
+        }
         let shown = self
             .shown_cover
             .borrow()

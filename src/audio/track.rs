@@ -625,9 +625,11 @@ mod imp {
         #[property(get, set = Self::set_timer_finishes, explicit_notify)]
         pub(crate) timer_finishes: Cell<bool>,
         pub(crate) search_key: RefCell<Option<String>>,
-        // A row or the player asked for the cover, which is asked for again
-        // when the track is read again, with its album's new slot
-        pub(crate) wants_cover: Cell<bool>,
+        // The rows bound to the track, which are told of its cover, see
+        // `watch_cover()`, and whether one of them drew it and asked for
+        // it; both go to its album's new slot when it's read again
+        pub(crate) rows: Cell<u32>,
+        pub(crate) row_asked: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -845,8 +847,20 @@ impl Track {
     // the queue
     pub(crate) fn update(&self, data: TrackData) {
         let imp = self.imp();
+        // Its rows watch for its album's new cover, or ask for it, before
+        // they're told of the change: the slot can be read by another
+        // track's ask meanwhile
+        if let Some(old) = self.album_cover() {
+            cover_reader::unwant(self, &old);
+        }
         imp.data.replace(data);
         imp.search_key.take();
+        if imp.rows.get() > 0 {
+            self.watch();
+        }
+        if imp.row_asked.get() && self.cover_known().is_none() {
+            self.ask_cover(false);
+        }
 
         // A track found where it moved has another file
         self.notify_uri();
@@ -862,9 +876,6 @@ impl Track {
         self.notify_duration();
         self.notify_row_cover();
         self.notify_missing();
-        if imp.wants_cover.get() {
-            self.want_cover();
-        }
     }
 
     // Why the track has none of its file's tags, if it's a placeholder
@@ -975,7 +986,7 @@ impl Track {
 
     // Asks for the cover, for a row that shows the track, unless it's read
     pub(crate) fn want_cover(&self) {
-        self.imp().wants_cover.set(true);
+        self.imp().row_asked.set(true);
         if self.cover_known().is_none() {
             self.ask_cover(false);
         }
@@ -985,7 +996,6 @@ impl Track {
     // and with the large texture, which is read again for an album that's
     // read already, see `AudioPlayer::show_cover()`
     pub(crate) fn want_cover_now(&self) {
-        self.imp().wants_cover.set(true);
         self.ask_cover(true);
     }
 
@@ -1001,6 +1011,12 @@ impl Track {
     // Tells the track once its cover is read, for a row bound to it that
     // isn't drawn yet, which asks once it is, see `QueueRow::snapshot()`
     pub(crate) fn watch_cover(&self) {
+        let rows = &self.imp().rows;
+        rows.set(rows.get() + 1);
+        self.watch();
+    }
+
+    fn watch(&self) {
         if let Some(cover) = self.album_cover()
             && cover.known().is_none()
         {
@@ -1008,8 +1024,16 @@ impl Track {
         }
     }
 
-    // Takes back a row's ask, once the row shows another track
+    // Takes back a row's watch and ask, once the row shows another track,
+    // and the track's, once no row shows it
     pub(crate) fn unwant_cover(&self) {
+        let imp = self.imp();
+        let rows = imp.rows.get().saturating_sub(1);
+        imp.rows.set(rows);
+        if rows > 0 {
+            return;
+        }
+        imp.row_asked.set(false);
         if let Some(cover) = self.album_cover() {
             cover_reader::unwant(self, &cover);
         }

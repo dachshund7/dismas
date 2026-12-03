@@ -311,6 +311,8 @@ mod imp {
                     track.watch_cover();
                 }
                 self.cover_asked.set(false);
+                // Drawn again, which asks for the cover
+                self.obj().queue_draw();
             }
         }
 
@@ -355,6 +357,9 @@ impl QueueRow {
     // Shows the track of the list item, like in the queue
     pub(crate) fn bind_list_item(&self, list_item: &gtk::ListItem) {
         self.imp().list_item.set(Some(list_item));
+        // Before the cover is bound: the row watches its track's album
+        // when it's set (`set_track()`), which has to be before the cover
+        // is looked at, as another thread can read it in between
         list_item
             .bind_property("item", self, "track")
             .sync_create()
