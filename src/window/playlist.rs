@@ -1027,9 +1027,9 @@ impl Window {
         // the order of the tracks added and shuffled since
         let name = self.selected_playlist();
         if let Some(files) = &undo.unshuffled
-            && !playlists::is_shuffled(&name)
+            && !self.playlists().is_shuffled(&name)
         {
-            if let Err(e) = playlists::save_unshuffled(&name, files) {
+            if let Err(e) = self.playlists().save_unshuffled(&name, files) {
                 log::warn!("Unable to keep the order of the playlist '{name}': {e}");
             }
             self.sync_queue_shuffled();

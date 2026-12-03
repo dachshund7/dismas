@@ -761,7 +761,7 @@ impl PreferencesDialog {
             .iter()
             .filter_map(gio::prelude::FileExt::path)
             .any(|path| path.starts_with(folder));
-        has_tracks.then(|| self.settings().string("selected-playlist").to_string())
+        has_tracks.then(|| app.playlists().selected())
     }
 
     fn remove_folder(&self, item: &glib::Object) {

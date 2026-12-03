@@ -24,7 +24,7 @@ use crate::{
     config::{APPLICATION_ID, VERSION},
     i18n::i18n,
     playlists::{self, PlaylistStore},
-    resume_point::{ResumePoint, ResumePoints},
+    resume_point::ResumePoint,
     utils,
     window::Window,
 };
@@ -432,17 +432,14 @@ impl Application {
             return;
         };
         // A deleted playlist could still be playing, while the queue
-        // loads; its point would come back
+        // loads, whose point isn't kept, see `set_resume_point()`
         let playlist = imp.playlists.selected();
-        if !playlist.is_empty() && !playlists::exists(&playlist) {
-            return;
-        }
         let point = ResumePoint {
             uri: track.uri(),
             index,
             position: position.try_into().unwrap_or(u32::MAX),
         };
-        ResumePoints::update(&imp.settings, |points| points.set(&playlist, point));
+        imp.playlists.set_resume_point(&playlist, point);
     }
 
     fn setup_channel(&self) {

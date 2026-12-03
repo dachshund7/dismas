@@ -412,6 +412,115 @@ impl PlaylistStore {
         }
     }
 
+    // Where playback was in a playlist, empty for the queue
+    pub(crate) fn resume_point(&self, name: &str) -> Option<ResumePoint> {
+        ResumePoint::load(&self.settings, name)
+    }
+
+    // Keeps where playback is in a playlist, empty for the queue; not for
+    // a saved playlist that's gone, as one deleted that still plays while
+    // the queue loads in its place, whose point would come back
+    pub(crate) fn set_resume_point(&self, name: &str, point: ResumePoint) {
+        if !name.is_empty() && !exists_in(&self.dir, name) {
+            return;
+        }
+        ResumePoints::update(&self.settings, |points| points.set(name, point));
+    }
+
+    // Whether a playlist was shuffled, and keeps the order it had before
+    pub(crate) fn is_shuffled(&self, name: &str) -> bool {
+        is_shuffled_in(&self.dir, name)
+    }
+
+    // The order a playlist had before it was shuffled, if it was
+    pub(crate) fn unshuffled(&self, name: &str) -> Option<Vec<gio::File>> {
+        load_unshuffled_in(&self.dir, name)
+    }
+
+    // Keeps the order of a playlist before it's shuffled; it's written
+    // before the shuffled one, so that a crash in between can't lose it
+    pub(crate) fn save_unshuffled(
+        &self,
+        name: &str,
+        files: &[gio::File],
+    ) -> Result<(), glib::Error> {
+        save_unshuffled_in(&self.dir, name, files)
+    }
+
+    // Forgets the order from before a shuffle, once the order put back,
+    // or sorted, is written
+    pub(crate) fn drop_unshuffled(&self, name: &str) {
+        drop_unshuffled_in(&self.dir, name);
+    }
+
+    // Adds the tracks that came in for the selected playlist to its order
+    // from before a shuffle, if it was, before the queue's tracks are saved
+    // with them, so that Unshuffle keeps them
+    pub(crate) fn append_unshuffled(&self, name: &str, files: &[gio::File]) {
+        if let Err(e) = append_missing_unshuffled_in(&self.dir, name, files) {
+            warn!("Unable to keep the order of the playlist '{name}': {e}");
+        }
+    }
+
+    // The marks of the queue's tracks that its smart playlists put in,
+    // none when nothing keeps them
+    pub(crate) fn picks(&self) -> Vec<Pick> {
+        load_picked_in(&self.dir)
+    }
+
+    // Keeps the marks of the queue's tracks, while the queue is selected
+    // and all its tracks are in, or the file would lose those of the
+    // tracks not in yet
+    pub(crate) fn save_picks(&self, picks: &[Pick]) {
+        save_picked_in(&self.dir, picks);
+    }
+
+    // At startup, the marks a crash left, as between a following that
+    // ended and the removal of its marks, go; but not those of a following
+    // this version can't read, as one a newer Dismas started, which it keeps
+    pub(crate) fn tidy_picks(&self) {
+        if !self.followings().has("") {
+            save_picked_in(&self.dir, &[]);
+        }
+    }
+
+    // Adds tracks at the end of a saved playlist that isn't selected,
+    // whose tracks are only in its file
+    pub(crate) fn append(&self, name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
+        append_in(&self.dir, name, files)
+    }
+
+    // Adds the new tracks of the smart playlist that a saved playlist that
+    // isn't selected follows, those it lacks, once each, to its order from
+    // before a shuffle, if it was, then to its file, so that a crash in
+    // between can't leave Unshuffle without them. Gives those added
+    pub(crate) fn append_arrivals(
+        &self,
+        name: &str,
+        files: &[gio::File],
+    ) -> Result<Vec<gio::File>, glib::Error> {
+        self.append_unshuffled(name, files);
+        append_missing_in(&self.dir, name, files)
+    }
+
+    // The same for the queue while it isn't selected, whose new tracks are
+    // marked as picked by the smart playlist it follows, `by`, first: a
+    // crash in between leaves a mark on a track the queue lacks, which no
+    // track takes, rather than tracks in it unmarked for good, as they
+    // don't come in again
+    pub(crate) fn append_queue_arrivals(
+        &self,
+        by: &str,
+        files: &[gio::File],
+    ) -> Result<Vec<gio::File>, glib::Error> {
+        let had = load_in(&self.dir, "").unwrap_or_default();
+        let lacked = missing_files(&had, files);
+        if let Err(e) = append_picked_in(&self.dir, by, &lacked) {
+            warn!("Unable to mark the new tracks of the queue: {e}");
+        }
+        append_missing_in(&self.dir, "", &lacked)
+    }
+
     // What the playlists follow, see `Followings`
     pub(crate) fn followings(&self) -> Followings {
         Followings::load(&self.settings)
@@ -1129,6 +1238,66 @@ mod tests {
         // Those the dropped tracks' following left are ended by the window
         // first, see `end_following()`
         assert_eq!(picks(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_playlist_that_is_gone_keeps_no_point() {
+        let store = store();
+        store.set_resume_point("Gone", point("file:///a"));
+        assert_eq!(store.resume_point("Gone"), None);
+        create_in(&store.dir, "Mix", &[]).unwrap();
+        for name in ["", "Mix"] {
+            store.set_resume_point(name, point("file:///a"));
+            assert_eq!(store.resume_point(name), Some(point("file:///a")));
+        }
+    }
+
+    #[test]
+    fn new_tracks_go_into_the_order_before_a_shuffle_too() {
+        let store = store();
+        filled(&store, "Mix");
+        let added = store.append_arrivals("Mix", &files(&["b", "c"])).unwrap();
+        assert_eq!(uris(&added), uris(&files(&["c"])));
+        assert_eq!(
+            uris(&load_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["a", "b", "c"]))
+        );
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["a", "b", "c"]))
+        );
+
+        // Not into one that isn't shuffled, which it would make shuffled
+        create_in(&store.dir, "Other", &[]).unwrap();
+        store.append_arrivals("Other", &files(&["a"])).unwrap();
+        assert!(!store.is_shuffled("Other"));
+    }
+
+    #[test]
+    fn new_tracks_of_the_queue_are_marked() {
+        let store = store();
+        filled(&store, "");
+        let added = store
+            .append_queue_arrivals("Bach", &files(&["b", "c", "c"]))
+            .unwrap();
+        assert_eq!(uris(&added), uris(&files(&["c"])));
+        assert_eq!(
+            uris(&load_in(&store.dir, "").unwrap()),
+            uris(&files(&["a", "b", "c"]))
+        );
+        let marked: Vec<String> = picks(&store).into_iter().map(|(_, uri)| uri).collect();
+        assert_eq!(marked, uris(&files(&["a", "c"])));
+    }
+
+    #[test]
+    fn marks_without_a_following_go_at_startup() {
+        let store = store();
+        filled(&store, "");
+        store.tidy_picks();
+        assert_eq!(picks(&store).len(), 1);
+        store.set_following("", None);
+        store.tidy_picks();
+        assert!(picks(&store).is_empty());
     }
 
     #[test]

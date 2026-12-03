@@ -173,7 +173,7 @@ impl Window {
             self.add_toast(i18n("Unable to add to the playlist"));
             return;
         }
-        match playlists::append(name, files) {
+        match self.playlists().append(name, files) {
             Ok(()) => {
                 self.shown_playlist_added_to(name, files);
                 self.playlist_saved(name);

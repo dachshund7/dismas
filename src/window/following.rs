@@ -153,9 +153,7 @@ impl Window {
         // Marks left by a crash, as between a following that ended and the
         // removal of its file; but not those of a following this version
         // can't read, as one a newer Dismas started, which it keeps
-        if !self.playlists().followings().has("") {
-            playlists::save_picked(&[]);
-        }
+        self.playlists().tidy_picks();
         self.show_following();
         // Those that waited when Dismas quit
         self.read_offer();
@@ -323,7 +321,9 @@ impl Window {
     // them at the end of its file
     fn can_take_arrivals(&self, following: &Following) -> bool {
         self.selected_playlist().is_empty()
-            || following.mixes_in(playlists::is_shuffled("")).is_none()
+            || following
+                .mixes_in(self.playlists().is_shuffled(""))
+                .is_none()
     }
 
     // Once the tracks of a smart playlist made by the user are in the
@@ -479,7 +479,9 @@ impl Window {
             return;
         }
         let followed = following.as_ref().map(|following| following.name.as_str());
-        let picked: Vec<(String, String)> = playlists::load_picked()
+        let picked: Vec<(String, String)> = self
+            .playlists()
+            .picks()
             .into_iter()
             .map(|pick| (pick.file.uri().to_string(), pick.by))
             .collect();
@@ -1024,10 +1026,7 @@ impl Window {
         } else {
             let had = playlists::load(playlist).unwrap_or_default();
             let files = files_of(lacked(paths, &had));
-            if let Err(e) = playlists::append_missing_unshuffled(playlist, &files) {
-                log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");
-            }
-            match playlists::append_missing(playlist, &files) {
+            match self.playlists().append_arrivals(playlist, &files) {
                 Ok(added) => {
                     self.shown_playlist_added_to(playlist, &added);
                     self.playlist_saved(playlist);
@@ -1173,23 +1172,19 @@ impl Window {
             }
             return;
         }
-        let mixes_in = following.mixes_in(playlists::is_shuffled(""));
+        let mixes_in = following.mixes_in(self.playlists().is_shuffled(""));
         let added = match tracks {
             Some(tracks) => self.put_lacked(tracks, mixes_in),
             // Mixing them in waits until the queue is loaded, see
             // `can_take_arrivals()`
             None if mixes_in.is_some() => return,
             None => {
-                // Marked first, as `store_queue()` does: a crash in between
-                // leaves a mark on a track the queue lacks, which no track
-                // takes, rather than tracks in it unmarked for good, as they
-                // don't come in again
-                let had = playlists::load("").unwrap_or_default();
-                let lacked = playlists::missing_files(&had, files);
-                if let Err(e) = playlists::append_picked(&following.name, &lacked) {
-                    log::warn!("Unable to mark the new tracks of the queue: {e}");
-                }
-                match playlists::append_missing("", &lacked) {
+                // Marked first, as `store_queue()` does, see
+                // `PlaylistStore::append_queue_arrivals()`
+                match self
+                    .playlists()
+                    .append_queue_arrivals(&following.name, files)
+                {
                     Ok(added) => {
                         self.shown_playlist_added_to("", &added);
                         added.len()
@@ -1237,9 +1232,7 @@ impl Window {
             mark_picked(&tracks, &following.name);
         }
         let files: Vec<gio::File> = tracks.iter().map(Track::file).collect();
-        if let Err(e) = playlists::append_missing_unshuffled(&playlist, &files) {
-            log::warn!("Unable to keep the order of the playlist '{playlist}': {e}");
-        }
+        self.playlists().append_unshuffled(&playlist, &files);
         match mixes_in {
             Some(equal) => {
                 let now = (!equal).then(play_stats::now);

@@ -196,7 +196,7 @@ impl Window {
     // Keeps which of the tracks of the queue, while it's selected, the
     // smart playlists put in, and the name of each, in the queue's order
     pub(super) fn save_queue_picks(&self) {
-        playlists::save_picked(&self.queue_picks());
+        self.playlists().save_picks(&self.queue_picks());
     }
 
     fn queue_picks(&self) -> Vec<playlists::Pick> {
@@ -224,7 +224,7 @@ impl Window {
     // and keeps the order it had before; it's on, to put it back, even
     // when there's a single track left
     pub(super) fn sync_queue_shuffled(&self) {
-        let shuffled = playlists::is_shuffled(&self.selected_playlist());
+        let shuffled = self.playlists().is_shuffled(&self.selected_playlist());
         if shuffled != self.imp().queue_shuffled.replace(shuffled) {
             self.notify_queue_shuffled();
         }
@@ -247,7 +247,7 @@ impl Window {
 
         // Kept before the shuffled order is saved, so that a crash in
         // between can't lose it
-        if let Err(e) = playlists::save_unshuffled(&name, &queue.files()) {
+        if let Err(e) = self.playlists().save_unshuffled(&name, &queue.files()) {
             log::warn!("Unable to keep the order of the playlist '{name}': {e}");
             return;
         }
@@ -275,7 +275,7 @@ impl Window {
             return;
         }
 
-        match playlists::load_unshuffled(&name) {
+        match self.playlists().unshuffled(&name) {
             Some(files) => {
                 let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
                 player.queue().unshuffle(&uris);
@@ -283,7 +283,7 @@ impl Window {
             }
             // There but unreadable: it's kept, and the shuffle button stays
             // on, see `sync_queue_shuffled()`, as it couldn't be made again
-            None if playlists::is_shuffled(&name) => {
+            None if self.playlists().is_shuffled(&name) => {
                 self.add_toast(i18n("Unable to read the order from before shuffling"));
                 return;
             }
@@ -291,7 +291,7 @@ impl Window {
         }
         // Only once the order is saved, so that a crash in between can't
         // lose it
-        playlists::drop_unshuffled(&name);
+        self.playlists().drop_unshuffled(&name);
     }
 
     // Sorts the tracks of the selected playlist once, see `Queue::sort()`,
@@ -309,9 +309,9 @@ impl Window {
         }
 
         let order = queue.tracks();
-        let shuffled = playlists::is_shuffled(&name);
+        let shuffled = self.playlists().is_shuffled(&name);
         let unshuffled = shuffled
-            .then(|| playlists::load_unshuffled(&name))
+            .then(|| self.playlists().unshuffled(&name))
             .flatten();
         if !queue.sort(key) && !shuffled {
             // Said at once, rather than after the toast of a sort before,
@@ -343,7 +343,7 @@ impl Window {
         // Only once the sorted order is saved, so that a crash in between
         // can't lose it
         if shuffled {
-            playlists::drop_unshuffled(&name);
+            self.playlists().drop_unshuffled(&name);
             self.sync_queue_shuffled();
         }
         // New tracks of the smart playlist the queue follows go at the end
@@ -377,8 +377,8 @@ impl Window {
         // Kept first, so that a crash in between can't lose it; not over
         // the order of a shuffle since
         if let Some(files) = &undo.unshuffled
-            && !playlists::is_shuffled(&name)
-            && let Err(e) = playlists::save_unshuffled(&name, files)
+            && !self.playlists().is_shuffled(&name)
+            && let Err(e) = self.playlists().save_unshuffled(&name, files)
         {
             log::warn!("Unable to keep the order of the playlist '{name}': {e}");
         }
@@ -533,7 +533,7 @@ impl Window {
             }
         } else {
             self.imp().pending_playlist.replace(Some(name.to_string()));
-            let resume = start.or_else(|| ResumePoint::load(&self.imp().settings, name));
+            let resume = start.or_else(|| self.playlists().resume_point(name));
             self.queue_playlist_tracks(files, name, play, resume);
         }
     }

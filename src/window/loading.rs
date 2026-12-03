@@ -105,7 +105,7 @@ impl Window {
         match playlists::load(&name) {
             // The saved queue is empty after clearing the queue
             Some(files) if !files.is_empty() => {
-                let resume = ResumePoint::load(&self.imp().settings, &name);
+                let resume = self.playlists().resume_point(&name);
                 self.load_into_queue(
                     files,
                     QueueMode::Restore,

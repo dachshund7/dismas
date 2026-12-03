@@ -323,30 +323,18 @@ fn trash_in(dir: &Path, name: &str) -> Result<(), glib::Error> {
 }
 
 // Whether the playlist was shuffled, and keeps the order it had before
-pub(crate) fn is_shuffled(name: &str) -> bool {
-    is_shuffled_in(&data_dir(), name)
-}
-
 fn is_shuffled_in(dir: &Path, name: &str) -> bool {
     unshuffled_path_in(dir, name).is_some_and(|path| path.is_file())
 }
 
 // Keeps the order of a playlist before it's shuffled; it's written before
 // the shuffled one, so that a crash in between can't lose it
-pub(crate) fn save_unshuffled(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    save_unshuffled_in(&data_dir(), name, files)
-}
-
 fn save_unshuffled_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
     let path = unshuffled_path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     write_path(&path, files)
 }
 
 // The order the playlist had before it was shuffled, if it was
-pub(crate) fn load_unshuffled(name: &str) -> Option<Vec<gio::File>> {
-    load_unshuffled_in(&data_dir(), name)
-}
-
 fn load_unshuffled_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
     let path = unshuffled_path_in(dir, name)?;
     if path.is_file() {
@@ -358,10 +346,6 @@ fn load_unshuffled_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
 
 // Forgets the order from before shuffling, once it's restored, or when the
 // tracks are replaced
-pub(crate) fn drop_unshuffled(name: &str) {
-    drop_unshuffled_in(&data_dir(), name);
-}
-
 fn drop_unshuffled_in(dir: &Path, name: &str) {
     let Some(path) = unshuffled_path_in(dir, name) else {
         return;
@@ -435,10 +419,6 @@ pub(crate) struct Pick {
 // Keeps which tracks of the queue are marked; with none, the file goes.
 // It's saved with the queue, after most changes to it, which leave the
 // marks as they were, so a file that has them already isn't written again
-pub(crate) fn save_picked(picks: &[Pick]) {
-    save_picked_in(&data_dir(), picks);
-}
-
 fn save_picked_in(dir: &Path, picks: &[Pick]) {
     let path = picked_path(dir);
     let saved = if picks.is_empty() {
@@ -456,10 +436,6 @@ fn save_picked_in(dir: &Path, picks: &[Pick]) {
 }
 
 // The tracks of the queue that are marked, none when nothing keeps them
-pub(crate) fn load_picked() -> Vec<Pick> {
-    load_picked_in(&data_dir())
-}
-
 fn load_picked_in(dir: &Path) -> Vec<Pick> {
     read_picked_in(dir).unwrap_or_default()
 }
@@ -486,10 +462,6 @@ fn read_picked_in(dir: &Path) -> Option<Vec<Pick>> {
 // Marks the tracks that came into the queue's file while it isn't
 // selected, as `append_missing()` adds them, once each, as picked by the
 // smart playlist `by`
-pub(crate) fn append_picked(by: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    append_picked_in(&data_dir(), by, files)
-}
-
 fn append_picked_in(dir: &Path, by: &str, files: &[gio::File]) -> Result<(), glib::Error> {
     let mut picks = read_picked_in(dir).ok_or_else(|| unreadable_error("picked"))?;
     let had: Vec<gio::File> = picks.iter().map(|pick| pick.file.clone()).collect();
@@ -590,10 +562,6 @@ fn load_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
 // are only in its file; the selected one is saved from the queue, which
 // would write over them. Its point to resume from and its order from
 // before shuffling stay right, as the tracks before them don't move
-pub(crate) fn append(name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
-    append_in(&data_dir(), name, files)
-}
-
 fn append_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Error> {
     let path = path_in(dir, name).ok_or_else(|| invalid_name_error(name))?;
     let mut tracks = load_in(dir, name).ok_or_else(|| unreadable_error(name))?;
@@ -606,23 +574,9 @@ fn append_in(dir: &Path, name: &str, files: &[gio::File]) -> Result<(), glib::Er
 // smart playlist that the queue follows, while a saved playlist is
 // selected. A queue that was never saved has none, and a file that can't be
 // read is left as it is. Gives the tracks added
-pub(crate) fn append_missing(
-    name: &str,
-    files: &[gio::File],
-) -> Result<Vec<gio::File>, glib::Error> {
-    append_missing_in(&data_dir(), name, files)
-}
-
 // The same for the order a shuffled playlist had before it was shuffled,
 // which Unshuffle puts the tracks added since after; nothing for one that
 // isn't shuffled, which a file there would make it
-pub(crate) fn append_missing_unshuffled(
-    name: &str,
-    files: &[gio::File],
-) -> Result<Vec<gio::File>, glib::Error> {
-    append_missing_unshuffled_in(&data_dir(), name, files)
-}
-
 fn append_missing_unshuffled_in(
     dir: &Path,
     name: &str,
@@ -2521,7 +2475,7 @@ mod tests {
         assert_eq!(path_in(dir, ".."), None);
         assert!(!exists("../../x"));
         assert_eq!(load("/home/me/x"), None);
-        assert!(save_unshuffled("../x", &[]).is_err());
+        assert!(save_unshuffled_in(dir, "../x", &[]).is_err());
         assert_eq!(
             path_in(dir, "Mix"),
             Some(PathBuf::from("/data/playlists/Mix.m3u8"))
