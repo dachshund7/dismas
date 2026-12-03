@@ -81,7 +81,7 @@ impl CoverImage {
         if let Some((new_width, new_height)) = size_within(width, height, max_size) {
             let src = frame.buf_slice();
             let pixels = if has_alpha {
-                area_downscale::<4>(src, width, height, stride, new_width, new_height)
+                area_downscale_straight(src, width, height, stride, new_width, new_height)
             } else {
                 area_downscale::<3>(src, width, height, stride, new_width, new_height)
             };
@@ -162,7 +162,8 @@ impl CoverImage {
     pub(crate) fn backdrop(&self) -> Option<Self> {
         let small = self.thumbnail(BACKDROP_SIZE)?;
         let pixels = if small.has_alpha {
-            blur::<Rgba<u8>>(small.width, small.height, small.pixels)?
+            let pixels = premultiplied(&small.pixels);
+            unpremultiplied(&blur::<Rgba<u16>>(small.width, small.height, pixels)?)
         } else {
             blur::<Rgb<u8>>(small.width, small.height, small.pixels)?
         };
@@ -175,10 +176,18 @@ impl CoverImage {
     }
 
     // The pixels are read where they are, as copying them first would copy
-    // a whole cover to make a small one
+    // a whole cover to make a small one, but for those with transparency,
+    // see `premultiplied()`
     fn resized(&self, width: u32, height: u32) -> Option<Self> {
         let pixels = if self.has_alpha {
-            resize::<Rgba<u8>>(self.width, self.height, &self.pixels, width, height)?
+            let pixels = premultiplied(&self.pixels);
+            unpremultiplied(&resize::<Rgba<u16>>(
+                self.width,
+                self.height,
+                &pixels,
+                width,
+                height,
+            )?)
         } else {
             resize::<Rgb<u8>>(self.width, self.height, &self.pixels, width, height)?
         };
@@ -412,7 +421,7 @@ fn area_weights(src: u32, dst: u32) -> Vec<(usize, Vec<u32>)> {
 // weighted by how much of each it covers, in two passes, across the rows
 // and then down the columns. Each value of the first pass keeps 8 more bits
 // for the second, whose sums stay below 255 × 2^24 plus the rounding, so
-// they fit in a u32
+// they fit in a u32. Pixels with transparency are premultiplied
 fn area_downscale<const C: usize>(
     src: &[u8],
     width: u32,
@@ -421,6 +430,35 @@ fn area_downscale<const C: usize>(
     new_width: u32,
     new_height: u32,
 ) -> Option<Vec<u8>> {
+    downscale::<C>(src, (width, height, stride), new_width, new_height, false)
+}
+
+// The same for RGBA pixels with straight alpha, as glycin decodes them:
+// each color is weighted by its alpha too, and then divided by the alpha
+// averaged, as averaged as they are, the color of a transparent pixel,
+// black for most, would darken the edges of the others
+fn area_downscale_straight(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    new_width: u32,
+    new_height: u32,
+) -> Option<Vec<u8>> {
+    downscale::<4>(src, (width, height, stride), new_width, new_height, true)
+}
+
+// See `area_downscale()`. With `straight` alpha, the colors of the first
+// pass are their values times their alphas averaged, at most 255 × 255,
+// which the second pass's sums keep below 2^32 as well
+fn downscale<const C: usize>(
+    src: &[u8],
+    (width, height, stride): (u32, u32, usize),
+    new_width: u32,
+    new_height: u32,
+    straight: bool,
+) -> Option<Vec<u8>> {
+    let straight = straight && C == 4;
     let row_len = width as usize * C;
     if new_width == 0
         || new_height == 0
@@ -440,12 +478,18 @@ fn area_downscale<const C: usize>(
             let mut sums = [0u32; C];
             for (k, &weight) in weights.iter().enumerate() {
                 let pixel = &row[(first + k) * C..][..C];
-                for (sum, &value) in sums.iter_mut().zip(pixel) {
-                    *sum += weight * u32::from(value);
+                let alpha = if straight { u32::from(pixel[C - 1]) } else { 1 };
+                for (i, (sum, &value)) in sums.iter_mut().zip(pixel).enumerate() {
+                    let value = u32::from(value);
+                    *sum += weight * if i < C - 1 { value * alpha } else { value };
                 }
             }
-            for (out, sum) in out.iter_mut().zip(sums) {
-                *out = ((sum + 128) >> 8) as u16;
+            for (i, (out, sum)) in out.iter_mut().zip(sums).enumerate() {
+                *out = if straight && i < C - 1 {
+                    ((sum + (1 << 15)) >> 16) as u16
+                } else {
+                    ((sum + 128) >> 8) as u16
+                };
             }
         }
     }
@@ -463,11 +507,69 @@ fn area_downscale<const C: usize>(
                 *sum += weight * u32::from(value);
             }
         }
-        for (out, &sum) in out.iter_mut().zip(&sums) {
-            *out = ((sum + (1 << 23)) >> 24) as u8;
+        if straight {
+            for (out, sums) in out
+                .as_chunks_mut::<C>()
+                .0
+                .iter_mut()
+                .zip(sums.as_chunks::<C>().0)
+            {
+                let alpha = u64::from(sums[C - 1]);
+                for (out, &sum) in out.iter_mut().zip(sums) {
+                    // The color times the alpha, over the alpha
+                    *out = match alpha {
+                        0 => 0,
+                        _ => ((u64::from(sum) * 256 + alpha / 2) / alpha).min(255) as u8,
+                    };
+                }
+                out[C - 1] = ((alpha + (1 << 23)) >> 24) as u8;
+            }
+        } else {
+            for (out, &sum) in out.iter_mut().zip(&sums) {
+                *out = ((sum + (1 << 23)) >> 24) as u8;
+            }
         }
     }
     Some(pixels)
+}
+
+// RGBA pixels with straight alpha, as covers are decoded, premultiplied,
+// for the filters that scale or blur them, which average the pixels as
+// they are: averaged straight, the color of a transparent pixel, black for
+// most, would darken the edges of the others. In 16 bits, the color times
+// the alpha, and the alpha times 257, so that faint pixels keep their colors
+fn premultiplied(pixels: &[u8]) -> Vec<u16> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| {
+            let a = u16::from(a);
+            [
+                u16::from(r) * a,
+                u16::from(g) * a,
+                u16::from(b) * a,
+                a * 257,
+            ]
+        })
+        .collect()
+}
+
+// The pixels made with `premultiplied()`, with straight alpha again
+fn unpremultiplied(pixels: &[u16]) -> Vec<u8> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| {
+            let a = u32::from(a);
+            let color = |c: u16| match a {
+                0 => 0,
+                _ => ((u32::from(c) * 257 + a / 2) / a).min(255) as u8,
+            };
+            [color(r), color(g), color(b), ((a + 128) / 257) as u8]
+        })
+        .collect()
 }
 
 // The size of an image scaled down to fit in `max_size`, keeping its
@@ -509,24 +611,24 @@ fn decode_frame(data: glib::Bytes) -> Result<glycin::Frame, glycin::Error> {
 fn resize<P>(
     width: u32,
     height: u32,
-    pixels: &[u8],
+    pixels: &[P::Subpixel],
     new_width: u32,
     new_height: u32,
-) -> Option<Vec<u8>>
+) -> Option<Vec<P::Subpixel>>
 where
-    P: Pixel<Subpixel = u8> + 'static,
+    P: Pixel + 'static,
 {
-    let image = ImageBuffer::<P, &[u8]>::from_raw(width, height, pixels)?;
+    let image = ImageBuffer::<P, &[P::Subpixel]>::from_raw(width, height, pixels)?;
     Some(image::imageops::resize(&image, new_width, new_height, FilterType::CatmullRom).into_raw())
 }
 
 // The edges of the blurred image take the colors of the edges of the image,
 // rather than darkening
-fn blur<P>(width: u32, height: u32, pixels: Vec<u8>) -> Option<Vec<u8>>
+fn blur<P>(width: u32, height: u32, pixels: Vec<P::Subpixel>) -> Option<Vec<P::Subpixel>>
 where
-    P: Pixel<Subpixel = u8> + 'static,
+    P: Pixel + 'static,
 {
-    let image = ImageBuffer::<P, Vec<u8>>::from_raw(width, height, pixels)?;
+    let image = ImageBuffer::<P, Vec<P::Subpixel>>::from_raw(width, height, pixels)?;
     Some(image::imageops::fast_blur(&image, BACKDROP_BLUR).into_raw())
 }
 
@@ -534,7 +636,9 @@ where
 mod tests {
     use gtk::{gdk, glib, prelude::*};
 
-    use super::{CoverImage, area_downscale, area_weights, read_thumbnail};
+    use super::{
+        CoverImage, area_downscale, area_downscale_straight, area_weights, read_thumbnail,
+    };
 
     // The pixels are read on a grid, without the white and the
     // transparent ones
@@ -729,6 +833,65 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
+    // Red and transparent columns, one after the other, with straight
+    // alpha, as covers are decoded
+    fn red_and_transparent(size: u32) -> CoverImage {
+        let image = image::RgbaImage::from_fn(size, size, |x, _| {
+            if x % 2 == 0 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        CoverImage {
+            width: size,
+            height: size,
+            has_alpha: true,
+            pixels: image.into_raw(),
+        }
+    }
+
+    // Whether the pixels that can be seen are red, rather than darkened by
+    // the transparent ones, and some are half transparent
+    fn stays_red(pixels: &[u8]) -> bool {
+        let pixels = pixels.as_chunks::<4>().0;
+        pixels
+            .iter()
+            .filter(|&&[.., a]| a > 8)
+            .all(|&[r, g, b, _]| r >= 250 && g <= 5 && b <= 5)
+            && pixels.iter().any(|&[.., a]| (64..192).contains(&a))
+    }
+
+    // Decoded, scaled down as a cover is read, and then as it's made into
+    // a smaller one, for the rows and for the backdrop
+    #[test]
+    fn transparent_covers_keep_their_color() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-cover-XXXXXX")).unwrap();
+        let path = dir.join("cover.png");
+        red_and_transparent(240).save_png(&path).unwrap();
+        let data = glib::Bytes::from_owned(std::fs::read(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        let cover = CoverImage::decode(data, 120).unwrap();
+        assert_eq!((cover.width, cover.height), (120, 120));
+        assert!(
+            cover
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [255, 0, 0, 128])
+        );
+
+        let cover = red_and_transparent(240);
+        let thumbnail = cover.thumbnail(100).unwrap();
+        assert_eq!((thumbnail.width, thumbnail.height), (100, 100));
+        assert!(stays_red(&thumbnail.pixels));
+        let backdrop = cover.backdrop().unwrap();
+        assert!(backdrop.has_alpha);
+        assert!(stays_red(&backdrop.pixels));
+    }
+
     #[test]
     fn area_weights_add_up() {
         for (src, dst) in [(640, 480), (480, 320), (480, 240), (241, 120), (7, 1)] {
@@ -774,6 +937,24 @@ mod tests {
         // Not scaled up, nor read past the end
         assert!(area_downscale::<3>(&src, 2, 2, 6, 3, 1).is_none());
         assert!(area_downscale::<3>(&src[..10], 2, 2, 6, 1, 1).is_none());
+
+        // With straight alpha, the colors by how much each pixel shows
+        let src = [255, 0, 0, 255, 0, 0, 0, 0];
+        let pixels = area_downscale_straight(&src, 2, 1, 8, 1, 1).unwrap();
+        assert_eq!(pixels, [255, 0, 0, 128]);
+        let src = [255, 0, 0, 255, 0, 0, 255, 64, 0, 0, 0, 0];
+        let pixels = area_downscale_straight(&src, 3, 1, 12, 1, 1).unwrap();
+        assert_eq!(pixels, [204, 0, 51, 106]);
+        for (value, alpha) in [(37, 128), (255, 255), (200, 1), (0, 0)] {
+            let src: Vec<u8> = [value, value, value, alpha].repeat(7 * 5);
+            let pixels = area_downscale_straight(&src, 7, 5, 7 * 4, 3, 2).unwrap();
+            let expected = if alpha == 0 {
+                [0; 4]
+            } else {
+                [value, value, value, alpha]
+            };
+            assert_eq!(pixels, expected.repeat(3 * 2));
+        }
     }
 
     // A cover half black and half white, read back from its texture
