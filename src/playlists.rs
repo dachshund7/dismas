@@ -178,7 +178,7 @@ pub(crate) fn names() -> Vec<String> {
 // The names of the saved playlists, in alphabetical order, or why they
 // couldn't be listed, as a listing that failed isn't one with no
 // playlists: what's kept for each would be deleted
-pub(crate) fn read_names() -> std::io::Result<Vec<String>> {
+fn read_names() -> std::io::Result<Vec<String>> {
     sorted_names_in(&data_dir(), Kind::Playlist)
 }
 
@@ -224,7 +224,7 @@ fn exists_in(dir: &Path, name: &str) -> bool {
 // Which kind of playlist has the name, if one has: the saved playlists and
 // the smart playlists are listed together, and a name is one's or the
 // other's
-pub(crate) fn name_taken(name: &str) -> Option<Kind> {
+fn name_taken(name: &str) -> Option<Kind> {
     name_taken_in(&data_dir(), name)
 }
 
@@ -714,7 +714,7 @@ fn relocated_file(file: &gio::File, moved: &HashMap<String, gio::File>) -> gio::
 
 // The tracks of an M3U playlist anywhere. Playlists written on Windows
 // are often in its legacy encoding, which is guessed as for CUE sheets
-pub(crate) fn read_m3u(path: &Path) -> Option<Vec<gio::File>> {
+fn read_m3u(path: &Path) -> Option<Vec<gio::File>> {
     match std::fs::read(path) {
         Ok(contents) => {
             let dir = path.parent().map(gio::File::for_path)?;
