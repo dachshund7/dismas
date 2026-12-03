@@ -163,7 +163,8 @@ fn seed_library(path: &Path, seen: usize, track_size: usize) {
     }
     conn.execute_batch(&format!(
         "UPDATE library_state SET library_id = 'the-id', last_scan = 1000, last_arrival = {seen};
-         INSERT INTO covers VALUES ('a', '/covers/a.jpg', 'key'), ('b', NULL, NULL);
+         INSERT INTO covers VALUES ('a', '/covers/a.jpg', 'key'), ('b', NULL, NULL),
+             ('c', '/covers/c.jpg', '');
          INSERT INTO added_times VALUES (x'2f6f6c64', 7);
          INSERT INTO read_folders VALUES (x'2f6d75736963');"
     ))
@@ -225,7 +226,7 @@ fn a_library_damaged_past_its_header_is_made_again() {
             seen_files: 101,
             seen_lost: false,
             state: true,
-            covers: 2,
+            covers: 3,
             added_times: 1,
             read_folders: 1,
         })
@@ -461,6 +462,41 @@ fn two_threads_make_a_damaged_library_again_at_once() {
         .filter_map(Result::err)
         .collect();
     assert_eq!(failed, Vec::<String>::new());
+}
+
+// A damaged library's WAL and rollback journal go with it, as SQLite
+// would replay either onto the file made at its name; those of a library
+// set aside before are replaced
+#[test]
+fn a_damaged_library_is_set_aside_with_its_wal_and_journal() {
+    let dir = test_dir("set-aside");
+    let file = |name: &str| dir.join(name);
+    for (name, text) in [
+        ("library.db", "db"),
+        ("library.db-wal", "wal"),
+        ("library.db-journal", "journal"),
+        ("library.db-shm", "shm"),
+        ("library.db.damaged-journal", "older journal"),
+    ] {
+        std::fs::write(file(name), text).unwrap();
+    }
+    super::rebuild::set_aside(&file("library.db"), false).unwrap();
+    for name in [
+        "library.db",
+        "library.db-wal",
+        "library.db-journal",
+        "library.db-shm",
+    ] {
+        assert!(!file(name).exists(), "{name}");
+    }
+    for (name, text) in [
+        ("library.db.damaged", "db"),
+        ("library.db.damaged-wal", "wal"),
+        ("library.db.damaged-journal", "journal"),
+    ] {
+        assert_eq!(std::fs::read_to_string(file(name)).unwrap(), text, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // The id goes with the numbers the library gives the files that come in,

@@ -35,6 +35,11 @@ const RANGE: i64 = 500;
 // would only give a number that makes no sense
 const MAX_ROWID: i64 = 100_000_000;
 
+// The most ranges of a table read again in halves as they failed, see
+// `read_ranges()`: enough for a few hundred damaged pages, each found
+// among the rows of its range in about twenty reads
+const MAX_SPLITS: usize = 20_000;
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 // Whether an error says that the database is damaged. Not one of the
@@ -194,15 +199,19 @@ fn is_sound(conn: &Connection) -> rusqlite::Result<bool> {
 
 // Moves the files of a damaged library out of the way, rather than
 // deleting them, so that they can be salvaged by hand: the database to
-// `library.db.damaged`, replacing one from before, and its WAL with it.
-// With `linked`, the database also stays where it is, for another file to
-// be renamed over it. Its shared memory is deleted, as SQLite would replay
-// a WAL at the database's name onto the file made in its place
+// `library.db.damaged`, replacing one from before, and its WAL and its
+// rollback journal with it. With `linked`, the database also stays where
+// it is, for another file to be renamed over it. Its shared memory is
+// deleted. SQLite would replay a WAL or a journal at the database's name
+// onto the file made in its place, which a journal is left for only if
+// the first read of the damaged one failed to replay it, as the library
+// is in WAL mode from its first open on
 pub(super) fn set_aside(path: &Path, linked: bool) -> std::io::Result<()> {
     let aside = with_suffix(path, ".damaged");
-    let wal = with_suffix(path, "-wal");
     utils::remove_if_exists(&aside)?;
-    utils::remove_if_exists(&with_suffix(&aside, "-wal"))?;
+    for suffix in ["-wal", "-journal"] {
+        utils::remove_if_exists(&with_suffix(&aside, suffix))?;
+    }
     if linked {
         if let Err(e) = std::fs::hard_link(path, &aside) {
             warn!("Unable to keep the damaged library database as {aside:?}: {e}");
@@ -210,7 +219,9 @@ pub(super) fn set_aside(path: &Path, linked: bool) -> std::io::Result<()> {
     } else {
         rename_if_exists(path, &aside)?;
     }
-    rename_if_exists(&wal, &with_suffix(&aside, "-wal"))?;
+    for suffix in ["-wal", "-journal"] {
+        rename_if_exists(&with_suffix(path, suffix), &with_suffix(&aside, suffix))?;
+    }
     utils::remove_if_exists(&with_suffix(path, "-shm"))
 }
 
@@ -295,7 +306,7 @@ fn carry(from: &Connection, to: &Connection) -> rusqlite::Result<Salvage> {
         "covers",
         &["sqlite_autoindex_covers_1"],
         "album_id, path, cover_files",
-        |row| Some((text(row, 1)?, text_or_null(row, 2)?, text_or_null(row, 3)?)),
+        |row| Some((text(row, 1)?, text_or_null(row, 2)?, key_or_null(row, 3)?)),
     )?;
     salvage.covers = insert_all(
         to,
@@ -463,37 +474,52 @@ fn read_rows<T>(
     columns: &str,
     convert: impl Fn(&Row) -> Option<T>,
 ) -> rusqlite::Result<(BTreeMap<i64, T>, Option<usize>)> {
-    let mut rows = BTreeMap::new();
     let (last, count) = bounds(conn, table, indexes)?;
     let Some(last) = last else {
-        return Ok((rows, count));
+        return Ok((BTreeMap::new(), count));
     };
     let sql = format!("SELECT rowid, {columns} FROM {table} WHERE rowid BETWEEN ?1 AND ?2");
     let Some(mut stmt) = tolerated(conn.prepare(&sql))? else {
-        return Ok((rows, count));
+        return Ok((BTreeMap::new(), count));
     };
-    let last = last.min(MAX_ROWID);
+    let rows = read_ranges(last.min(MAX_ROWID), |low, high| {
+        let mut found = stmt.query([low, high])?;
+        let mut read = Vec::new();
+        while let Some(row) = found.next()? {
+            read.push((row.get::<_, i64>(0)?, convert(row)));
+        }
+        Ok(read)
+    })?;
+    Ok((rows, count))
+}
+
+// The rows of rowids 1 to `last`, read a range at a time by `read`, see
+// `read_rows()`. A range that fails as damaged is read again in halves,
+// at most `MAX_SPLITS` times: past that, it's lost whole. A table whose
+// every read fails, as one whose root page is damaged, under an index
+// that gives it a high rowid, would otherwise be read a row at a time,
+// some hundreds of millions of reads, while `OPENING` is held
+fn read_ranges<T>(
+    last: i64,
+    mut read: impl FnMut(i64, i64) -> rusqlite::Result<Vec<(i64, Option<T>)>>,
+) -> rusqlite::Result<BTreeMap<i64, T>> {
+    let mut rows = BTreeMap::new();
     let mut ranges: Vec<(i64, i64)> = (1..=last)
         .step_by(RANGE as usize)
         .map(|low| (low, (low + RANGE - 1).min(last)))
         .collect();
     // Taken from the end
     ranges.reverse();
+    let mut splits = 0;
     while let Some((low, high)) = ranges.pop() {
-        let read = stmt.query([low, high]).and_then(|mut found| {
-            let mut read = Vec::new();
-            while let Some(row) = found.next()? {
-                read.push((row.get::<_, i64>(0)?, convert(row)));
-            }
-            Ok(read)
-        });
-        match read {
+        match read(low, high) {
             Ok(read) => rows.extend(
                 read.into_iter()
                     .filter_map(|(rowid, row)| Some((rowid, row?))),
             ),
             Err(e) if is_damage(&e) => {
-                if low < high {
+                if low < high && splits < MAX_SPLITS {
+                    splits += 1;
                     let middle = low + (high - low) / 2;
                     ranges.push((middle + 1, high));
                     ranges.push((low, middle));
@@ -502,7 +528,7 @@ fn read_rows<T>(
             Err(e) => return Err(e),
         }
     }
-    Ok((rows, count))
+    Ok(rows)
 }
 
 // The highest rowid of a table and how many rows it has, read from the
@@ -606,5 +632,57 @@ fn text_or_null(row: &Row, i: usize) -> Option<Option<String>> {
     match row.get_ref(i).ok()? {
         ValueRef::Null => Some(None),
         _ => text(row, i).map(Some),
+    }
+}
+
+// The same, for the key of an album's cover files, which is empty for an
+// album without any, see `update_covers()`
+fn key_or_null(row: &Row, i: usize) -> Option<Option<String>> {
+    match row.get_ref(i).ok()? {
+        ValueRef::Text(b"") => Some(Some(String::new())),
+        _ => text_or_null(row, i),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A table whose every read fails as damaged is read once a range, and
+    // split at most `MAX_SPLITS` times, rather than a row at a time
+    #[test]
+    fn a_table_whose_reads_all_fail_is_split_a_limited_number_of_times() {
+        let mut reads = 0;
+        let rows = read_ranges::<()>(MAX_ROWID, |_, _| {
+            reads += 1;
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                None,
+            ))
+        })
+        .unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(reads, (MAX_ROWID / RANGE) as usize + 2 * MAX_SPLITS);
+    }
+
+    // The rows of a damaged range are read in halves down to single rows,
+    // so only those that fail are lost
+    #[test]
+    fn only_the_rows_that_fail_are_lost() {
+        let damaged = [3, 700, 701];
+        let rows = read_ranges(1000, |low, high| {
+            if damaged.iter().any(|rowid| (low..=high).contains(rowid)) {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    None,
+                ));
+            }
+            Ok((low..=high).map(|rowid| (rowid, Some(rowid))).collect())
+        })
+        .unwrap();
+        let lost: Vec<i64> = (1..=1000)
+            .filter(|rowid| !rows.contains_key(rowid))
+            .collect();
+        assert_eq!(lost, damaged);
     }
 }
