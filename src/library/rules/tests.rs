@@ -2547,6 +2547,42 @@ fn a_new_file_mid_scan_leaves_a_retagged_album_coming_in() {
     assert_eq!(arrival_names(&after), ["A3"]);
 }
 
+// An album that starts to match comes in whole, even if a new file of it,
+// which comes in by itself, was edited since: matching before the edit
+// doesn't make the album one that was in. Nor does the edit of a new file
+// make its album, which never matched, one that changed
+#[test]
+fn a_retagged_album_comes_in_whole_though_its_new_file_was_edited() {
+    let rows = [Row::new("A", 1).found_by("bach"), Row::new("A", 2)];
+    let a3 = Row::new("A", 3).found_by("bach");
+    let rule = "bach by:whole-album";
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    // A1 was retagged (change 2), then A3 came in (number 3) and was
+    // edited (change 4), matching all along
+    changed(&conn, &rows[0], 2, "all a1");
+    insert(&conn, std::slice::from_ref(&a3));
+    arrived(&conn, &[(&a3.path, 3)]);
+    changed(&conn, &a3, 4, "all a3 bach");
+    // As for an offer of the tracks before A3, which a playlist that
+    // isn't selected takes in later
+    let offer = arrivals_up_to(&mut conn, rule, &id, 1, Some(2));
+    assert_eq!(arrival_names(&offer), ["A1", "A2"]);
+    assert_eq!(
+        arrival_names(&arrivals(&mut conn, rule, &id, 1)),
+        ["A1", "A2", "A3"]
+    );
+
+    let rows = [Row::new("A", 1), Row::new("A", 2)];
+    let mut conn = library(&rows);
+    let id = library_id(&conn);
+    insert(&conn, std::slice::from_ref(&a3));
+    arrived(&conn, &[(&a3.path, 3)]);
+    assert_eq!(arrival_names(&arrivals(&mut conn, rule, &id, 1)), ["A3"]);
+    changed(&conn, &a3, 4, "all a3 bach");
+    assert_eq!(arrival_names(&arrivals(&mut conn, rule, &id, 1)), ["A3"]);
+}
+
 // A new file in a music folder that's away when a run happens, B1, can't
 // come in: the run stops just below it, and so does its number, so that B1,
 // and the file of another folder that came in after it, A2, both come in

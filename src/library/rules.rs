@@ -729,17 +729,23 @@ fn with_changed(
                 .collect();
             // Those of the files that come in later, past `up_to`
             let later = arriving_tracks(conn, up_to, i64::MAX)?;
+            // The tracks of new files, which come in by themselves, now or
+            // later, whatever their changes since say: one edited after it
+            // came in matched before the edit, but it doesn't make its unit
+            // one that was in, nor does the edit make it one that changed
+            let new = |path: &PathBuf| arriving.contains(path) || later.contains(path);
             let was_in = |unit: &UnitPaths| {
-                unit.paths.iter().any(|path| match before.get(path) {
-                    Some(&(_, matched)) => matched,
-                    None => {
-                        !arriving.contains(path) && !later.contains(path) && matching.contains(path)
-                    }
-                })
+                unit.paths
+                    .iter()
+                    .filter(|path| !new(path))
+                    .any(|path| match before.get(path) {
+                        Some(&(_, matched)) => matched,
+                        None => matching.contains(path),
+                    })
             };
             let whole: Vec<PathBuf> = units
                 .iter()
-                .filter(|unit| unit.paths.iter().any(in_window))
+                .filter(|unit| unit.paths.iter().any(|path| !new(path) && in_window(path)))
                 .filter(|unit| !was_in(unit))
                 .flat_map(|unit| unit.paths.iter().filter(|path| !later.contains(*path)))
                 .cloned()
