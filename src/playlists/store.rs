@@ -182,11 +182,12 @@ impl PlaylistStore {
     // a playlist that isn't selected, whose tracks are only in its file,
     // which is read as it is now: in its order from before a shuffle first,
     // as its tracks are put back in that order by their URIs, and for the
-    // queue among its marked tracks, then in its file, then where playback
-    // was in it. A crash in between leaves the file's tracks missing, to be
-    // found again, rather than the order or the marks at the old places
-    // for good. Fails, with nothing changed, if the playlist can't be read
-    // or its order written
+    // queue among its marked tracks, and where playback was in it, then in
+    // its file. A crash in between leaves the file's tracks missing, to be
+    // found again, which moves nothing else twice, rather than the order,
+    // the marks or the point at the old places for good. Fails before the
+    // file is written if the playlist can't be read, or its order or its
+    // marks written
     pub(crate) fn relocate(
         &self,
         name: &str,
@@ -195,17 +196,18 @@ impl PlaylistStore {
         let files = load_in(&self.dir, name).ok_or_else(|| unreadable_error(name))?;
         relocate_unshuffled_in(&self.dir, name, moved)?;
         if name.is_empty() {
-            relocate_picked_in(&self.dir, moved);
+            relocate_picked_in(&self.dir, moved)?;
         }
-        write_in(&self.dir, name, &relocated(files, moved))?;
         self.relocate_point(name, moved);
-        Ok(())
+        write_in(&self.dir, name, &relocated(files, moved))
     }
 
     // The same for the selected playlist, `name`, whose tracks in the queue
     // moved: its file is written from them, `files` and `picks`, as by
-    // `save_queue()`, after its order from before a shuffle. Gives whether
-    // it was saved, or tried to be
+    // `save_queue()`, after its order from before a shuffle and its point,
+    // which are only logged if they fail, as the tracks moved already. A
+    // saved playlist that's gone is left alone. Gives whether it was saved,
+    // or tried to be
     pub(crate) fn relocate_loaded(
         &self,
         name: &str,
@@ -213,14 +215,14 @@ impl PlaylistStore {
         files: &[gio::File],
         picks: Option<&[Pick]>,
     ) -> bool {
+        if !name.is_empty() && !exists_in(&self.dir, name) {
+            return false;
+        }
         if let Err(e) = relocate_unshuffled_in(&self.dir, name, moved) {
             warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
         }
-        let saved = self.save_queue(name, files, picks);
-        if saved {
-            self.relocate_point(name, moved);
-        }
-        saved
+        self.relocate_point(name, moved);
+        self.save_queue(name, files, picks)
     }
 
     fn relocate_point(&self, name: &str, moved: &HashMap<String, gio::File>) {
@@ -337,8 +339,10 @@ impl PlaylistStore {
     // `end_following()`. A saved playlist that's gone isn't written again.
     // Gives what an Undo needs to put it back
     pub(crate) fn empty(&self, name: &str) -> Emptied {
-        let no_picks: &[Pick] = &[];
-        let written = self.save_queue(name, &[], name.is_empty().then_some(no_picks));
+        // The queue's marks go once what it followed ends, see
+        // `end_following()`, not before: a crash in between would leave a
+        // following whose tracks lost theirs
+        let written = self.save_queue(name, &[], None);
         let unshuffled = load_unshuffled_in(&self.dir, name);
         drop_unshuffled_in(&self.dir, name);
         let following = self.end_following(name);
@@ -1064,6 +1068,86 @@ mod tests {
         // One that's gone isn't made again
         assert!(store.relocate("Gone", &moved()).is_err());
         assert!(!exists_in(&store.dir, "Gone"));
+    }
+
+    // A folder that can't be written to, as on a full or read-only drive,
+    // until the guard goes. None where its mode doesn't stop writes, as for
+    // root, who runs the tests in CI's container
+    struct ReadOnly(PathBuf);
+
+    impl ReadOnly {
+        fn new(dir: PathBuf) -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let guard = Self(dir);
+            let probe = guard.0.join("probe");
+            if std::fs::write(&probe, "").is_ok() {
+                let _ = std::fs::remove_file(probe);
+                return None;
+            }
+            Some(guard)
+        }
+    }
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn a_move_that_failed_is_finished_by_the_next() {
+        let store = store();
+        filled(&store, "Mix");
+        let a = files(&["a"])[0].uri().to_string();
+        ResumePoints::update(&store.settings, |points| points.set("Mix", point(&a)));
+
+        // The file can't be written, which leaves its tracks missing
+        let Some(read_only) = ReadOnly::new(store.dir.join("playlists")) else {
+            return;
+        };
+        assert!(store.relocate("Mix", &moved()).is_err());
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["c"]))
+        );
+        assert_eq!(
+            uris(&load_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["a", "b"]))
+        );
+        assert_eq!(
+            resume_point(&store, "Mix").unwrap().uri,
+            files(&["c"])[0].uri().as_str()
+        );
+        drop(read_only);
+
+        // Found again, and moved where it wasn't
+        store.relocate("Mix", &moved()).unwrap();
+        assert_eq!(
+            uris(&load_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["c", "b"]))
+        );
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["c"]))
+        );
+        assert_eq!(
+            resume_point(&store, "Mix").unwrap().uri,
+            files(&["c"])[0].uri().as_str()
+        );
+
+        // The queue's marks that can't be written keep its file as it was
+        filled(&store, "");
+        let read_only = ReadOnly::new(store.dir.join("picked")).unwrap();
+        assert!(store.relocate("", &moved()).is_err());
+        assert_eq!(
+            uris(&load_in(&store.dir, "").unwrap()),
+            uris(&files(&["a", "b"]))
+        );
+        drop(read_only);
+        store.relocate("", &moved()).unwrap();
+        assert_eq!(picks(&store)[0].1, files(&["c"])[0].uri().as_str());
     }
 
     #[test]

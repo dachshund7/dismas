@@ -420,19 +420,22 @@ pub(crate) struct Pick {
 // It's saved with the queue, after most changes to it, which leave the
 // marks as they were, so a file that has them already isn't written again
 fn save_picked_in(dir: &Path, picks: &[Pick]) {
-    let path = picked_path(dir);
-    let saved = if picks.is_empty() {
-        utils::remove_if_exists(&path).map_err(|e| e.to_string())
-    } else {
-        let contents = format_picked(picks);
-        if std::fs::read(&path).is_ok_and(|old| old == contents.as_bytes()) {
-            return;
-        }
-        write_bytes(&path, contents.as_bytes()).map_err(|e| e.to_string())
-    };
-    if let Err(e) = saved {
+    if let Err(e) = try_save_picked_in(dir, picks) {
         warn!("Unable to keep which tracks of the queue its smart playlists picked: {e}");
     }
+}
+
+// The same, giving why the marks couldn't be kept
+fn try_save_picked_in(dir: &Path, picks: &[Pick]) -> Result<(), String> {
+    let path = picked_path(dir);
+    if picks.is_empty() {
+        return utils::remove_if_exists(&path).map_err(|e| e.to_string());
+    }
+    let contents = format_picked(picks);
+    if std::fs::read(&path).is_ok_and(|old| old == contents.as_bytes()) {
+        return Ok(());
+    }
+    write_bytes(&path, contents.as_bytes()).map_err(|e| e.to_string())
 }
 
 // The tracks of the queue that are marked, none when nothing keeps them
@@ -493,15 +496,16 @@ fn rename_picked_in(dir: &Path, name: &str, new_name: &str) {
 }
 
 // The marked tracks that moved keep their marks, see `relocate()`
-fn relocate_picked_in(dir: &Path, moved: &HashMap<String, gio::File>) {
-    let mut picks = load_picked_in(dir);
-    if picks.is_empty() {
-        return;
-    }
+fn relocate_picked_in(dir: &Path, moved: &HashMap<String, gio::File>) -> Result<(), glib::Error> {
+    // A file of marks that can't be read is left as it is, as are its
+    // marks, which can't be moved
+    let Some(mut picks) = read_picked_in(dir).filter(|picks| !picks.is_empty()) else {
+        return Ok(());
+    };
     for pick in &mut picks {
         pick.file = relocated_file(&pick.file, moved);
     }
-    save_picked_in(dir, &picks);
+    try_save_picked_in(dir, &picks).map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e))
 }
 
 // The file of marks, see `picked_dir()`, with a group line before each
@@ -3015,13 +3019,13 @@ mod tests {
     fn marked_tracks_that_moved_keep_their_marks() {
         let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
         // Nothing to move, and no file made
-        relocate_picked_in(&dir, &HashMap::new());
+        relocate_picked_in(&dir, &HashMap::new()).unwrap();
         assert!(!dir.join("picked").exists());
 
         save_picked_in(&dir, &picks(&[("Bach", "a.opus"), ("Händel", "b.opus")]));
         let a = gio::File::for_path("/music/a.opus").uri().to_string();
         let moved = HashMap::from([(a, gio::File::for_path("/music/New/a.opus"))]);
-        relocate_picked_in(&dir, &moved);
+        relocate_picked_in(&dir, &moved).unwrap();
         assert_eq!(
             marked(&load_picked_in(&dir)),
             marked(&picks(&[("Bach", "New/a.opus"), ("Händel", "b.opus")]))
