@@ -175,6 +175,55 @@ impl PlaylistStore {
         was_kept
     }
 
+    // Puts the tracks that moved, by the URIs they had, in their places in
+    // a playlist that isn't selected, whose tracks are only in its file,
+    // which is read as it is now: in its order from before a shuffle first,
+    // as its tracks are put back in that order by their URIs, and for the
+    // queue among its marked tracks, then in its file, then where playback
+    // was in it. A crash in between leaves the file's tracks missing, to be
+    // found again, rather than the order or the marks at the old places
+    // for good. Fails, with nothing changed, if the playlist can't be read
+    // or its order written
+    pub(crate) fn relocate(
+        &self,
+        name: &str,
+        moved: &HashMap<String, gio::File>,
+    ) -> Result<(), glib::Error> {
+        let files = load_in(&self.dir, name).ok_or_else(|| unreadable_error(name))?;
+        relocate_unshuffled_in(&self.dir, name, moved)?;
+        if name.is_empty() {
+            relocate_picked_in(&self.dir, moved);
+        }
+        write_in(&self.dir, name, &relocated(files, moved))?;
+        self.relocate_point(name, moved);
+        Ok(())
+    }
+
+    // The same for the selected playlist, `name`, whose tracks in the queue
+    // moved: its file is written from them, `files` and `picks`, as by
+    // `save_queue()`, after its order from before a shuffle. Gives whether
+    // it was saved, or tried to be
+    pub(crate) fn relocate_loaded(
+        &self,
+        name: &str,
+        moved: &HashMap<String, gio::File>,
+        files: &[gio::File],
+        picks: Option<&[Pick]>,
+    ) -> bool {
+        if let Err(e) = relocate_unshuffled_in(&self.dir, name, moved) {
+            warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
+        }
+        let saved = self.save_queue(name, files, picks);
+        if saved {
+            self.relocate_point(name, moved);
+        }
+        saved
+    }
+
+    fn relocate_point(&self, name: &str, moved: &HashMap<String, gio::File>) {
+        ResumePoints::update(&self.settings, |points| points.relocate(name, moved));
+    }
+
     // Drops what's kept of the saved playlists that are gone, as those
     // deleted outside the app: their points, their orders from before a
     // shuffle, their kept copies' records and what they followed. A listing
@@ -752,6 +801,76 @@ mod tests {
         assert!(store.following("Mix").is_some());
         assert_eq!(kept(&store), ["Mix"]);
         assert_eq!(kept_copies::kept_smart_playlists(&store.settings), ["Bach"]);
+    }
+
+    // `a` moved to `c`, by its URI
+    fn moved() -> HashMap<String, gio::File> {
+        let [a, c] = <[gio::File; 2]>::try_from(files(&["a", "c"])).unwrap();
+        HashMap::from([(a.uri().to_string(), c)])
+    }
+
+    #[test]
+    fn a_playlist_not_selected_has_what_moved_found_in_all_it_keeps() {
+        let store = store();
+        for name in ["", "Mix"] {
+            filled(&store, name);
+            ResumePoints::update(&store.settings, |points| {
+                points.set(name, point(files(&["a"])[0].uri().as_str()));
+            });
+            store.relocate(name, &moved()).unwrap();
+            assert_eq!(
+                uris(&load_in(&store.dir, name).unwrap()),
+                uris(&files(&["c", "b"]))
+            );
+            assert_eq!(
+                uris(&load_unshuffled_in(&store.dir, name).unwrap()),
+                uris(&files(&["c"]))
+            );
+            assert_eq!(
+                resume_point(&store, name).unwrap().uri,
+                files(&["c"])[0].uri().as_str()
+            );
+        }
+        assert_eq!(
+            picks(&store),
+            [("Bach".to_string(), uris(&files(&["c"]))[0].clone())]
+        );
+
+        // One that's gone isn't made again
+        assert!(store.relocate("Gone", &moved()).is_err());
+        assert!(!exists_in(&store.dir, "Gone"));
+    }
+
+    #[test]
+    fn the_selected_playlist_is_saved_from_its_moved_tracks() {
+        let store = store();
+        filled(&store, "Mix");
+        ResumePoints::update(&store.settings, |points| {
+            points.set("Mix", point(files(&["a"])[0].uri().as_str()));
+        });
+        let tracks = files(&["c", "b"]);
+        assert!(store.relocate_loaded("Mix", &moved(), &tracks, None));
+        assert_eq!(uris(&load_in(&store.dir, "Mix").unwrap()), uris(&tracks));
+        assert_eq!(
+            uris(&load_unshuffled_in(&store.dir, "Mix").unwrap()),
+            uris(&files(&["c"]))
+        );
+        assert_eq!(
+            resume_point(&store, "Mix").unwrap().uri,
+            files(&["c"])[0].uri().as_str()
+        );
+
+        // One deleted while the queue loads in its place isn't written
+        // again, nor its point moved
+        ResumePoints::update(&store.settings, |points| {
+            points.set("Gone", point(files(&["a"])[0].uri().as_str()));
+        });
+        assert!(!store.relocate_loaded("Gone", &moved(), &tracks, None));
+        assert!(!exists_in(&store.dir, "Gone"));
+        assert_eq!(
+            resume_point(&store, "Gone").unwrap().uri,
+            files(&["a"])[0].uri().as_str()
+        );
     }
 
     #[test]

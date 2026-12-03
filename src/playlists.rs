@@ -736,37 +736,9 @@ fn index_key(path: &Path) -> Option<(String, String, Option<u32>)> {
     Some((folder, name, number))
 }
 
-// Puts the tracks that moved in their places in a playlist's file, and in
-// its order from before it was shuffled, by the URIs they had; for the
-// queue, among its marked tracks too, which only logs a failure, as the
-// resume points still have to move
-pub(crate) fn relocate(name: &str, moved: &HashMap<String, gio::File>) -> Result<(), glib::Error> {
-    relocate_in(&data_dir(), name, moved)
-}
-
-fn relocate_in(
-    dir: &Path,
-    name: &str,
-    moved: &HashMap<String, gio::File>,
-) -> Result<(), glib::Error> {
-    let files = load_in(dir, name).ok_or_else(|| unreadable_error(name))?;
-    write_in(dir, name, &relocated(files, moved))?;
-    if name.is_empty() {
-        relocate_picked_in(dir, moved);
-    }
-    relocate_unshuffled_in(dir, name, moved)
-}
-
 // Puts the tracks that moved in their places in a playlist's order from
 // before it was shuffled, if it was, as its tracks are put back in that
 // order by their URIs
-pub(crate) fn relocate_unshuffled(
-    name: &str,
-    moved: &HashMap<String, gio::File>,
-) -> Result<(), glib::Error> {
-    relocate_unshuffled_in(&data_dir(), name, moved)
-}
-
 fn relocate_unshuffled_in(
     dir: &Path,
     name: &str,

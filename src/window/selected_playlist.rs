@@ -166,11 +166,31 @@ impl Window {
     // don't come in again; marks removed since go, see `Track::picked_by`
     pub(super) fn store_queue(&self) {
         let name = self.selected_playlist();
-        let picks = name.is_empty().then(|| self.queue_picks());
-        let files = self.player().queue().files();
+        let (files, picks) = self.queue_to_save(&name);
         if self.playlists().save_queue(&name, &files, picks.as_deref()) {
             self.playlist_saved(&name);
         }
+    }
+
+    // The same once tracks of the queue moved, by the URIs they had, see
+    // `PlaylistStore::relocate_loaded()`
+    pub(super) fn store_relocated_queue(
+        &self,
+        moved: &std::collections::HashMap<String, gio::File>,
+    ) {
+        let name = self.selected_playlist();
+        let (files, picks) = self.queue_to_save(&name);
+        let store = self.playlists();
+        if store.relocate_loaded(&name, moved, &files, picks.as_deref()) {
+            self.playlist_saved(&name);
+        }
+    }
+
+    // The queue's files, and for the queue, which of them its smart
+    // playlists put in
+    fn queue_to_save(&self, name: &str) -> (Vec<gio::File>, Option<Vec<playlists::Pick>>) {
+        let picks = name.is_empty().then(|| self.queue_picks());
+        (self.player().queue().files(), picks)
     }
 
     // Keeps which of the tracks of the queue, while it's selected, the

@@ -16,7 +16,7 @@ use std::{
 };
 
 use super::*;
-use crate::{cue_sheet, playlists, resume_point::ResumePoints};
+use crate::{cue_sheet, playlists};
 
 // The files renamed since the last scan, see `Window::find_renamed()`
 struct Renamed {
@@ -50,7 +50,7 @@ impl Window {
                 win,
                 async move {
                     let found = if name == win.selected_playlist() {
-                        Some(win.find_missing_in_queue(&name).await)
+                        Some(win.find_missing_in_queue().await)
                     } else {
                         win.find_missing_in_file(&name).await
                     };
@@ -70,7 +70,7 @@ impl Window {
     // wasn't there are looked for; one that can't be read is there. A file
     // can be back since the queue was read, as when its drive is mounted
     // again: it's read where it is, as the Finder would only find it there
-    async fn find_missing_in_queue(&self, name: &str) -> Found {
+    async fn find_missing_in_queue(&self) -> Found {
         let queue = self.player().queue();
         let missing: Vec<Track> = queue
             .model()
@@ -117,11 +117,7 @@ impl Window {
         // Those back where they were keep their places in the files
         uris.retain(|uri, file| file.uri().as_str() != uri.as_str());
         if !uris.is_empty() {
-            self.store_queue();
-            if let Err(e) = playlists::relocate_unshuffled(name, &uris) {
-                log::warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
-            }
-            ResumePoints::update(&self.imp().settings, |points| points.relocate(name, &uris));
+            self.store_relocated_queue(&uris);
         }
         Found {
             found,
@@ -144,11 +140,10 @@ impl Window {
         if !uris.is_empty() {
             // The load this counts as kept appends and switches out since
             // the file was read, so it's read again as it is now
-            if let Err(e) = playlists::relocate(name, &uris) {
+            if let Err(e) = self.playlists().relocate(name, &uris) {
                 log::warn!("Unable to save the playlist '{name}': {e}");
                 return None;
             }
-            ResumePoints::update(&self.imp().settings, |points| points.relocate(name, &uris));
             self.playlist_saved(name);
             self.shown_playlist_changed(name, &uris).await;
         }
@@ -355,24 +350,17 @@ impl Window {
         if was_selected != selected && !playlists.contains(&was_selected) {
             playlists.push(was_selected);
         }
-        let points = |name: &str, uris: &HashMap<String, gio::File>| {
-            if let Err(e) = playlists::relocate_unshuffled(name, uris) {
-                log::warn!("Unable to save the order of '{name}' from before it was shuffled: {e}");
-            }
-            ResumePoints::update(&self.imp().settings, |points| points.relocate(name, uris));
-            if !name.is_empty() {
-                self.playlist_saved(name);
-            }
-        };
         for name in playlists.iter().filter(|name| **name != selected) {
             if !playlists::exists(name) && !name.is_empty() {
                 continue;
             }
-            if let Err(e) = playlists::relocate(name, &uris) {
+            if let Err(e) = self.playlists().relocate(name, &uris) {
                 log::warn!("Unable to save the playlist '{name}': {e}");
                 continue;
             }
-            points(name, &uris);
+            if !name.is_empty() {
+                self.playlist_saved(name);
+            }
             self.shown_playlist_changed(name, &uris).await;
         }
         let moved_tracks: Vec<(Track, gio::File)> = self
@@ -388,8 +376,7 @@ impl Window {
         if !moved_tracks.is_empty() {
             let (uris, _) = self.update_moved_tracks(moved_tracks).await;
             if !uris.is_empty() {
-                self.store_queue();
-                points(&selected, &uris);
+                self.store_relocated_queue(&uris);
             }
         }
     }
