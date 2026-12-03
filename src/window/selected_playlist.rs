@@ -19,24 +19,14 @@ impl Window {
         if !selected.is_empty() && !playlists::exists(&selected) {
             self.set_selected_playlist("");
         }
-        // Or any other, e.g. outside the app, leaving its point and its
-        // order from before shuffling behind. A listing that failed isn't
-        // one without playlists, and their orders couldn't be made again:
-        // tidying up waits for the next start
-        match playlists::read_names() {
-            Ok(names) => {
-                ResumePoints::update(&self.imp().settings, |points| {
-                    points.retain_playlists(&names);
-                });
-                playlists::retain_unshuffled(&names);
-                self.retain_kept_playlists(&names);
-                self.retain_playlist_followings(&names);
-            }
-            Err(e) => log::warn!("Unable to list the playlists: {e}"),
+        // Or any other, e.g. outside the app, leaving what's kept of it
+        // behind; when they can't be listed, tidying up waits for the next
+        // start
+        if let Err(e) = self.playlists().retain() {
+            log::warn!("Unable to list the playlists: {e}");
         }
-        match rule_files::read_names() {
-            Ok(names) => self.retain_kept_smart_playlists(&names),
-            Err(e) => log::warn!("Unable to list the smart playlists: {e}"),
+        if let Err(e) = self.playlists().retain_smart() {
+            log::warn!("Unable to list the smart playlists: {e}");
         }
         self.update_playlist_labels();
         self.update_playlists_menu();

@@ -175,6 +175,32 @@ impl PlaylistStore {
         was_kept
     }
 
+    // Drops what's kept of the saved playlists that are gone, as those
+    // deleted outside the app: their points, their orders from before a
+    // shuffle, their kept copies' records and what they followed. A listing
+    // that failed isn't one without playlists, and their orders couldn't
+    // be made again: then nothing goes, and the error is given
+    pub(crate) fn retain(&self) -> std::io::Result<()> {
+        let names = sorted_names_in(&self.dir, Kind::Playlist)?;
+        ResumePoints::update(&self.settings, |points| points.retain_playlists(&names));
+        retain_unshuffled_in(&self.dir, &names);
+        kept_copies::update_kept_playlists(&self.settings, |kept| {
+            kept.retain(|name| names.contains(name));
+        });
+        self.update_followings(|followings| followings.retain_playlists(&names));
+        Ok(())
+    }
+
+    // The same for the smart playlists, of which only the record of the
+    // kept copies is kept
+    pub(crate) fn retain_smart(&self) -> std::io::Result<()> {
+        let names = sorted_names_in(&self.dir, Kind::SmartPlaylist)?;
+        kept_copies::update_kept_smart_playlists(&self.settings, |kept| {
+            kept.retain(|name| names.contains(name));
+        });
+        Ok(())
+    }
+
     // A playlist or a smart playlist was renamed: its copy is kept under
     // the new name, if it was, unless that's the name of another kept copy,
     // on drives that ignore case too. Then it's no longer kept, as it can't
@@ -665,6 +691,67 @@ mod tests {
         assert!(!store.stop_keeping("Bach"));
         assert!(store.stop_keeping("Mix"));
         assert!(kept(&store).is_empty());
+    }
+
+    // What's kept of a playlist, `name`, besides its file
+    fn kept_of(store: &PlaylistStore, name: &str) {
+        save_unshuffled_in(&store.dir, name, &files(&["a"])).unwrap();
+        ResumePoints::update(&store.settings, |points| {
+            points.set(name, point("file:///a"));
+        });
+        store.set_following(name, Some(&following("Bach")));
+        if !name.is_empty() {
+            kept_copies::update_kept_playlists(&store.settings, |kept| {
+                kept.push(name.to_string());
+            });
+        }
+    }
+
+    #[test]
+    fn what_playlists_deleted_outside_the_app_left_goes() {
+        let store = store();
+        create_in(&store.dir, "Mix", &[]).unwrap();
+        for name in ["", "Mix", "Gone"] {
+            kept_of(&store, name);
+        }
+        // A smart playlist's file, which only its name matters to here
+        std::fs::write(store.dir.join("playlists/Bach.rule"), "").unwrap();
+        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
+            kept.extend(["Bach".to_string(), "Gone smart".to_string()]);
+        });
+
+        store.retain().unwrap();
+        for name in ["", "Mix"] {
+            assert!(is_shuffled_in(&store.dir, name));
+            assert!(resume_point(&store, name).is_some());
+            assert!(store.following(name).is_some());
+        }
+        assert!(!is_shuffled_in(&store.dir, "Gone"));
+        assert_eq!(resume_point(&store, "Gone"), None);
+        assert_eq!(store.following("Gone"), None);
+        assert_eq!(kept(&store), ["Mix"]);
+
+        store.retain_smart().unwrap();
+        assert_eq!(kept_copies::kept_smart_playlists(&store.settings), ["Bach"]);
+    }
+
+    #[test]
+    fn nothing_goes_when_the_playlists_cannot_be_listed() {
+        let store = store();
+        kept_of(&store, "Mix");
+        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
+            kept.push("Bach".to_string());
+        });
+        // Not a folder, which fails the listing
+        std::fs::write(store.dir.join("playlists"), "").unwrap();
+
+        assert!(store.retain().is_err());
+        assert!(store.retain_smart().is_err());
+        assert!(is_shuffled_in(&store.dir, "Mix"));
+        assert!(resume_point(&store, "Mix").is_some());
+        assert!(store.following("Mix").is_some());
+        assert_eq!(kept(&store), ["Mix"]);
+        assert_eq!(kept_copies::kept_smart_playlists(&store.settings), ["Bach"]);
     }
 
     #[test]

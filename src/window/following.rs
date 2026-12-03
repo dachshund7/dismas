@@ -204,11 +204,6 @@ impl Window {
         }
     }
 
-    pub(super) fn retain_playlist_followings(&self, names: &[String]) {
-        self.playlists()
-            .update_followings(|followings| followings.retain_playlists(names));
-    }
-
     // Keeps what the queue follows, see `PlaylistStore::set_following()`
     pub(super) fn set_following(&self, following: Option<&Following>) {
         self.playlists().set_following("", following);

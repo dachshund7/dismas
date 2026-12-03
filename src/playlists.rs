@@ -167,7 +167,7 @@ pub(crate) fn unreadable_error(name: &str) -> glib::Error {
 
 // The names of the saved playlists, in alphabetical order, to show them;
 // none when they can't be listed, which is logged. What tidies up after the
-// playlists that are gone goes by `read_names()` instead
+// playlists that are gone goes by `PlaylistStore::retain()` instead
 pub(crate) fn names() -> Vec<String> {
     read_names().unwrap_or_else(|e| {
         warn!("Unable to list the playlists: {e}");
@@ -385,10 +385,6 @@ fn copy_unshuffled_in(dir: &Path, name: &str, new_name: &str) {
 
 // Drops the orders of playlists that are gone, e.g. removed outside the
 // app; the queue is always there
-pub(crate) fn retain_unshuffled(names: &[String]) {
-    retain_unshuffled_in(&data_dir(), names);
-}
-
 fn retain_unshuffled_in(dir: &Path, names: &[String]) {
     let unshuffled_dir = unshuffled_dir(dir);
     let orders = match names_in(&unshuffled_dir.join("playlists"), Kind::Playlist) {

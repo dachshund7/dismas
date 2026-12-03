@@ -233,13 +233,6 @@ pub(crate) struct Listed {
     pub(crate) rule: Result<SmartRule, LoadError>,
 }
 
-// The names of the smart playlists made by the user, in alphabetical
-// order, or why they couldn't be listed, which isn't a listing without
-// them, for what tidies up after those that are gone
-pub(crate) fn read_names() -> std::io::Result<Vec<String>> {
-    playlists::sorted_names_in(&playlists::data_dir(), Kind::SmartPlaylist)
-}
-
 // The smart playlists made by the user, in alphabetical order, with those
 // whose file can't be used, so that they can be deleted
 pub(crate) fn list() -> Vec<Listed> {

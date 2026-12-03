@@ -341,7 +341,7 @@ impl Window {
     // A playlist kept whose file is there is written as one, even if its
     // name is also among the smart playlists kept: a smart playlist deleted
     // outside the app leaves its name there until the next start, see
-    // `retain_kept_smart_playlists()`, and its copy would never be written
+    // `PlaylistStore::retain_smart()`, and its copy would never be written
     fn send_write(&self, name: &str, force: bool, first: bool) {
         let kept_playlist = copies::kept_playlists(&self.imp().settings)
             .iter()
@@ -472,21 +472,6 @@ impl Window {
         if let Some(writer) = kept.writer.get() {
             writer.flush();
         }
-    }
-
-    // The playlists removed outside the app have no copies kept
-    pub(super) fn retain_kept_playlists(&self, names: &[String]) {
-        copies::update_kept_playlists(&self.imp().settings, |kept| {
-            kept.retain(|name| names.contains(name));
-        });
-    }
-
-    // Nor the smart playlists removed outside the app; `names` are those
-    // there, see `rule_files::read_names()`
-    pub(super) fn retain_kept_smart_playlists(&self, names: &[String]) {
-        copies::update_kept_smart_playlists(&self.imp().settings, |kept| {
-            kept.retain(|name| names.contains(name));
-        });
     }
 
     // A playlist or a smart playlist was renamed, and the store renamed
