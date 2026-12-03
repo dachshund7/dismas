@@ -581,16 +581,7 @@ impl Window {
                 }
             }
         }
-        let add = |kept: &mut Vec<String>| {
-            if !kept.iter().any(|kept| kept == name) {
-                kept.push(name.to_string());
-            }
-        };
-        if smart {
-            copies::update_kept_smart_playlists(settings, add);
-        } else {
-            copies::update_kept_playlists(settings, add);
-        }
+        self.playlists().keep_copy(name, smart);
         self.send_write(name, false, true);
     }
 

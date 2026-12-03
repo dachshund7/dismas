@@ -224,6 +224,37 @@ impl PlaylistStore {
         ResumePoints::update(&self.settings, |points| points.relocate(name, moved));
     }
 
+    // Keeps the copy of a playlist, or of a smart playlist, `smart`, in
+    // the export folder, from then on
+    pub(crate) fn keep_copy(&self, name: &str, smart: bool) {
+        let add = |kept: &mut Vec<String>| {
+            if !kept.iter().any(|kept| kept == name) {
+                kept.push(name.to_string());
+            }
+        };
+        if smart {
+            kept_copies::update_kept_smart_playlists(&self.settings, add);
+        } else {
+            kept_copies::update_kept_playlists(&self.settings, add);
+        }
+    }
+
+    // Stop Keeping Copies, in Preferences: no copy is kept from then on, of
+    // the playlists or of the smart playlists, and the export folder goes
+    // after them, as otherwise the next one chosen would get their copies
+    // without being asked. Gives whether some were kept
+    pub(crate) fn stop_keeping_all(&self) -> bool {
+        let mut was_kept = false;
+        let mut clear = |kept: &mut Vec<String>| {
+            was_kept |= !kept.is_empty();
+            kept.clear();
+        };
+        kept_copies::update_kept_playlists(&self.settings, &mut clear);
+        kept_copies::update_kept_smart_playlists(&self.settings, &mut clear);
+        kept_copies::store_export_folder(&self.settings, None);
+        was_kept
+    }
+
     // Drops what's kept of the saved playlists that are gone, as those
     // deleted outside the app: their points, their orders from before a
     // shuffle, their kept copies' records and what they followed. A listing
@@ -956,6 +987,27 @@ mod tests {
         assert!(store.dir.join("playlists/Bach.rule").exists());
         assert_eq!(store.following(""), Some(following("Bach")));
         assert_eq!(picks(&store)[0].0, "Bach");
+    }
+
+    // Stop Keeping Copies forgets the smart playlists kept too, or the
+    // next export folder chosen would get their copies unasked
+    #[test]
+    fn stop_keeping_copies_forgets_both_kinds() {
+        let store = store();
+        let folder = crate::library::MusicFolder::new(PathBuf::from("/nonexistent/export"));
+        kept_copies::store_export_folder(&store.settings, Some(&folder));
+        store.keep_copy("Bach", true);
+        store.keep_copy("Bach", true);
+        assert_eq!(kept_copies::kept_smart_playlists(&store.settings), ["Bach"]);
+        assert!(kept(&store).is_empty());
+        store.keep_copy("Mix", false);
+        assert_eq!(kept(&store), ["Mix"]);
+
+        assert!(store.stop_keeping_all());
+        assert!(kept_copies::export_folder(&store.settings).is_none());
+        assert!(kept(&store).is_empty());
+        assert!(kept_copies::kept_smart_playlists(&store.settings).is_empty());
+        assert!(!store.stop_keeping_all());
     }
 
     #[test]

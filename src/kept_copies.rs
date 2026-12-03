@@ -121,6 +121,7 @@ pub(crate) fn kept_smart_playlists(settings: &gio::Settings) -> Vec<String> {
     settings.get::<Vec<String>>("kept-smart-playlists")
 }
 
+// Only the playlist store changes them, see `PlaylistStore::keep_copy()`
 pub(crate) fn update_kept_smart_playlists(
     settings: &gio::Settings,
     change: impl FnOnce(&mut Vec<String>),
@@ -128,20 +129,8 @@ pub(crate) fn update_kept_smart_playlists(
     update_names(settings, "kept-smart-playlists", change);
 }
 
-// Stop Keeping Copies, in Preferences: no copy is kept from then on, of
-// the playlists or of the smart playlists, as otherwise the next export
-// folder chosen would get theirs without being asked. Returns whether
-// some were kept
-pub(crate) fn stop_keeping_copies(settings: &gio::Settings) -> bool {
-    let kept = !kept_playlists(settings).is_empty() || !kept_smart_playlists(settings).is_empty();
-    update_kept_playlists(settings, Vec::clear);
-    update_kept_smart_playlists(settings, Vec::clear);
-    store_export_folder(settings, None);
-    kept
-}
-
 // Changes which playlists' copies are kept, and stores them if they
-// changed
+// changed; only the playlist store does, as for the smart playlists
 pub(crate) fn update_kept_playlists(
     settings: &gio::Settings,
     change: impl FnOnce(&mut Vec<String>),
@@ -929,21 +918,6 @@ mod tests {
             Outcome::Conflict
         );
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    // Stop Keeping Copies forgets the smart playlists kept too, or the
-    // next export folder chosen would get their copies unasked
-    #[test]
-    fn stop_keeping_copies_forgets_both_kinds() {
-        let settings = utils::test_settings();
-        let folder = MusicFolder::new(PathBuf::from("/nonexistent/export"));
-        store_export_folder(&settings, Some(&folder));
-        update_kept_smart_playlists(&settings, |kept| kept.push("Bach".into()));
-        assert!(stop_keeping_copies(&settings));
-        assert!(export_folder(&settings).is_none());
-        assert!(kept_playlists(&settings).is_empty());
-        assert!(kept_smart_playlists(&settings).is_empty());
-        assert!(!stop_keeping_copies(&settings));
     }
 
     #[test]
