@@ -93,6 +93,30 @@ impl AlbumCover {
     pub(crate) fn uuid(&self) -> &str {
         &self.uuid
     }
+
+    // Whether the album has a cover, once it's read
+    pub(crate) fn known(&self) -> Option<bool> {
+        self.slot.get().map(Option::is_some)
+    }
+
+    // Whether it's the same slot, which a cover forgotten and read again
+    // isn't, though it has the same key
+    pub(crate) fn same(&self, other: &AlbumCover) -> bool {
+        Arc::ptr_eq(&self.slot, &other.slot)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unread(uuid: &str) -> Self {
+        Self {
+            slot: CoverSlot::default(),
+            uuid: uuid.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_read(&self, art: Option<CoverArt>) {
+        let _ = self.slot.set(art);
+    }
 }
 
 // The covers are shared by the tracks of an album, which are loaded in
