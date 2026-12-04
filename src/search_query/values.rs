@@ -818,6 +818,11 @@ mod tests {
         assert!(test("TWV 55:D15").matches(&suite));
         assert!(test("twv55:d").matches(&suite));
         assert!(!test("TWV 55:D1").matches(&suite));
+        // C is a key, not a numeral
+        let in_c = kept("Ouverture-Suite, TWV 55:C6");
+        assert!(test("twv55:c").matches(&in_c));
+        assert!(test("TWV 55:C").matches(&in_c));
+        assert!(!test("twv55:cis").matches(&in_c));
         assert!(catalogue(Op::Contains, "nothing", None).is_err());
         assert_eq!(
             catalogue(Op::Contains, "bwv1051..1046", None),

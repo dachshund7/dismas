@@ -124,7 +124,7 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
         if cut && after + 1 >= words.len() {
             continue;
         }
-        let mut order = number_order(number);
+        let mut order = number_order(number, ROMAN_CATALOGUES.contains(&found));
         // A number in a set, as in "op. 2 no. 4", unless the name of a part
         // follows a colon, as in "op. 90, D. 899: No. 1"
         if !number.ends_with(':')
@@ -132,7 +132,7 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
             && NUMBER_IN_SET.contains(&no.trim_end_matches('.').to_lowercase().as_str())
             && set_number.starts_with(|c: char| c.is_ascii_digit())
         {
-            order.extend(number_order(set_number));
+            order.extend(number_order(set_number, false));
         }
         numbers.push(CatalogueNumber {
             catalogue: found,
@@ -174,8 +174,11 @@ fn roman_in_capitals(text: &str) -> String {
 // Hoboken's group "XXVIa". The letter of a key before the digits, as in
 // Telemann's "TWV 55:D15" or Haydn's "Hob. XVI:G1", is a part of its own,
 // so that the works in a key go by their numbers, D2 before D15. Its case
-// is lost, as in the search, though Telemann's tells D major from D minor
-fn number_order(number: &str) -> Vec<(u32, String)> {
+// is lost, as in the search, though Telemann's tells D major from D minor.
+// Only the first part of a catalogue with groups, `roman`, is read as a
+// numeral: elsewhere, a key's C is C, not 100, as in a search for the
+// works in C, "TWV 55:C", or in C sharp, "TWV 55:Cis"
+fn number_order(number: &str, roman: bool) -> Vec<(u32, String)> {
     let number = number.trim_end_matches(['.', ':']);
     let number = number.split('/').next().unwrap_or(number);
     let mut order = Vec::new();
@@ -183,7 +186,10 @@ fn number_order(number: &str) -> Vec<(u32, String)> {
         let letters = part.chars().take_while(char::is_ascii_alphabetic).count();
         if part.starts_with(|c: char| c.is_ascii_digit()) {
             order.push(digits_and_rest(part));
-        } else if let Some(group) = roman_group(part) {
+        } else if let Some(group) = (roman && order.is_empty())
+            .then(|| roman_group(part))
+            .flatten()
+        {
             order.push(group);
         } else if letters <= 3 && part[letters..].starts_with(|c: char| c.is_ascii_digit()) {
             order.push((0, part[..letters].to_lowercase()));
@@ -424,5 +430,24 @@ mod tests {
         assert!(order("TWV 55:d3") < order("TWV 55:D15"));
         assert!(order("TWV 55:B10") < order("TWV 55:C3"));
         assert!(order("TWV 42:F9") < order("TWV 42:F14"));
+    }
+
+    // A key's C is no numeral, alone or with its accidental, as in a search
+    // for the works in a key; only the groups of Hoboken's catalogue and of
+    // Janáček's are numerals
+    #[test]
+    fn the_letter_of_a_key_is_no_numeral() {
+        let order = |name| catalogue_numbers(name).remove(0).order;
+        let parts = |parts: &[(u32, &str)]| {
+            (parts.iter())
+                .map(|(value, rest)| (*value, rest.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order("TWV 55:C"), parts(&[(55, ""), (0, "c")]));
+        assert_eq!(order("twv55:c"), parts(&[(55, ""), (0, "c")]));
+        assert_eq!(order("TWV 55:Cis"), parts(&[(55, ""), (0, "cis")]));
+        assert_eq!(order("TWV 55:C6"), parts(&[(55, ""), (0, "c"), (6, "")]));
+        assert_eq!(order("Hob. XVI:C1"), parts(&[(16, ""), (0, "c"), (1, "")]));
+        assert_eq!(order("Hob. Ic:1"), parts(&[(1, "c"), (1, "")]));
     }
 }
