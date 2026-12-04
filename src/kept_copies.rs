@@ -507,11 +507,29 @@ impl Records {
         self.changed |= self.copies.remove(name).is_some();
     }
 
-    // The record of a copy in this folder, which the records then forget
-    fn take(&mut self, name: &str, config: &CopyConfig) -> Option<Record> {
-        self.get(name, config)?;
+    // The record of a copy, in whichever folder it was written to, which
+    // the records then forget
+    fn take(&mut self, name: &str) -> Option<Record> {
+        let record = self.copies.remove(name)?;
         self.changed = true;
-        self.copies.remove(name)
+        Some(record)
+    }
+
+    // A copy that goes with its playlist, renamed or deleted, while it's
+    // in another folder than the one chosen, or one that can't be reached:
+    // it's removed once that folder is chosen and can be, see
+    // `remove_pending()`, before anything is written there. Its record
+    // would otherwise stay, and make a copy of a new playlist of the name
+    // that's written there later replace it, or one that's written
+    // elsewhere first take it for another program's. Gives the record of
+    // one that can go now
+    fn take_here(&mut self, name: &str, config: &CopyConfig) -> Option<Record> {
+        let record = self.take(name)?;
+        if record.folder != config.uri() || !config.folder.path.is_dir() {
+            self.remove_later(name, record);
+            return None;
+        }
+        Some(record)
     }
 
     // Whether the copy in this folder was written from the playlist's
@@ -674,13 +692,9 @@ fn write_text(
 // If the folder can't be reached, the copy is removed once it can be, and
 // the playlist is written under its new name then
 fn rename_copy(name: &str, new_name: &str, config: &CopyConfig, records: &mut Records) {
-    let Some(record) = records.take(name, config) else {
+    let Some(record) = records.take_here(name, config) else {
         return;
     };
-    if !config.folder.path.is_dir() {
-        records.remove_later(name, record);
-        return;
-    }
     let path = config.copy_path(name);
     let new_path = config.copy_path(new_name);
     if new_path.exists() {
@@ -702,13 +716,9 @@ fn rename_copy(name: &str, new_name: &str, config: &CopyConfig, records: &mut Re
 // folders and USB sticks often have no trash, or one that phones then sync.
 // Returns whether it went; it goes later if the folder can't be reached
 fn remove_copy(name: &str, config: &CopyConfig, records: &mut Records) -> bool {
-    let Some(record) = records.take(name, config) else {
+    let Some(record) = records.take_here(name, config) else {
         return false;
     };
-    if !config.folder.path.is_dir() {
-        records.remove_later(name, record);
-        return false;
-    }
     remove_file_of(name, &record, config)
 }
 
@@ -1138,6 +1148,66 @@ mod tests {
             Outcome::Conflict
         );
         assert!(copy.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // As when the export folder is changed to one that's away, and the
+    // playlist deleted, then the first one chosen again, where a playlist
+    // of the name is kept since: its copy isn't the old one's, which goes
+    // before it's written
+    #[test]
+    fn a_copy_deleted_while_another_folder_is_chosen_goes_once_its_own_is() {
+        let (dir, mut config, copy) = folder();
+        let mut records = Records::default();
+        let files = [gio::File::for_path(dir.join("a.flac"))];
+        let other = [gio::File::for_path(dir.join("b.flac"))];
+        write_text("Mix", &files, None, &config, &mut records, false);
+        let first = config.folder.path.clone();
+        config.folder.path = dir.join("Away");
+        assert!(!remove_copy("Mix", &config, &mut records));
+        assert!(records.copies.is_empty());
+        config.folder.path = first.clone();
+        // As the thread does before each job
+        remove_pending(&config, &mut records);
+        assert!(!copy.exists());
+        assert_eq!(
+            write_text("Mix", &other, None, &config, &mut records, false),
+            Outcome::Written
+        );
+
+        // Nor is a copy of the new playlist written to the other folder
+        // in the meantime
+        config.folder.path = dir.join("Other");
+        std::fs::create_dir(&config.folder.path).unwrap();
+        assert!(!remove_copy("Mix", &config, &mut records));
+        assert_eq!(
+            write_text("Mix", &files, None, &config, &mut records, false),
+            Outcome::Written
+        );
+        config.folder.path = first;
+        remove_pending(&config, &mut records);
+        assert!(!copy.exists());
+        assert_eq!(
+            write_text("Mix", &other, None, &config, &mut records, false),
+            Outcome::Written
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The same for a rename, whose copy is written under the new name in
+    // the folder chosen
+    #[test]
+    fn a_copy_renamed_while_another_folder_is_chosen_goes_once_its_own_is() {
+        let (dir, mut config, copy) = folder();
+        let mut records = Records::default();
+        written(&copy, "#EXTM3U\na.flac\n", &config, &mut records);
+        let first = config.folder.path.clone();
+        config.folder.path = dir.join("Away");
+        rename_copy("Mix", "Trip", &config, &mut records);
+        assert!(records.copies.is_empty());
+        config.folder.path = first;
+        remove_pending(&config, &mut records);
+        assert!(!copy.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
