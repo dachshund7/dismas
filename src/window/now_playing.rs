@@ -112,11 +112,12 @@ impl Window {
                     Some(uuid) => track.and_then(|t| t.cover_uuid()).as_ref() == Some(uuid),
                     None => track.map(|t| t.uri()) == Some(uri),
                 };
-                if let Some(uuid) = uuid {
-                    win.imp().full_cover.replace(Some((uuid, cover.clone())));
-                }
+                // Nor is it kept then, in place of the one shown since
                 if !same {
                     return;
+                }
+                if let Some(uuid) = uuid {
+                    win.imp().full_cover.replace(Some((uuid, cover.clone())));
                 }
 
                 win.imp()
