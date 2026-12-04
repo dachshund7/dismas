@@ -135,7 +135,8 @@ impl DateSpan {
     // The span `text` writes, each end read as `TagDate::parse` reads a
     // date: an end that can't be read is the other one, as in "1791/", and
     // ends the wrong way round are put the right way. None if neither end
-    // can be read
+    // can be read. The search reads the tags' dates with it too, see
+    // `search_query::tagged_span()`, so that it finds the dates shown
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let (start, end) = match text.split_once('/') {
             Some((start, end)) => (TagDate::parse(start), TagDate::parse(end)),

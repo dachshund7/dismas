@@ -16,7 +16,7 @@ use super::{Field, Kind, Op, ProblemKind, Test};
 use crate::{
     audio::normalize_search_text,
     catalogue,
-    tag_date::{TagDate, days_in},
+    tag_date::{DateSpan, TagDate, days_in},
 };
 
 // Numbers between two bounds, both included; a missing one is open
@@ -426,16 +426,17 @@ fn span_in(date: TagDate, zone: &glib::TimeZone) -> Option<(i64, i64)> {
 }
 
 // The times a date in the tags covers, e.g. "1986", "1986-11-04", or a
-// span, "1937-11-08/1938-03-08". It's read as `TagDate` reads it, so that a
-// date written loosely, "1986-11-4", or with parts a ripper didn't know,
-// "1986-00-00", still covers what it can, and a time of day is ignored
+// span, "1937-11-08/1938-03-08". It's read as `DateSpan` reads it, as the
+// Works page shows it, so that a search finds the dates it shows: a date
+// written loosely, "1986-11-4", or with parts a ripper didn't know,
+// "1986-00-00", still covers what it can, a time of day is ignored, an end
+// that can't be read is the other one, as in "?/1791", and ends the wrong
+// way round are put the right way. An end GLib has no time for, as the
+// year 9999 has no next one, is the start's
 pub(crate) fn tagged_span(value: &str) -> Option<(i64, i64)> {
-    let covers = |s: &str| span(TagDate::parse(s)?);
-    let (start, end) = covers(value)?;
-    let end = value
-        .split_once('/')
-        .and_then(|(_, last)| covers(last))
-        .map_or(end, |(_, last_end)| last_end);
+    let dates = DateSpan::parse(value)?;
+    let (start, end) = span(dates.start)?;
+    let end = span(dates.end).map_or(end, |(_, last_end)| last_end);
     Some((start, end))
 }
 
@@ -758,6 +759,31 @@ mod tests {
         assert_eq!(tagged_span("1986-11-04t10:00:00"), period("1986-11-04"));
         assert_eq!(tagged_span("1986"), period("1986"));
         assert!(tagged_span("unknown").is_none());
+        assert!(tagged_span("?/?").is_none());
+    }
+
+    // A span is read as the Works page shows it, see `DateSpan::parse()`,
+    // so that a search finds the dates it shows
+    #[test]
+    fn tagged_spans_are_read_as_they_are_shown() {
+        let years = |first, last| {
+            let (start, _) = period(first).unwrap();
+            let (_, end) = period(last).unwrap();
+            Some((start, end))
+        };
+        // An end that can't be read is the other one
+        assert_eq!(tagged_span("?/1791"), years("1791", "1791"));
+        assert_eq!(tagged_span("1791/?"), years("1791", "1791"));
+        // Ends the wrong way round are put the right way
+        assert_eq!(tagged_span("1800/1791"), years("1791", "1800"));
+        assert_eq!(
+            tagged_span("1938-03-08/1937-11-08"),
+            tagged_span("1937-11-08/1938-03-08")
+        );
+        // A year GLib has no next one of ends where the start does
+        assert_eq!(tagged_span("1791/9999"), years("1791", "1791"));
+        assert_eq!(tagged_span("9999/1791"), years("1791", "1791"));
+        assert!(tagged_span("9999").is_none());
     }
 
     #[test]

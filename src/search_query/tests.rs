@@ -218,6 +218,20 @@ fn text_fields_contain_or_equal() {
     assert!(query.has_errors());
 }
 
+// A date finds what the Works page shows of the span, see
+// `DateSpan::parse()`: "1791/1800" for one written the wrong way round,
+// and "1791" for one with an end that can't be read
+#[test]
+fn spans_find_the_dates_shown() {
+    let reversed = track("", "cp\t1800/1791\n");
+    assert!(finds("composed:1795", &reversed));
+    assert!(finds("composed:1791", &reversed));
+    assert!(!finds("composed:1801", &reversed));
+    let half = track("", "cp\t?/1791\n");
+    assert!(finds("composed:1791", &half));
+    assert!(!finds("composed:1792", &half));
+}
+
 #[test]
 fn not_equal_is_minus_equal() {
     let without = track("", "yr\t1985\n");
