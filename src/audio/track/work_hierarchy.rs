@@ -244,6 +244,11 @@ struct HierarchyWork {
     // plugin; null when it didn't look them up
     #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
     aliases: Option<Vec<String>>,
+    // Its keys, in English whatever the language of its title, e.g. "B
+    // minor" for "Ouvertüre nach französischer Art h-Moll, BWV 831", from
+    // version 0.7 of the plugin; null when it didn't look them up
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
+    keys: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -625,6 +630,22 @@ impl WorkHierarchy {
             .collect()
     }
 
+    // The keys of the works a track performs and of the works they're part
+    // of, e.g. "B minor", so that a search finds a work in a key whatever
+    // its title calls it, as "h-Moll", and a movement in another key than
+    // its work's by either
+    pub(super) fn keys(&self) -> Vec<String> {
+        self.segments
+            .iter()
+            .flat_map(|segment| &segment.path)
+            .flat_map(|work| work.keys.iter().flatten())
+            .filter(|key| !key.trim().is_empty())
+            .unique()
+            .take(credits::MAX_CREDITS)
+            .cloned()
+            .collect()
+    }
+
     // How MusicBrainz links the recording to the works, e.g. "live" for a
     // live performance, or "partial" for a recording of part of one
     pub(super) fn performance_attributes(&self) -> Vec<String> {
@@ -999,6 +1020,28 @@ mod tests {
         assert_eq!(
             movement_of(&json).as_deref(),
             Some("Acte I: 8. Air « Prendre le dessin d’un bijou » (Gerald)")
+        );
+    }
+
+    // The keys of every level, once each, in English whatever the title
+    // calls them
+    #[test]
+    fn keys_are_those_of_the_work_and_its_parts() {
+        let json = serde_json::json!({ "version": 1, "segments": [
+            { "path": [
+                { "id": "bwv831", "keys": ["B minor"] },
+                { "id": "v", "keys": [] },
+            ] },
+            { "path": [
+                { "id": "bwv831", "keys": ["B minor"] },
+                { "id": "vi", "keys": ["D major", " "] },
+            ] },
+            // Not looked up
+            { "path": [{ "id": "w", "keys": null }, { "id": "x" }] },
+        ] });
+        assert_eq!(
+            parse(&json.to_string()).unwrap().keys(),
+            ["B minor", "D major"]
         );
     }
 

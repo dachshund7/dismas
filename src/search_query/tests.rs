@@ -45,7 +45,7 @@ fn finds(query: &str, candidate: &Candidate) -> bool {
 }
 
 const BACH: &str = "co\tjohann sebastian bach\nco\tbach, johann sebastian\nyr\t1985\n\
-                    pf\treinhard goebel (violin)\nfm\tcantata\nca\tbwv 1047\nln\t301\n\
+                    pf\treinhard goebel (violin)\nfm\tcantata\nky\tb minor\nca\tbwv 1047\nln\t301\n\
                     re\t1986-11\nis\tlive\nge\tbaroque\n";
 
 #[test]
@@ -207,6 +207,8 @@ fn text_fields_contain_or_equal() {
     assert!(finds("performer:\"goebel (violin)\"", &candidate));
     assert!(!finds("performer:=reinhard", &candidate));
     assert!(finds("form:cantata genre:baroque", &candidate));
+    assert!(finds("key:\"b minor\"", &candidate));
+    assert!(!finds("key:\"b-flat minor\"", &candidate));
     let query = search("title:<b");
     assert_eq!(kinds(&query), [ProblemKind::CantCompare(Field::Title)]);
     assert!(query.has_errors());

@@ -101,6 +101,10 @@ All notable changes to this project will be documented in this file.
 - plays@-26w: counts the plays of the last 26 weeks, or of another time
   back from now up to a year, such as plays@-1m:>=3, and sort:-plays@-26w
   and pick:-plays@-26w order the tracks by them
+- key: finds works by their key, as key:"b minor", and so does a plain
+  search, in English whatever the title calls it: "B minor" finds
+  Bach's "Messe h-Moll". A movement is found by its own key and by its
+  work's. This needs version 0.7 of the Work Hierarchy plugin
 
 ### Changed
 

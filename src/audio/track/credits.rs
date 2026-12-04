@@ -152,6 +152,9 @@ pub(crate) struct TrackCredits {
     // The MusicBrainz types of the works, from the "Work Hierarchy" plugin,
     // see `WorkHierarchy::forms()`
     pub(crate) work_forms: Vec<String>,
+    // The keys of the works, e.g. "B minor", from the "Work Hierarchy"
+    // plugin, see `WorkHierarchy::keys()`
+    pub(crate) work_keys: Vec<String>,
     // How MusicBrainz links the recording to its works, e.g. "live", from
     // the "Work Hierarchy" plugin
     pub(crate) performance_attributes: Vec<String>,
@@ -280,6 +283,7 @@ impl TrackCredits {
         if let Some(hierarchy) = &hierarchy {
             credits.work_names = hierarchy.search_names();
             credits.work_forms = hierarchy.forms();
+            credits.work_keys = hierarchy.keys();
             credits.performance_attributes = hierarchy.performance_attributes();
         }
         // The hierarchy has the numbers of every level, so the movement
@@ -352,6 +356,7 @@ impl TrackCredits {
             movement_order,
             work_names: Vec::new(),
             work_forms: Vec::new(),
+            work_keys: Vec::new(),
             performance_attributes: Vec::new(),
             movement,
             movement_number,

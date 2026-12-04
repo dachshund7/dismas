@@ -66,6 +66,8 @@ pub(crate) enum FieldCode {
     Collection,
     // The MusicBrainz types of the work and of its parts, e.g. "cantata"
     Form,
+    // The keys of the work and of its parts, e.g. "b minor"
+    Key,
     // A catalogue number of the work, e.g. "bwv 1047", see
     // `CatalogueNumber::search_text()`
     Catalogue,
@@ -100,7 +102,7 @@ pub(crate) enum FieldCode {
 impl FieldCode {
     // The search syntax will need these to read the lines back
     #[cfg(test)]
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::Title,
         Self::Artist,
         Self::AlbumArtist,
@@ -117,6 +119,7 @@ impl FieldCode {
         Self::Movement,
         Self::Collection,
         Self::Form,
+        Self::Key,
         Self::Catalogue,
         Self::Genre,
         Self::Grouping,
@@ -158,6 +161,7 @@ impl FieldCode {
             Self::Movement => "mv",
             Self::Collection => "cl",
             Self::Form => "fm",
+            Self::Key => "ky",
             Self::Catalogue => "ca",
             Self::Genre => "ge",
             Self::Grouping => "gr",
@@ -366,6 +370,7 @@ impl FieldParts<'_> {
         lines.push(FieldCode::Movement, credits.movement.as_deref());
         lines.push(FieldCode::Collection, credits.work_collection.as_deref());
         lines.extend(FieldCode::Form, &credits.work_forms);
+        lines.extend(FieldCode::Key, &credits.work_keys);
         for number in catalogue_numbers(credits, self.title) {
             lines.push_string(FieldCode::Catalogue, &number.search_text());
         }
@@ -513,7 +518,10 @@ mod tests {
         for field in FieldCode::ALL {
             assert_eq!(FieldCode::from_code(field.code()), Some(field));
         }
-        assert_eq!(FieldCode::ALL.iter().map(|f| f.code()).unique().count(), 37);
+        assert_eq!(
+            FieldCode::ALL.iter().map(|f| f.code()).unique().count(),
+            FieldCode::ALL.len()
+        );
     }
 
     #[test]

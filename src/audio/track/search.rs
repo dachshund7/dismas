@@ -134,11 +134,16 @@ pub(crate) fn search_key(
 }
 
 // The text of the tags of a track that searching looks into: the text of
-// its tags, and the names of the works the "Work Hierarchy" plugin gives,
-// which lofty leaves out of `tag`
+// its tags, and the names and the keys of the works the "Work Hierarchy"
+// plugin gives, which lofty leaves out of `tag`, as "B minor" for a work
+// that its title calls "h-Moll"
 pub(crate) fn track_search_text(tag: &Tag, credits: &TrackCredits) -> String {
     let mut text = tag_search_text(tag);
-    let works = credits.work_names.join(" ");
+    let works = credits
+        .work_names
+        .iter()
+        .chain(&credits.work_keys)
+        .join(" ");
     if !works.is_empty() {
         text.push(' ');
         text.push_str(text_start(&works, MAX_SEARCHED_TEXT));
@@ -442,6 +447,20 @@ mod tests {
                 .collect();
             check(&s);
         }
+    }
+
+    // A search finds a work by its key in English, whatever its title calls
+    // it, as by its other names
+    #[test]
+    fn the_search_text_has_the_names_and_keys_of_the_works() {
+        let tag = Tag::new(TagType::VorbisComments);
+        let credits = TrackCredits {
+            work_names: vec!["Messe h-Moll, BWV 232".to_string()],
+            work_keys: vec!["B minor".to_string()],
+            ..Default::default()
+        };
+        let text = track_search_text(&tag, &credits);
+        assert!(text.contains("Messe h-Moll, BWV 232 B minor"), "{text}");
     }
 
     // Times the folds before and after they were made in one pass:
