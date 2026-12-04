@@ -5,7 +5,7 @@ use super::*;
 
 // Bump when the schema or the way the tags are read changes, so that
 // the whole library is read again
-pub(super) const SCHEMA_VERSION: i32 = 47;
+pub(super) const SCHEMA_VERSION: i32 = 48;
 
 // The paths of the tracks are kept as bytes, as they are not always valid
 // UTF-8. The path of a track of a CUE sheet is under its sheet, which is
@@ -54,6 +54,9 @@ pub(super) const SCHEMA: &str = "DROP TABLE IF EXISTS tracks;
         work_arrangement TEXT,
         work_arrangement_of_id TEXT,
         work_part_ids TEXT,
+        -- When the work was composed, as `DateSpan` writes it, e.g.
+        -- '1726/1731', see `WorkEntry::composed`
+        work_composed TEXT,
         fields TEXT,
         -- What the queue's sort reads of the track, as the queue reads it
         -- from the tags, beside the path, the disc and track numbers and

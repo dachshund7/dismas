@@ -729,10 +729,7 @@ impl WorkHierarchy {
                 .find(|(id, _, _)| id.is_some() && *id == work)
             {
                 Some((_, _, spans)) => {
-                    *spans = match (*spans, parts) {
-                        (Some(a), Some(b)) => Some(a.union(b)),
-                        (a, b) => a.or(b),
-                    };
+                    *spans = (*spans).into_iter().chain(parts).reduce(DateSpan::union);
                 }
                 None => works.push((work, own, parts)),
             }

@@ -76,7 +76,7 @@ use crate::{
     i18n::i18n,
     play_stats,
     search_query::{Candidate, Context, Mode, Needs, Query, tagged_span},
-    tag_date::{self, DateKind, DateSource, Earliest, SortDates, TagDate, TagDates},
+    tag_date::{self, DateKind, DateSource, DateSpan, Earliest, SortDates, TagDate, TagDates},
     utils,
 };
 

@@ -20,6 +20,8 @@ pub(crate) struct WorkInfo {
     // than on their own, see `listed_under()`
     pub(crate) arrangements: Vec<String>,
     pub(crate) composers: Vec<WorkComposer>,
+    // When it was composed, over all its tracks, see `WorkRow::composed`
+    pub(crate) composed: Option<DateSpan>,
     // The number of its recordings that the filter matches, those of its
     // arrangements included, see `recordings_of_works()`
     pub(crate) recordings: u32,
@@ -113,6 +115,8 @@ pub(super) struct WorkRow {
     arrangement_of_id: Option<String>,
     // See `WorkEntry::part_ids`
     part_ids: Vec<String>,
+    // See `WorkEntry::composed`
+    composed: Option<DateSpan>,
     // In whole seconds, if it's known and was asked for, see
     // `query_work_rows()`
     pub(super) length: Option<u64>,
@@ -270,6 +274,9 @@ fn work_infos(rows: &[WorkRow]) -> HashMap<&str, WorkInfo> {
         arrangements_of: HashMap<&'a str, usize>,
         arrangements: HashMap<&'a str, usize>,
         arrangement_of_ids: HashMap<&'a str, usize>,
+        // The span of all the dates, rather than the most common, as the
+        // tracks of a cycle dated by its songs each have their own
+        composed: Option<DateSpan>,
     }
     fn count_some<'a>(counts: &mut HashMap<&'a str, usize>, value: Option<&'a str>) {
         if let Some(value) = value {
@@ -290,6 +297,11 @@ fn work_infos(rows: &[WorkRow]) -> HashMap<&str, WorkInfo> {
             &mut work.arrangement_of_ids,
             row.arrangement_of_id.as_deref(),
         );
+        work.composed = work
+            .composed
+            .into_iter()
+            .chain(row.composed)
+            .reduce(DateSpan::union);
     }
 
     let most = |counts: HashMap<&str, usize>| Some(most_common(counts)).filter(|s| !s.is_empty());
@@ -308,6 +320,7 @@ fn work_infos(rows: &[WorkRow]) -> HashMap<&str, WorkInfo> {
                 }),
                 arrangements: Vec::new(),
                 composers,
+                composed: seen.composed,
                 recordings: 0,
                 favorite: false,
             };
@@ -809,7 +822,7 @@ pub(super) fn work_rows_sql(
                 work, work_title, work_collection, work_composers, album, release_sort_date,
                 date_tag_sort_date, original_sort_date, recorded_sort_date, performers,
                 disc, track, work_arrangement_of, work_arrangement, work_arrangement_of_id,
-                work_part_ids, {}, added
+                work_part_ids, {}, added, work_composed
          FROM tracks
          WHERE album_id IS NOT NULL AND work_key IS NOT NULL{}{key_sql}",
         filter.matches_sql(),
@@ -868,6 +881,10 @@ pub(super) fn query_work_rows(
                 .get::<_, Option<i64>>(21)?
                 .and_then(|length| u64::try_from(length).ok()),
             added: row.get(22)?,
+            composed: row
+                .get::<_, Option<String>>(23)?
+                .as_deref()
+                .and_then(DateSpan::parse),
         };
         Ok((track_order, row))
     })?;

@@ -110,6 +110,9 @@ All notable changes to this project will be documented in this file.
   sort:composed in a rule orders by it. A work without a date takes that
   of the work it's part of, or else the span of its parts'. This needs
   version 0.7 of the Work Hierarchy plugin
+- The Works page shows when each work was composed, as 1721 or
+  1717–1723, beside the number of its recordings, and in its tooltip,
+  from the same dates as composed:
 
 ### Changed
 

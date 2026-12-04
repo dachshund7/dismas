@@ -4745,6 +4745,83 @@ fn a_count_in_the_pickers_is_what_picking_shows() {
     );
 }
 
+// A work was composed over the dates of all its tracks, as a cycle that
+// MusicBrainz dates song by song, while the track of two works dates
+// neither, as the library lists it under one of them
+#[test]
+fn a_work_is_composed_over_the_dates_of_its_tracks() {
+    let cycle = "1b2c3d4e-0000-4000-8000-000000000001";
+    let schubert = serde_json::json!([{ "id": "b972f589-fb0e-474e-b64a-803b0364fa75",
+                                        "name": "Franz Schubert" }]);
+    let dated = |date: &str| {
+        serde_json::json!([{ "id": "b972f589-fb0e-474e-b64a-803b0364fa75",
+                             "name": "Franz Schubert", "date": date }])
+    };
+    let music = test_dir("composed");
+    for (n, date) in [(1, "1823-10"), (2, "1823-11")] {
+        let hierarchy = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 0, "path": [
+                { "id": cycle, "title": "Die schöne Müllerin", "name": "Die schöne Müllerin",
+                  "composers": schubert },
+                { "id": format!("1b2c3d4e-0000-4000-8000-00000000001{n}"),
+                  "title": format!("Die schöne Müllerin: Song {n}"),
+                  "name": format!("Song {n}"), "number": n, "position": n,
+                  "composers": dated(date) },
+            ] }] });
+        tagged_wav_with(
+            &music.join("Müllerin").join(format!("0{n}.wav")),
+            &[
+                ("TIT2", &format!("Die schöne Müllerin: Song {n}")),
+                ("TALB", "Die schöne Müllerin"),
+                ("TPE1", "Ian Bostridge"),
+                ("TRCK", &n.to_string()),
+            ],
+            &[("WORK_HIERARCHY", &hierarchy.to_string())],
+        );
+    }
+    let work = |id: &str, name: &str, date: &str| serde_json::json!({ "id": id, "title": name, "name": name, "composers": dated(date) });
+    let hierarchy = serde_json::json!({ "version": 1, "segments": [
+        { "work_index": 0, "path": [
+            work("1b2c3d4e-0000-4000-8000-000000000021", "Ständchen", "1828") ] },
+        { "work_index": 0, "path": [
+            work("1b2c3d4e-0000-4000-8000-000000000022", "Ave Maria", "1825") ] },
+    ] });
+    let both = music.join("Recital").join("01.wav");
+    tagged_wav_with(
+        &both,
+        &[
+            ("TIT2", "Ständchen / Ave Maria"),
+            ("TALB", "Recital"),
+            ("TPE1", "Ian Bostridge"),
+            ("TRCK", "1"),
+        ],
+        &[
+            ("WORK", "Ständchen"),
+            ("WORK_HIERARCHY", &hierarchy.to_string()),
+        ],
+    );
+    let mut conn = test_db();
+    let (sender, _receiver) = async_channel::unbounded();
+    scan_roots(&mut conn, &roots_of(&[&music]), &sender).unwrap();
+    std::fs::remove_dir_all(&music).unwrap();
+
+    let works = super::query_works(&conn, &super::TrackFilter::default(), &[]).unwrap();
+    let composed = |key: &str| {
+        let work = works.iter().find(|work| work.key == key).unwrap();
+        work.composed.map(|composed| composed.to_string())
+    };
+    assert_eq!(composed(cycle).as_deref(), Some("1823-10/1823-11"));
+    let (work, stored): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT work_key, work_composed FROM tracks WHERE path = ?1",
+            [both.as_os_str().as_encoded_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(work.is_some());
+    assert_eq!(stored, None);
+}
+
 // A work tagged without a composer is listed under its artist, who stands
 // in for its composer: the pickers list the artist, and picking them finds
 // the work, on the Works page and in the album grid

@@ -144,6 +144,9 @@ pub(super) struct WorkEntry {
     // The MusicBrainz ids of the parts of the work it performs, at every
     // level below the work, on a line each, see `WorkLabels::part_ids`
     pub(super) part_ids: Option<String>,
+    // When it was composed, see `WorkHierarchy::composed()`, for a track of
+    // a single work: the work of a track of two is one of them
+    pub(super) composed: Option<String>,
 }
 
 // Updates the database with the tracks in the music folders, and makes the
@@ -537,11 +540,11 @@ pub(super) fn scan_with(
                   date_tag_sort_date, original_sort_date, recorded_sort_date, sort_album,
                   sort_shown_album, sort_album_artist, sort_release, sort_artist,
                   sort_artist_sort, sort_composers, sort_work_key, sort_work_name,
-                  sort_work_title, sort_heading)
+                  sort_work_title, sort_heading, work_composed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                          ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
                          ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44,
-                         ?45)",
+                         ?45, ?46)",
             )?;
             let mut seen = seen::SeenFiles::new(&tx)?;
             // The files are read a few at a time, and written here, in the
@@ -678,6 +681,7 @@ pub(super) fn scan_with(
                         sort.map(|e| &e.work_name),
                         sort.and_then(|e| e.work_title.as_ref()),
                         sort.map(|e| &e.heading),
+                        work.and_then(|w| w.composed.as_ref()),
                     ])?;
                     n_changed += 1;
                     // A changed track might have new cover art; new tracks
@@ -1055,5 +1059,9 @@ fn work_entry(credits: &TrackCredits, artist: Option<&str>) -> Option<WorkEntry>
             .as_ref()
             .and_then(|arrangement| arrangement.of_id.clone()),
         part_ids: (!credits.work_part_ids.is_empty()).then(|| credits.work_part_ids.join("\n")),
+        composed: match credits.work_composed.as_slice() {
+            [composed] => Some(composed.to_string()),
+            _ => None,
+        },
     })
 }

@@ -7,7 +7,10 @@
 // recording's tracks from its album, as the Tracks toggle takes those a
 // search matches
 
-use super::{work_row::WorkRow, *};
+use super::{
+    work_row::{self, WorkRow},
+    *,
+};
 use crate::{
     album_cell::CellWork, list_scroll, play_stats::FavoriteRecording, reveal_bin::RevealBin,
 };
@@ -1117,8 +1120,8 @@ fn arrangements_label(n: usize) -> String {
 }
 
 // The tooltip of a work's row: its full title, what it arranges, the
-// collection it's in, the number of its recordings, and the number of the
-// arrangements listed under it, a line each
+// collection it's in, when it was composed, the number of its recordings,
+// and the number of the arrangements listed under it, a line each
 fn work_tooltip(work: &library::WorkInfo) -> String {
     let recordings = recordings_label(work.recordings);
     let arrangements =
@@ -1132,10 +1135,20 @@ fn work_tooltip(work: &library::WorkInfo) -> String {
             &[("work", &arrangement.of)],
         )
     });
+    let composed = work.composed.map(|composed| {
+        i18n_k(
+            // Translators: `{years}` must be left unmodified; it is
+            // expanded to the year a work was composed in, e.g. 1721, or
+            // the years, e.g. 1717–1723
+            "Composed {years}",
+            &[("years", &work_row::composed_years(composed))],
+        )
+    });
     [
         Some(work.title.as_deref().unwrap_or(&work.name)),
         arrangement.as_deref(),
         work.collection.as_deref(),
+        composed.as_deref(),
         Some(&recordings),
         arrangements.as_deref(),
     ]
@@ -1502,6 +1515,7 @@ mod tests {
             arrangement: None,
             arrangements: Vec::new(),
             composers: Vec::new(),
+            composed: None,
             recordings,
             favorite: false,
         }
