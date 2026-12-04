@@ -26,7 +26,9 @@ struct PathWork<'a> {
     // The number the plugin removed from the title to give the name, as the
     // title writes it, e.g. "V"
     numeral: Option<&'a str>,
-    // The names of its composers; `None` if the plugin didn't record them
+    // The names of those it credits with its music, see
+    // `HierarchyWork::music_credits()`; `None` if the plugin didn't record
+    // them
     composers: Option<Vec<&'a str>>,
     // The title of the first collection it's in, e.g. a song cycle that
     // MusicBrainz doesn't link it to as a part
@@ -83,8 +85,9 @@ pub(super) struct WorkLabels {
     pub(super) title: String,
     // None if the track performs the whole work
     pub(super) movement: Option<MovementName>,
-    // The composers of the work, or of the nearest work above it with
-    // some; empty if none has any
+    // Those credited with the music of the work, its composers and its
+    // writers, or else of the nearest work above it with some; empty if
+    // none has any
     pub(super) composers: Vec<String>,
     // The MusicBrainz id of the work, which tells its recordings apart from
     // those of other works across albums, whatever their tags call it
@@ -209,7 +212,12 @@ struct HierarchyWork {
     position: Option<u64>,
     // `None` if the plugin didn't record them
     #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
-    composers: Option<Vec<HierarchyComposer>>,
+    composers: Option<Vec<HierarchyArtist>>,
+    // Its writers, whom MusicBrainz credits with the words and the music
+    // together, as many songs have instead of composers, from version 0.7
+    // of the plugin; `None` if it didn't record them
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
+    writers: Option<Vec<HierarchyArtist>>,
     // How MusicBrainz links the work to its parent, e.g. "act"
     #[serde(default, deserialize_with = "at_most::<MAX_LIST_LEN, _, _>")]
     part_attributes: Vec<String>,
@@ -235,8 +243,9 @@ struct HierarchyLink {
     title: Option<String>,
 }
 
+// A composer or a writer of a work
 #[derive(Debug, Deserialize)]
-struct HierarchyComposer {
+struct HierarchyArtist {
     id: Option<String>,
     name: Option<String>,
 }
@@ -318,6 +327,25 @@ impl HierarchyWork {
             .filter(|label| !label.is_empty() && !is_catch_all(label))
     }
 
+    // Those it credits with its music: its composers, and its writers, e.g.
+    // the five members of Radiohead for "High and Dry", which has no
+    // composers. A work that has neither, as a part whose composer
+    // MusicBrainz links only to its parent, is by those of the nearest work
+    // above it that has either, as the plugin reads them: a verse of a song
+    // by its writer is the writer's, not the composer's of the musical the
+    // song is in. `None` if the plugin didn't record the composers; tags
+    // written before it recorded the writers give only the composers
+    fn music_credits(&self) -> Option<Vec<&HierarchyArtist>> {
+        let composers = self.composers.as_ref()?;
+        Some(
+            composers
+                .iter()
+                .chain(self.writers.iter().flatten())
+                .take(credits::MAX_CREDITS)
+                .collect(),
+        )
+    }
+
     // Whether MusicBrainz links the work to its parent as an act
     fn is_act(&self) -> bool {
         self.part_attributes
@@ -375,11 +403,11 @@ impl WorkHierarchy {
                             numeral: work.numeral.as_deref(),
                             // As much of each name as the other tags keep,
                             // see `MAX_NAMES_LEN`; there are no more of
-                            // them than `MAX_CREDITS`, see `MAX_LIST_LEN`
-                            composers: work.composers.as_ref().map(|composers| {
-                                composers
+                            // them than `MAX_CREDITS`, see `music_credits()`
+                            composers: work.music_credits().map(|artists| {
+                                artists
                                     .iter()
-                                    .filter_map(|composer| composer.name.as_deref())
+                                    .filter_map(|artist| artist.name.as_deref())
                                     .map(|name| search::text_start(name, credits::MAX_NAMES_LEN))
                                     .collect()
                             }),
@@ -571,11 +599,13 @@ impl WorkHierarchy {
             .collect()
     }
 
-    // The ids of the composers of the works a track performs, the last in
-    // each path; `None` if the plugin that wrote the tag didn't record them.
+    // The ids of those credited with the music of the works a track
+    // performs, the last in each path, see `HierarchyWork::music_credits()`;
+    // `None` if the plugin that wrote the tag didn't record them. The tags
+    // have no others for the writers, as Picard writes them by name.
     // MusicBrainz often links the composer to a work but not to its parts,
-    // so a work without composers takes those of its nearest parent that has
-    // some, as the plugin does for the composer tags
+    // so a work that credits no one takes those of its nearest parent that
+    // credits some, as the plugin does for the composer tags
     pub(super) fn composer_ids(&self) -> Option<Vec<String>> {
         let mut ids: Vec<String> = Vec::new();
         // Each once, and only as many as a credit has, as they're compared
@@ -583,20 +613,20 @@ impl WorkHierarchy {
         let mut seen = std::collections::HashSet::new();
         for segment in &self.segments {
             let (last, parents) = segment.path.split_last()?;
-            let mut composers = last.composers.as_ref()?;
-            if composers.is_empty() {
+            let mut credited = last.music_credits()?;
+            if credited.is_empty() {
                 // Parents that weren't looked up have no list
                 if let Some(parent) = parents
                     .iter()
                     .rev()
-                    .filter_map(|work| work.composers.as_ref())
-                    .find(|composers| !composers.is_empty())
+                    .filter_map(HierarchyWork::music_credits)
+                    .find(|credited| !credited.is_empty())
                 {
-                    composers = parent;
+                    credited = parent;
                 }
             }
-            for composer in composers {
-                let id = composer.id.as_deref().filter(|id| is_mbid(id))?;
+            for artist in credited {
+                let id = artist.id.as_deref().filter(|id| is_mbid(id))?;
                 if ids.len() < super::credits::MAX_CREDITS && seen.insert(id) {
                     ids.push(id.to_string());
                 }
@@ -1417,8 +1447,8 @@ mod tests {
         // A work's lists, which can be null
         let json = format!(
             r#"{{"version":1,"segments":[{{"attributes":[{names}],"path":[{{"id":"w1",
-                "aliases":[{names}],"composers":[{composers}],"part_attributes":[{names}],
-                "collections":null}}]}}]}}"#,
+                "aliases":[{names}],"composers":[{composers}],"writers":[{composers}],
+                "part_attributes":[{names}],"collections":null}}]}}]}}"#,
             names = list(r#""a""#, 10_000),
             composers = list(r#"{"id":"c1"}"#, 10_000),
         );
@@ -1429,6 +1459,12 @@ mod tests {
         assert_eq!(work.id.as_deref(), Some(mbid("w1").as_str()));
         assert_eq!(work.aliases.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         assert_eq!(work.composers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
+        assert_eq!(work.writers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
+        // No more of them together than a credit has
+        assert_eq!(
+            work.music_credits().map(|credited| credited.len()),
+            Some((2 * MAX_LIST_LEN).min(credits::MAX_CREDITS))
+        );
         assert_eq!(work.part_attributes.len(), MAX_LIST_LEN);
         assert!(work.collections.is_none());
 
@@ -1469,6 +1505,60 @@ mod tests {
         assert_eq!(
             work_hierarchy_composer_ids(&json.to_string()),
             Some(vec![B.to_string(), C.to_string()])
+        );
+    }
+
+    // Many songs credit their writers, for the words and the music, rather
+    // than a composer, which a verse that credits no one takes from the
+    // song, and not from the musical the song is in
+    #[test]
+    fn writers_credit_the_music_as_composers_do() {
+        let json = serde_json::json!({
+            "version": 1,
+            "segments": [
+                { "path": [
+                    { "id": "musical", "composers": [{ "id": A }], "writers": [] },
+                    { "id": "song", "composers": [], "writers": [{ "id": B }] },
+                    { "id": "verse", "composers": [], "writers": [] },
+                ] },
+                // A work credits both, once each
+                { "path": [
+                    { "id": "show", "composers": [{ "id": A }],
+                      "writers": [{ "id": C }, { "id": B }] },
+                ] },
+            ],
+        });
+        assert_eq!(
+            work_hierarchy_composer_ids(&json.to_string()),
+            Some(vec![B.to_string(), A.to_string(), C.to_string()])
+        );
+        // Tags written before the plugin recorded the writers give only
+        // the composers, as the plugin gave them
+        let json = serde_json::json!({ "version": 1, "segments": [{ "path": [
+            { "id": "musical", "composers": [{ "id": A }] },
+            { "id": "song", "composers": [] },
+        ] }] });
+        assert_eq!(
+            work_hierarchy_composer_ids(&json.to_string()),
+            Some(vec![A.to_string()])
+        );
+
+        // The work's names them too, for a song with a catalogue number of
+        // its own that is the work
+        let artist = |name: &str| serde_json::json!([{ "id": name, "name": name }]);
+        let work = |id: &str, composers, writers| {
+            serde_json::json!({ "id": id, "title": id, "name": id,
+                                "composers": composers, "writers": writers })
+        };
+        let json = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 1, "path": [
+                work("musical", artist("Composer"), serde_json::json!([])),
+                work("song", serde_json::json!([]), artist("Writer")),
+            ],
+        }] });
+        assert_eq!(
+            work_hierarchy_labels(&json.to_string()).map(|labels| labels.composers),
+            Some(vec!["Writer".to_string()])
         );
     }
 

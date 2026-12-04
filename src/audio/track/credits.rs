@@ -170,10 +170,11 @@ pub(crate) struct TrackCredits {
     // The name the artist is sorted by, e.g. "Beatles, The", as the tags
     // give it
     pub(crate) artist_sort: Option<String>,
-    // The composers of the work, from the "Work Hierarchy" plugin; empty
-    // if it didn't record them. Its movements can credit others too, e.g.
-    // the author of the hymn in a chorale of a Bach cantata, or Süßmayr in
-    // the movements of Mozart's Requiem he completed
+    // The composers of the work, from the "Work Hierarchy" plugin, with
+    // its writers, as many songs credit their music; empty if it didn't
+    // record them. Its movements can credit others too, e.g. the author of
+    // the hymn in a chorale of a Bach cantata, or Süßmayr in the movements
+    // of Mozart's Requiem he completed
     pub(crate) work_composers: Vec<String>,
     pub(crate) lyricists: Vec<String>,
     pub(crate) arrangers: Vec<String>,
@@ -214,9 +215,9 @@ pub(crate) struct TrackCredits {
     pub(crate) genres: Vec<String>,
     pub(crate) copyright: Vec<String>,
     pub(crate) musicbrainz: MusicBrainzIds,
-    // The MusicBrainz ids of the composers of the works the track
-    // performs, from the "Work Hierarchy" plugin; `None` if it didn't
-    // record them
+    // The MusicBrainz ids of the composers and writers of the works the
+    // track performs, from the "Work Hierarchy" plugin; `None` if it
+    // didn't record them
     pub(crate) composer_ids: Option<Vec<String>>,
 }
 

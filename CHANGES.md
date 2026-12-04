@@ -136,6 +136,10 @@ All notable changes to this project will be documented in this file.
   highlighted, its tooltip and popover say which track, and Turn Off takes
   the mark off. While the sleep timer counts down, the track that it runs
   out during shows the stop icon too
+- With version 0.7 of the Work Hierarchy plugin, a work's writers,
+  credited with its words and music together, count as its composers, so
+  a show credited to its writer is listed under the writer, and a song of
+  a musical by its writer isn't taken for the musical's composer's
 
 ### Fixed
 
