@@ -36,7 +36,7 @@ use crate::{
     i18n::{i18n, i18n_k, ni18n_f},
     library::{
         self, Album, AlbumSort, Counted, Favorites, ScanEvent, ScanResult, SelectionKey,
-        ThumbnailUpdate, TrackFilter,
+        ThumbnailUpdate, TrackFilter, WorkSort,
     },
     play_stats,
     search_query::{Field, IsFlag, Mode, Needs, Query, Unit},
@@ -168,6 +168,10 @@ mod imp {
         #[template_child]
         pub(crate) sort_button: TemplateChild<gtk::MenuButton>,
         #[template_child]
+        pub(crate) sort_menu: TemplateChild<gio::MenuModel>,
+        #[template_child]
+        pub(crate) works_sort_menu: TemplateChild<gio::MenuModel>,
+        #[template_child]
         pub(crate) select_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(crate) tracks_button: TemplateChild<gtk::ToggleButton>,
@@ -241,12 +245,12 @@ mod imp {
         // which the cells follow
         #[property(get)]
         pub(crate) cover_zoom: Cell<i32>,
-        // The works the search finds, and the filter and the generation of
-        // the library they were read for, `None` until they're read. The
-        // generation goes up each time the library is read again, as the
-        // tracks or the hidden folders can have changed
+        // The works the search finds, and what they were read for, `None`
+        // until they're read. The generation goes up each time the library
+        // is read again, as the tracks or the hidden folders can have
+        // changed
         pub(crate) works: RefCell<Option<gio::ListStore>>,
-        pub(crate) works_filter: RefCell<Option<(TrackFilter, u32)>>,
+        pub(crate) works_read: RefCell<Option<works::WorksRead>>,
         pub(crate) works_generation: Cell<u32>,
         // The work of the list that's open, showing the covers of its
         // recordings, and the rows the list shows its works in, by their keys,
@@ -786,6 +790,7 @@ impl LibraryView {
         let actions = &self.imp().actions;
         actions.add_action(&settings.create_action("album-sort"));
         actions.add_action(&settings.create_action("album-sort-order"));
+        actions.add_action(&settings.create_action("work-sort"));
         for (name, zoom) in [
             ("zoom-in", Zoom::In),
             ("zoom-out", Zoom::Out),
@@ -849,6 +854,14 @@ impl LibraryView {
                 move |_, _| this.resort()
             ),
         );
+        settings.connect_changed(
+            Some("work-sort"),
+            clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_, _| this.update_works()
+            ),
+        );
 
         self.update_sort_icon();
     }
@@ -861,13 +874,17 @@ impl LibraryView {
         self.update_sort_icon();
     }
 
+    // The works have one direction, from the first in a catalogue or the
+    // earliest composed
     fn update_sort_icon(&self) {
         let (_, descending) = self.sort_order();
-        self.imp().sort_button.set_icon_name(if descending {
-            "view-sort-descending-symbolic"
-        } else {
-            "view-sort-ascending-symbolic"
-        });
+        self.imp()
+            .sort_button
+            .set_icon_name(if descending && !self.shows_works() {
+                "view-sort-descending-symbolic"
+            } else {
+                "view-sort-ascending-symbolic"
+            });
     }
 
     fn album_factory(&self) -> gtk::ListItemFactory {
@@ -1209,9 +1226,10 @@ impl LibraryView {
         self.update_view();
     }
 
-    // The works take the place of the grid, without its sorting and its
-    // Tracks toggle, and its title; with the toggle on, the title and the
-    // search name the tracks, as only those the search matches are taken
+    // The works take the place of the grid, with a sort of their own and
+    // without its Tracks toggle, and its title; with the toggle on, the
+    // title and the search name the tracks, as only those the search
+    // matches are taken
     fn update_view(&self) {
         let imp = self.imp();
         let works = self.shows_works();
@@ -1224,7 +1242,15 @@ impl LibraryView {
         imp.search_entry.set_placeholder_text(Some(&search));
         imp.search_entry
             .update_property(&[gtk::accessible::Property::Label(&search)]);
-        imp.sort_button.set_visible(!works);
+        // The works' sort has a menu of its own
+        let (sort_menu, sort_tooltip) = if works {
+            (&*imp.works_sort_menu, i18n("Sort Works"))
+        } else {
+            (&*imp.sort_menu, i18n("Sort Albums"))
+        };
+        imp.sort_button.set_menu_model(Some(sort_menu));
+        imp.sort_button.set_tooltip_text(Some(&sort_tooltip));
+        self.update_sort_icon();
         imp.tracks_button.set_visible(!works);
         // What a click does, as the heart over an album's tracks says
         imp.tracks_button
@@ -1806,7 +1832,7 @@ impl LibraryView {
             return false;
         }
         if self.shows_works() {
-            imp.works_filter.borrow().is_some()
+            imp.works_read.borrow().is_some()
                 && imp
                     .works
                     .borrow()

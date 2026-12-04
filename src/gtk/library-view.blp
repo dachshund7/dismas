@@ -341,6 +341,22 @@ template $DismasLibraryView: Widget {
   }
 }
 
+menu works_sort_menu {
+  section {
+    item {
+      label: _("Catalogue");
+      action: "library.work-sort";
+      target: "catalogue";
+    }
+
+    item {
+      label: _("Composed");
+      action: "library.work-sort";
+      target: "composed";
+    }
+  }
+}
+
 menu sort_menu {
   section {
     item {

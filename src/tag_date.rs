@@ -156,6 +156,13 @@ impl DateSpan {
         })
     }
 
+    // Where it goes among others, from the earliest: by its start, then
+    // by its end, as a work composed in 1721 comes before one composed
+    // from 1721 to 1723
+    pub(crate) fn order(self) -> impl Ord {
+        (first_day(self.start), last_day(self.end))
+    }
+
     // The span that covers both, from the earlier start to the later end:
     // "1726" starts before "1726-03" and ends after it
     pub(crate) fn union(self, other: Self) -> Self {
@@ -394,6 +401,14 @@ mod tests {
         // A year covers its months, before and after them
         assert_eq!(union("1726-03", "1726"), "1726");
         assert_eq!(union("1726-03/1727", "1726-01"), "1726-01/1727");
+
+        let mut spans = ["1726/1731", "1721/1723", "1721", "1726-03", "1720-12"]
+            .map(|text| DateSpan::parse(text).unwrap());
+        spans.sort_by_key(|span| span.order());
+        assert_eq!(
+            spans.map(|span| span.to_string()),
+            ["1720-12", "1721", "1721/1723", "1726/1731", "1726-03"]
+        );
     }
 
     #[test]

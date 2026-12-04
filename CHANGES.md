@@ -113,6 +113,10 @@ All notable changes to this project will be documented in this file.
 - The Works page shows when each work was composed, as 1721 or
   1717–1723, beside the number of its recordings, and in its tooltip,
   from the same dates as composed:
+- The sort button of the Works page sorts each composer's works by their
+  catalogue numbers, as before, or by when they were composed, with
+  those without a date last. The queue's Composer sort and the rules'
+  sort:composer keep the catalogue order
 
 ### Changed
 

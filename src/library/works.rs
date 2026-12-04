@@ -143,14 +143,50 @@ pub(crate) fn has_works(hidden: &[PathBuf]) -> bool {
     })
 }
 
+// How the Works page puts each composer's works in order, as in the
+// "work-sort" setting. Only the page: the queue's Composer sort and the
+// rules' sort:composer keep the catalogue order, so that a saved rule
+// picks the same tracks whatever the page shows
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkSort {
+    // By their catalogue numbers, see `work_orders()`
+    Catalogue,
+    // By when they were composed, see `by_composed()`
+    Composed,
+}
+
+impl WorkSort {
+    pub(crate) fn from_nick(nick: &str) -> Self {
+        match nick {
+            "composed" => Self::Composed,
+            _ => Self::Catalogue,
+        }
+    }
+}
+
 // The works of the albums of the grid with a recording that the filter
 // matches, by their composers' sort names and then their names, with the
-// numbers in them in order, e.g. "no. 2" before "no. 10"; the works
-// without a composer are last. An arrangement of one of them is listed
-// under it rather than on its own, see `listed_under()`. The tracks in the
-// `hidden` folders are left out
-pub(crate) fn works(filter: &TrackFilter, hidden: &[PathBuf]) -> Vec<WorkInfo> {
-    query_or_default("list the works", |conn| query_works(conn, filter, hidden))
+// numbers in them in order, e.g. "no. 2" before "no. 10", or else, with
+// `sort`, by when they were composed; the works without a composer are
+// last. An arrangement of one of them is listed under it rather than on
+// its own, see `listed_under()`. The tracks in the `hidden` folders are
+// left out
+pub(crate) fn works(filter: &TrackFilter, hidden: &[PathBuf], sort: WorkSort) -> Vec<WorkInfo> {
+    let mut works = query_or_default("list the works", |conn| query_works(conn, filter, hidden));
+    if sort == WorkSort::Composed {
+        by_composed(&mut works);
+    }
+    works
+}
+
+// The works of each composer, which the Works page lists together, by when
+// they were composed, see `DateSpan::order()`, in catalogue order when
+// that's the same, and the works without a date after the others, in
+// catalogue order too. The composers stay in their order
+fn by_composed(works: &mut [WorkInfo]) {
+    for composer in works.chunk_by_mut(|a, b| a.composer_keys().eq(b.composer_keys())) {
+        composer.sort_by_key(|work| (work.composed.is_none(), work.composed.map(DateSpan::order)));
+    }
 }
 
 pub(super) fn query_works(
@@ -609,7 +645,8 @@ pub(crate) struct WorkOrder {
 // the sort name of their first composer, then their composers, those
 // without any last, and the works of each composer by their catalogue
 // numbers, then by name. The playlist's Composer sort goes by it too, so
-// a composer's works are in the same order in both
+// a composer's works are in the same order in both, unless the page sorts
+// them by when they were composed, see `WorkSort`
 pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
     // The numbers in the name of each work, or else in its full title
     let numbers: Vec<Vec<CatalogueNumber>> = works
@@ -1204,5 +1241,47 @@ mod tests {
             key.len()
         );
         assert_eq!(super::named_work_key("Mass", &[]), "t:mass\x1f");
+    }
+
+    // Each composer's works by when they were composed, the undated last,
+    // and the composers in their order
+    #[test]
+    fn works_sort_by_when_they_were_composed_under_each_composer() {
+        use super::{DateSpan, WorkComposer, WorkInfo};
+
+        let work = |key: &str, composer: &str, composed: Option<&str>| WorkInfo {
+            key: key.to_string(),
+            name: key.to_string(),
+            title: None,
+            collection: None,
+            arrangement: None,
+            arrangements: Vec::new(),
+            composers: vec![WorkComposer {
+                key: composer.to_string(),
+                name: composer.to_string(),
+                sort: composer.to_string(),
+            }],
+            composed: composed.and_then(DateSpan::parse),
+            recordings: 1,
+            favorite: false,
+        };
+        // In catalogue order
+        let mut works = [
+            work("bwv565", "bach", None),
+            work("bwv825", "bach", Some("1726/1731")),
+            work("bwv846", "bach", Some("1722")),
+            work("bwv1046", "bach", Some("1721")),
+            work("bwv1047", "bach", Some("1721")),
+            work("op1", "beethoven", Some("1795")),
+            work("woo1", "beethoven", None),
+            work("op2", "beethoven", Some("1793/1795")),
+        ];
+        super::by_composed(&mut works);
+        assert_eq!(
+            works.map(|work| work.key),
+            [
+                "bwv1046", "bwv1047", "bwv846", "bwv825", "bwv565", "op2", "op1", "woo1"
+            ]
+        );
     }
 }

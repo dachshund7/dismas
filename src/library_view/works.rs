@@ -20,6 +20,15 @@ use crate::{
 // in a list, and none overlapping the next
 pub(super) const WORK_COVER_SIZES: [(i32, i32); 4] = [(60, 80), (80, 107), (120, 160), (160, 213)];
 
+// What the works shown were read for: the search, how each composer's
+// works are sorted, and the generation of the library, see `works_read`
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WorksRead {
+    filter: TrackFilter,
+    sort: WorkSort,
+    generation: u32,
+}
+
 // The work of the list that's open, and the covers of its recordings
 #[derive(Debug)]
 pub(crate) struct ExpandedWork {
@@ -887,21 +896,36 @@ impl LibraryView {
     // are found with
     fn search_filter_for_works(&self) -> TrackFilter {
         self.imp()
-            .works_filter
+            .works_read
             .borrow()
             .as_ref()
-            .map_or_default(|(filter, _)| filter.clone())
+            .map_or_default(|read| read.filter.clone())
     }
 
-    // Reads the works the search finds again, if they're shown and it
-    // changed since they were read, or the library was read again
+    // How each composer's works are sorted, as in the "work-sort" setting
+    pub(super) fn work_sort(&self) -> WorkSort {
+        WorkSort::from_nick(&self.app_settings().string("work-sort"))
+    }
+
+    // What the works are to be read for, as things are
+    fn wanted_works(&self) -> WorksRead {
+        WorksRead {
+            filter: self.wanted_filter(),
+            sort: self.work_sort(),
+            generation: self.imp().works_generation.get(),
+        }
+    }
+
+    // Reads the works the search finds again, if they're shown and it or
+    // their sort changed since they were read, or the library was read
+    // again
     pub(super) fn update_works(&self) {
         let imp = self.imp();
         if !self.shows_works() {
             return;
         }
-        let wanted = (self.wanted_filter(), imp.works_generation.get());
-        if imp.works_filter.borrow().as_ref() == Some(&wanted) {
+        let wanted = self.wanted_works();
+        if imp.works_read.borrow().as_ref() == Some(&wanted) {
             return;
         }
 
@@ -911,10 +935,9 @@ impl LibraryView {
             #[weak(rename_to = this)]
             self,
             async move {
-                let (filter, generation) = wanted;
-                let Ok((filter, works)) = gio::spawn_blocking(move || {
+                let Ok((read, works)) = gio::spawn_blocking(move || {
                     let favorites = play_stats::favorite_work_keys();
-                    let mut works = library::works(&filter, &hidden);
+                    let mut works = library::works(&wanted.filter, &hidden, wanted.sort);
                     // A favorite arrangement makes the work it's listed
                     // under one
                     for work in &mut works {
@@ -923,21 +946,18 @@ impl LibraryView {
                     if favorites_only {
                         works.retain(|work| work.favorite);
                     }
-                    (filter, works)
+                    (wanted, works)
                 })
                 .await
                 else {
                     return;
                 };
-                // Results for an older search, or from before the library
-                // was read again, arriving late
-                if this.wanted_filter() != filter
-                    || this.imp().works_generation.get() != generation
-                    || !this.shows_works()
-                {
+                // Results for an older search or sort, or from before the
+                // library was read again, arriving late
+                if this.wanted_works() != read || !this.shows_works() {
                     return;
                 }
-                this.show_works(filter, generation, works);
+                this.show_works(read, works);
             }
         ));
     }
@@ -953,17 +973,17 @@ impl LibraryView {
     // A work's recordings are found with the filter, as albums are, but
     // they're shown and played whole: a recording is one piece of music,
     // and a soloist found in one movement plays in the others too
-    fn show_works(&self, filter: TrackFilter, generation: u32, works: Vec<library::WorkInfo>) {
+    fn show_works(&self, read: WorksRead, works: Vec<library::WorkInfo>) {
         let imp = self.imp();
         let new_search = imp
-            .works_filter
+            .works_read
             .borrow()
             .as_ref()
-            .is_none_or(|(before, _)| *before != filter);
-        imp.works_filter.replace(Some((filter, generation)));
+            .is_none_or(|before| before.filter != read.filter || before.sort != read.sort);
+        imp.works_read.replace(Some(read));
 
-        // A new search shows what it found from the top, with the header of
-        // the first work. The list keeps its place by an item, so it's given
+        // A new search, or another sort, shows what it found from the top,
+        // with the header of the first work. The list keeps its place by an item, so it's given
         // a new model, which it shows from the first work, and then it's
         // scrolled to the top, unless a work was gone to meanwhile
         let store = if new_search {
@@ -1061,12 +1081,11 @@ impl LibraryView {
     // isn't there isn't in the library any more
     fn reveal_pending_work(&self) {
         let imp = self.imp();
-        let filter = self.wanted_filter();
-        let read = imp.works_filter.borrow().as_ref()
-            == Some(&(filter.clone(), imp.works_generation.get()));
-        if !read {
+        let wanted = self.wanted_works();
+        if imp.works_read.borrow().as_ref() != Some(&wanted) {
             return;
         }
+        let filter = wanted.filter;
         let Some(mut pending) = imp.pending_work.take() else {
             return;
         };
