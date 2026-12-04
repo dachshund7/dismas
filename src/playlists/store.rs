@@ -144,7 +144,7 @@ impl PlaylistStore {
         left_copies.extend(self.drop_kept_left(name, false, !self.has(name, Kind::SmartPlaylist)));
         ResumePoints::update(&self.settings, |points| points.rename(name, new_name));
         self.update_followings(|followings| followings.rename(name, new_name));
-        let kept = self.rename_kept(name, new_name);
+        let kept = self.rename_kept(name, new_name, Kind::Playlist);
         let selected = self.selected() == name;
         if selected {
             self.select(new_name);
@@ -178,7 +178,7 @@ impl PlaylistStore {
         drop_unshuffled_in(&self.dir, name);
         ResumePoints::update(&self.settings, |points| points.remove(name));
         let following = self.end_following(name);
-        let kept = self.stop_keeping(name);
+        let kept = self.stop_keeping(name, Kind::Playlist);
         Deleted {
             selected: self.selected() == name,
             kept,
@@ -187,17 +187,32 @@ impl PlaylistStore {
     }
 
     // Deletes a smart playlist: its file goes to the trash, then whether
-    // its copy is kept, which it gives. What follows it is left to the
-    // window, which also checks what follows the rules that changed
+    // its copy is kept, see `stop_keeping()`, which it gives. What follows
+    // it is left to the window, which also checks what follows the rules
+    // that changed
     pub(crate) fn delete_smart(&self, name: &str) -> Result<bool, glib::Error> {
         crate::rule_files::trash_in(&self.dir, name)?;
-        Ok(self.stop_keeping(name))
+        Ok(self.stop_keeping(name, Kind::SmartPlaylist))
     }
 
-    // Stops keeping the copy of a playlist or a smart playlist, which
-    // stays as it is. Gives whether it was kept
-    pub(crate) fn stop_keeping(&self, name: &str) -> bool {
-        self.drop_kept(name, true, true)
+    // Stops keeping the copy of a playlist of a kind, which stays as it
+    // is, and the other kind's of its name if no file of that kind has it,
+    // as one deleted outside the app left, see `drop_kept_left()`. Gives
+    // whether the copy was kept and no longer is: both kinds share the
+    // names of their copies, and a playlist of the other kind can still
+    // keep the name, as when it was restored from the trash, whose copy it
+    // is then
+    pub(crate) fn stop_keeping(&self, name: &str, kind: Kind) -> bool {
+        let playlists = kind == Kind::Playlist || !self.has(name, Kind::Playlist);
+        let smart = kind == Kind::SmartPlaylist || !self.has(name, Kind::SmartPlaylist);
+        self.drop_kept(name, playlists, smart) && !kept_copies::is_kept(&self.settings, name)
+    }
+
+    // Stops keeping the copy of a name, whichever kind kept it, as when the
+    // user won't have it replace a file Dismas didn't write: a playlist of
+    // each kind that kept it would both write it
+    pub(crate) fn stop_keeping_copy(&self, name: &str) {
+        self.drop_kept(name, true, true);
     }
 
     // Drops the name from the kept copies of the playlists, `playlists`,
@@ -231,7 +246,7 @@ impl PlaylistStore {
     }
 
     // Whether a playlist of a kind has the name, as its file is there
-    fn has(&self, name: &str, kind: Kind) -> bool {
+    pub(crate) fn has(&self, name: &str, kind: Kind) -> bool {
         file_in(&self.dir, name, kind).is_some_and(|path| path.is_file())
     }
 
@@ -386,7 +401,7 @@ impl PlaylistStore {
         let queue_followed = self.following("").is_some_and(|f| f.name == name);
         self.update_followings(|followings| followings.rename_followed(name, new_name));
         rename_picked_in(&self.dir, name, new_name);
-        let kept = self.rename_kept(name, new_name);
+        let kept = self.rename_kept(name, new_name, Kind::SmartPlaylist);
         Ok(SmartRenamed {
             kept,
             queue_following: queue_followed.then(|| self.following("")).flatten(),
@@ -394,28 +409,56 @@ impl PlaylistStore {
         })
     }
 
-    // A playlist or a smart playlist was renamed: its copy is kept under
-    // the new name, if it was, unless that's the name of another kept copy,
-    // on drives that ignore case too. Then it's no longer kept, as it can't
-    // follow the playlist, and the copy goes, see `KeptRename::Collided`
-    fn rename_kept(&self, name: &str, new_name: &str) -> KeptRename {
-        if !kept_copies::is_kept(&self.settings, name) {
+    // A playlist or a smart playlist, of `kind`, was renamed: its copy is
+    // kept under the new name, if it was, unless that's the name of another
+    // kept copy, see `colliding_copy()`. Then it's no longer kept, as it
+    // can't follow the playlist, and the copy goes, see
+    // `KeptRename::Collided`. A playlist of the other kind of the old name,
+    // as one restored from the trash, keeps what it had
+    fn rename_kept(&self, name: &str, new_name: &str, kind: Kind) -> KeptRename {
+        let is_kept = match kind {
+            Kind::Playlist => kept_copies::is_kept_playlist,
+            Kind::SmartPlaylist => kept_copies::is_kept_smart,
+        };
+        if !is_kept(&self.settings, name) {
             return KeptRename::NotKept;
         }
-        // Not those of playlists deleted outside the app, see
-        // `drop_kept_left()`, whose copies aren't written again
-        let mut all = kept_copies::all_kept(&self.settings);
-        all.retain(|kept| self.has(kept, Kind::Playlist) || self.has(kept, Kind::SmartPlaylist));
-        if let Some(other) = kept_copies::colliding_copy(&all, name, new_name) {
-            self.stop_keeping(name);
+        if let Some(other) = self.colliding_copy(name, kind, new_name) {
+            self.drop_kept(name, kind == Kind::Playlist, kind == Kind::SmartPlaylist);
             return KeptRename::Collided { other };
         }
-        self.update_all_kept(|kept| {
+        let rename = |kept: &mut Vec<String>| {
             if let Some(kept) = kept.iter_mut().find(|kept| *kept == name) {
                 *kept = new_name.to_string();
             }
-        });
+        };
+        match kind {
+            Kind::Playlist => kept_copies::update_kept_playlists(&self.settings, rename),
+            Kind::SmartPlaylist => kept_copies::update_kept_smart_playlists(&self.settings, rename),
+        }
         KeptRename::Renamed
+    }
+
+    // The kept copy, other than that of the playlist `name` of `kind`, that
+    // the copy of `candidate` would have the name of, on drives that ignore
+    // case too: those of both kinds are in one folder. Not one of a
+    // playlist deleted outside the app, see `drop_kept_left()`, whose copy
+    // isn't written again
+    pub(crate) fn colliding_copy(&self, name: &str, kind: Kind, candidate: &str) -> Option<String> {
+        let kept_of = |kind: Kind| {
+            let names = match kind {
+                Kind::Playlist => kept_copies::kept_playlists(&self.settings),
+                Kind::SmartPlaylist => kept_copies::kept_smart_playlists(&self.settings),
+            };
+            names.into_iter().map(move |kept| (kept, kind))
+        };
+        kept_of(Kind::Playlist)
+            .chain(kept_of(Kind::SmartPlaylist))
+            .filter(|(kept, kept_kind)| kept != name || *kept_kind != kind)
+            .find(|(kept, kept_kind)| {
+                kept_copies::copy_names_collide(kept, candidate) && self.has(kept, *kept_kind)
+            })
+            .map(|(kept, _)| kept)
     }
 
     // Empties a playlist, the selected one, whose tracks the queue no
@@ -1242,18 +1285,64 @@ mod tests {
         assert_eq!(kept(&store), ["Gone"]);
     }
 
+    // Of a kind whose file is gone, as one deleted outside the app left,
+    // the other kind's goes too
     #[test]
     fn a_copy_is_no_longer_kept_of_either_kind() {
         let store = store();
-        kept_copies::update_kept_playlists(&store.settings, |kept| kept.push("Mix".to_string()));
-        kept_copies::update_kept_smart_playlists(&store.settings, |kept| {
-            kept.push("Bach".to_string());
+        kept_copies::update_kept_playlists(&store.settings, |kept| {
+            kept.extend(["Mix".to_string(), "Bach".to_string()]);
         });
-        assert!(store.stop_keeping("Bach"));
-        assert!(kept_copies::kept_smart_playlists(&store.settings).is_empty());
-        assert!(!store.stop_keeping("Bach"));
-        assert!(store.stop_keeping("Mix"));
+        keep_smart(&store, &["Bach"]);
+        assert!(store.stop_keeping("Bach", Kind::SmartPlaylist));
+        assert!(kept_smart(&store).is_empty());
+        assert_eq!(kept(&store), ["Mix"]);
+        assert!(!store.stop_keeping("Bach", Kind::SmartPlaylist));
+        assert!(store.stop_keeping("Mix", Kind::Playlist));
         assert!(kept(&store).is_empty());
+    }
+
+    // A file of each kind with one name, as from the trash: what's done to
+    // the one that isn't kept leaves the kept copy of the other
+    #[test]
+    fn a_name_of_both_kinds_keeps_the_copy_of_the_kept_one() {
+        let store = store();
+        create_in(&store.dir, "Bach", &[]).unwrap();
+        let smart_file = file_in(&store.dir, "Bach", Kind::SmartPlaylist).unwrap();
+        std::fs::write(&smart_file, "").unwrap();
+        keep_smart(&store, &["Bach"]);
+
+        // Its copy isn't kept for the playlist too, as both would write it
+        assert_eq!(
+            store
+                .colliding_copy("Bach", Kind::Playlist, "Bach")
+                .as_deref(),
+            Some("Bach")
+        );
+        assert_eq!(
+            store.colliding_copy("Bach", Kind::SmartPlaylist, "Bach"),
+            None
+        );
+        assert!(!store.stop_keeping("Bach", Kind::Playlist));
+        assert_eq!(kept_smart(&store), ["Bach"]);
+
+        // Renamed, the playlist takes nothing of the smart playlist's
+        let renamed = store.rename("Bach", "Mix").unwrap();
+        assert_eq!(renamed.kept, KeptRename::NotKept);
+        assert_eq!(kept_smart(&store), ["Bach"]);
+        assert!(kept(&store).is_empty());
+        rename_in(&store.dir, "Mix", "Bach").unwrap();
+
+        // Deleted, it leaves the smart playlist's copy kept, and so gives
+        // none to remove
+        std::fs::remove_file(path_in(&store.dir, "Bach").unwrap()).unwrap();
+        assert!(!store.forget("Bach").kept);
+        assert_eq!(kept_smart(&store), ["Bach"]);
+
+        // A copy kept of a playlist deleted outside the app collides with
+        // none, as it isn't written again
+        std::fs::remove_file(smart_file).unwrap();
+        assert_eq!(store.colliding_copy("Bach", Kind::Playlist, "Bach"), None);
     }
 
     // What's kept of a playlist, `name`, besides its file

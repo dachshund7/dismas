@@ -182,7 +182,7 @@ impl PlaylistsPage {
             row.insert_action_group("playlist", Some(&row_actions));
             actions.insert(
                 name.clone(),
-                keep_copy_action(&row, &row_actions, name, kept.contains(name)),
+                keep_copy_action(&row, &row_actions, name, false, kept.contains(name)),
             );
             let following = followings.get(name).map(String::as_str);
             stop_actions.insert(
@@ -306,7 +306,7 @@ impl PlaylistsPage {
                 let name = &listed.name;
                 actions.insert(
                     name.clone(),
-                    keep_copy_action(&row, &row_actions, name, kept.contains(name)),
+                    keep_copy_action(&row, &row_actions, name, true, kept.contains(name)),
                 );
             }
             imp.smart_group.add(&row);
@@ -565,14 +565,16 @@ fn menu_button(title: &str, menu: &gio::Menu) -> gtk::MenuButton {
     button
 }
 
-// The check item of a saved playlist's menu, in its row's `actions`, where
-// the menus that the ⋯ button and the Menu key open find it. The window
-// decides, as it can ask for a folder first, and shows the new state
-// through `set_kept_playlists()`
+// The check item of a saved playlist's menu, or of a smart playlist's,
+// `smart`, in its row's `actions`, where the menus that the ⋯ button and
+// the Menu key open find it. The window decides, as it can ask for a folder
+// first, and shows the new state through `set_kept_playlists()`. The kind
+// goes with the name, as a file of each kind can have it, from the trash
 fn keep_copy_action(
     row: &adw::ActionRow,
     actions: &gio::SimpleActionGroup,
     name: &str,
+    smart: bool,
     kept: bool,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful("keep-copy", None, &kept.to_variant());
@@ -588,7 +590,7 @@ fn keep_copy_action(
                 .unwrap_or(false);
             if let Err(e) = row.activate_action(
                 "win.keep-playlist-copy",
-                Some(&(name.as_str(), !kept).to_variant()),
+                Some(&(name.as_str(), smart, !kept).to_variant()),
             ) {
                 log::warn!("Unable to change whether a copy of '{name}' is kept: {e}");
             }

@@ -137,13 +137,6 @@ pub(crate) fn is_kept_smart(settings: &gio::Settings, name: &str) -> bool {
         .any(|kept| kept == name)
 }
 
-// The names of the kept copies of both kinds, which mustn't collide
-pub(crate) fn all_kept(settings: &gio::Settings) -> Vec<String> {
-    let mut names = kept_playlists(settings);
-    names.extend(kept_smart_playlists(settings));
-    names
-}
-
 // Only the playlist store changes them, see `PlaylistStore::keep_copy()`
 pub(crate) fn update_kept_smart_playlists(
     settings: &gio::Settings,
@@ -188,14 +181,6 @@ pub(crate) fn copy_file_name(name: &str) -> String {
 // that ignore case, as FAT drives and Windows do, too
 pub(crate) fn copy_names_collide(a: &str, b: &str) -> bool {
     copy_file_name(a).to_lowercase() == copy_file_name(b).to_lowercase()
-}
-
-// The kept playlist other than `name` whose copy would have the name of
-// the copy of `candidate`
-pub(crate) fn colliding_copy(kept: &[String], name: &str, candidate: &str) -> Option<String> {
-    kept.iter()
-        .find(|other| *other != name && copy_names_collide(other, candidate))
-        .cloned()
 }
 
 // What's asked of the thread that writes the copies. Each job has what it

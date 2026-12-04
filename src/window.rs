@@ -725,13 +725,17 @@ mod imp {
                 },
             );
             // On the class, so that other programs can't write files
+            // The name, whether it's a smart playlist's, and whether to keep
+            // its copy
             klass.install_action_async(
                 "win.keep-playlist-copy",
-                Some(glib::VariantTy::new("(sb)").expect("A valid type")),
+                Some(glib::VariantTy::new("(sbb)").expect("A valid type")),
                 async move |win, _, param| {
                     debug!("Window::win.keep-playlist-copy()");
-                    if let Some((name, keep)) = param.and_then(|p| p.get::<(String, bool)>()) {
-                        win.set_keep_copy(&name, keep).await;
+                    if let Some((name, smart, keep)) =
+                        param.and_then(|p| p.get::<(String, bool, bool)>())
+                    {
+                        win.set_keep_copy(&name, smart, keep).await;
                     }
                 },
             );

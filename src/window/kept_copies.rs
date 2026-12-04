@@ -24,7 +24,7 @@ use adw::prelude::*;
 use super::*;
 use crate::{
     kept_copies::{self as copies, CopyConfig, Job, Outcome, Report, Writer},
-    playlists::KeptRename,
+    playlists::{KeptRename, Kind},
     search_query::Query,
 };
 
@@ -278,7 +278,7 @@ impl Window {
         }
         // First, as it doesn't read the library
         if rule_files::load(name).is_ok_and(|rule| rule.picks_at_random()) {
-            self.let_go_of_copy(name);
+            self.let_go_of_copy(name, Kind::SmartPlaylist);
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` must be left unmodified; it is
                 // expanded to the name of a smart playlist
@@ -416,11 +416,16 @@ impl Window {
         ));
     }
 
-    // Turns keeping a playlist's copy off, as the user asked: the copy
-    // stays as it is, and is the user's from then on, see `Job::Forget`
-    fn let_go_of_copy(&self, name: &str) {
-        self.stop_keeping(name);
-        self.forget_copies(vec![name.to_string()]);
+    // Turns keeping the copy of a playlist of a kind off, as the user
+    // asked: the copy stays as it is, and is the user's from then on, see
+    // `Job::Forget`, unless a playlist of the other kind still keeps it,
+    // see `PlaylistStore::stop_keeping()`
+    fn let_go_of_copy(&self, name: &str, kind: Kind) {
+        self.playlists().stop_keeping(name, kind);
+        if !self.is_kept(name) {
+            self.imp().kept_copies.dirty.borrow_mut().remove(name);
+            self.forget_copies(vec![name.to_string()]);
+        }
     }
 
     // The copies of playlists no longer kept stay as they are, and are the
@@ -466,10 +471,11 @@ impl Window {
         true
     }
 
-    // Turns keeping a playlist's copy off; the copy stays as it is, and so
-    // does its record, which a removal that follows goes by
-    fn stop_keeping(&self, name: &str) {
-        self.playlists().stop_keeping(name);
+    // Turns keeping the copy of a name off, of either kind, see
+    // `PlaylistStore::stop_keeping_copy()`; the copy stays as it is, and so
+    // does its record
+    fn stop_keeping_copy(&self, name: &str) {
+        self.playlists().stop_keeping_copy(name);
         self.imp().kept_copies.dirty.borrow_mut().remove(name);
     }
 
@@ -582,18 +588,25 @@ impl Window {
     }
 
     // The check item of the menu of a playlist, or of a smart playlist
-    // made by the user. Without an export folder, one is asked for first
-    pub(super) async fn set_keep_copy(&self, name: &str, keep: bool) {
-        let smart = rule_files::load(name).is_ok();
-        if name.is_empty() || !(smart || playlists::exists(name)) {
+    // made by the user, `smart`. Without an export folder, one is asked for
+    // first. A name whose copy another playlist keeps, of the other kind
+    // too, as one restored from the trash, isn't kept, as both would write
+    // the copy
+    pub(super) async fn set_keep_copy(&self, name: &str, smart: bool, keep: bool) {
+        let kind = if smart {
+            Kind::SmartPlaylist
+        } else {
+            Kind::Playlist
+        };
+        if name.is_empty() || !self.playlists().has(name, kind) {
             return;
         }
         let settings = &self.imp().settings;
         if !keep {
-            self.let_go_of_copy(name);
+            self.let_go_of_copy(name, kind);
             return;
         }
-        if let Some(other) = copies::colliding_copy(&copies::all_kept(settings), name, name) {
+        if let Some(other) = self.playlists().colliding_copy(name, kind, name) {
             self.add_toast(i18n_k(
                 // Translators: `{playlist}` must be left unmodified; it is
                 // expanded to the name of a playlist
@@ -718,7 +731,7 @@ impl Window {
                     if response == "replace" {
                         win.send_write(&name, true, true);
                     } else {
-                        win.stop_keeping(&name);
+                        win.stop_keeping_copy(&name);
                     }
                 }
             ),
