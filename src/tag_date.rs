@@ -164,15 +164,20 @@ impl DateSpan {
     }
 
     // The span that covers both, from the earlier start to the later end:
-    // "1726" starts before "1726-03" and ends after it
+    // "1726" starts before "1726-03" and ends after it. Of two that start
+    // or end on the same day, the one that says less goes: "1726" and
+    // "1726-01" start on the same day, and their span is "1726", whichever
+    // comes first, as the order of a work's credits is no order of dates
     pub(crate) fn union(self, other: Self) -> Self {
+        let starts = |date: TagDate| (first_day(date), date.month.is_some(), date.day.is_some());
+        let ends = |date: TagDate| (last_day(date), date.month.is_none(), date.day.is_none());
         DateSpan {
-            start: if first_day(other.start) < first_day(self.start) {
+            start: if starts(other.start) < starts(self.start) {
                 other.start
             } else {
                 self.start
             },
-            end: if last_day(other.end) > last_day(self.end) {
+            end: if ends(other.end) > ends(self.end) {
                 other.end
             } else {
                 self.end
@@ -401,6 +406,16 @@ mod tests {
         // A year covers its months, before and after them
         assert_eq!(union("1726-03", "1726"), "1726");
         assert_eq!(union("1726-03/1727", "1726-01"), "1726-01/1727");
+        // Whichever comes first, of two that start or end on one day
+        for (a, b, both) in [
+            ("1726-01", "1726", "1726"),
+            ("1726-12", "1726", "1726"),
+            ("1726-03-01", "1726-03", "1726-03"),
+            ("1726-01/1727", "1726/1726-05", "1726/1727"),
+        ] {
+            assert_eq!(union(a, b), both, "{a} and {b}");
+            assert_eq!(union(b, a), both, "{b} and {a}");
+        }
 
         let mut spans = ["1726/1731", "1721/1723", "1721", "1726-03", "1720-12"]
             .map(|text| DateSpan::parse(text).unwrap());
