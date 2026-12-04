@@ -74,6 +74,13 @@ impl PlayerAsk {
     pub(crate) fn new() -> Self {
         Self(Arc::new(AtomicBool::new(true)))
     }
+
+    // Takes back this ask alone, once the player asked for the same album
+    // again: the wait goes on with the later ask, which `take_back()` would
+    // end as well, and this one's job is skipped, unless it's being read
+    pub(crate) fn withdraw(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 // What a job gave: its album's slot is set if the read was definitive, and
