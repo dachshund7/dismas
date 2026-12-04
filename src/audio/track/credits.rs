@@ -284,6 +284,14 @@ impl TrackCredits {
             credits.work_names = hierarchy.search_names();
             credits.work_forms = hierarchy.forms();
             credits.work_keys = hierarchy.keys();
+            // After the tag's, as far as names are kept, each once, as the
+            // plugin names them as Picard does
+            let mut arrangers: HashSet<String> = credits.arrangers.iter().cloned().collect();
+            for name in hierarchy.arrangers().into_iter().map(name_start) {
+                if credits.arrangers.len() < MAX_CREDITS && arrangers.insert(name.to_string()) {
+                    credits.arrangers.push(name.to_string());
+                }
+            }
             credits.performance_attributes = hierarchy.performance_attributes();
         }
         // The hierarchy has the numbers of every level, so the movement

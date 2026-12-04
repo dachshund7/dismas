@@ -136,13 +136,15 @@ pub(crate) fn search_key(
 // The text of the tags of a track that searching looks into: the text of
 // its tags, and the names and the keys of the works the "Work Hierarchy"
 // plugin gives, which lofty leaves out of `tag`, as "B minor" for a work
-// that its title calls "h-Moll"
+// that its title calls "h-Moll", and the arrangers, whom it adds to the
+// tag's
 pub(crate) fn track_search_text(tag: &Tag, credits: &TrackCredits) -> String {
     let mut text = tag_search_text(tag);
     let works = credits
         .work_names
         .iter()
         .chain(&credits.work_keys)
+        .chain(&credits.arrangers)
         .join(" ");
     if !works.is_empty() {
         text.push(' ');

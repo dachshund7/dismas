@@ -227,6 +227,11 @@ struct HierarchyWork {
     // of the plugin; `None` if it didn't record them
     #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
     writers: Option<Vec<HierarchyArtist>>,
+    // Those credited with arranging it, as arranger, orchestrator or vocal
+    // arranger, from version 0.7 of the plugin; `None` if it didn't record
+    // them
+    #[serde(default, deserialize_with = "some_at_most::<MAX_LIST_LEN, _, _>")]
+    arrangers: Option<Vec<HierarchyArtist>>,
     // How MusicBrainz links the work to its parent, e.g. "act"
     #[serde(default, deserialize_with = "at_most::<MAX_LIST_LEN, _, _>")]
     part_attributes: Vec<String>,
@@ -257,7 +262,7 @@ struct HierarchyLink {
     title: Option<String>,
 }
 
-// A composer or a writer of a work
+// A composer, a writer or an arranger of a work
 #[derive(Debug, Deserialize)]
 struct HierarchyArtist {
     id: Option<String>,
@@ -643,6 +648,23 @@ impl WorkHierarchy {
             .unique()
             .take(credits::MAX_CREDITS)
             .cloned()
+            .collect()
+    }
+
+    // The names of those who arranged the works a track performs, or the
+    // works they're part of, each once: Picard's arranger tag names those
+    // of the works performed, but not those of an arrangement whose
+    // movements are, as the orchestrator of a suite
+    pub(super) fn arrangers(&self) -> Vec<&str> {
+        self.segments
+            .iter()
+            .flat_map(|segment| &segment.path)
+            .flat_map(|work| work.arrangers.iter().flatten())
+            .filter_map(|arranger| arranger.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unique()
+            .take(credits::MAX_CREDITS)
             .collect()
     }
 
@@ -1603,6 +1625,7 @@ mod tests {
         let json = format!(
             r#"{{"version":1,"segments":[{{"attributes":[{names}],"path":[{{"id":"w1",
                 "aliases":[{names}],"composers":[{composers}],"writers":[{composers}],
+                "arrangers":[{composers}],
                 "part_attributes":[{names}],"collections":null}}]}}]}}"#,
             names = list(r#""a""#, 10_000),
             composers = list(r#"{"id":"c1"}"#, 10_000),
@@ -1615,6 +1638,7 @@ mod tests {
         assert_eq!(work.aliases.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         assert_eq!(work.composers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         assert_eq!(work.writers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
+        assert_eq!(work.arrangers.as_ref().map(Vec::len), Some(MAX_LIST_LEN));
         // No more of them together than a credit has
         assert_eq!(
             work.music_credits().map(|credited| credited.len()),
@@ -1736,6 +1760,34 @@ mod tests {
             credits.movement_label().as_deref(),
             Some("Part II: no. 22. Chorus")
         );
+    }
+
+    // An arrangement whose movements a track performs credits its arranger
+    // on the arrangement, which Picard's arranger tag leaves out, and the
+    // tag's arrangers come first, each once
+    #[test]
+    fn the_arrangers_of_every_level_join_the_tags() {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::Arranger, "Ferruccio Busoni".to_string());
+        let arranger = |name: &str| serde_json::json!({ "id": name, "name": name });
+        let json = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 0, "path": [
+                { "id": "suite", "title": "Suite", "name": "Suite",
+                  "arrangers": [arranger("Maurice Ravel"), arranger(" ")] },
+                { "id": "i", "title": "Suite: I. Prelude", "name": "Prelude", "number": 1,
+                  "arrangers": [arranger("Ferruccio Busoni"), arranger("Maurice Ravel")] },
+            ],
+        }]});
+        let extra = ExtraComments {
+            work_hierarchy: Some(with_mbids(&json.to_string())),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse(&json.to_string()).unwrap().arrangers(),
+            ["Maurice Ravel", "Ferruccio Busoni"]
+        );
+        let credits = TrackCredits::from_tag(&tag, &extra);
+        assert_eq!(credits.arrangers, ["Ferruccio Busoni", "Maurice Ravel"]);
     }
 
     // A section of a work in a track is a movement of the work its id
