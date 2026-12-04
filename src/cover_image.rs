@@ -113,15 +113,23 @@ impl CoverImage {
         })
     }
 
-    // The pixels of a texture made from a cover, without its transparency
+    // The pixels of a texture made from a cover, with its transparency,
+    // straight, as a cover decoded keeps it: dropped, GDK would make the
+    // transparent pixels black, which the backdrop would blur in
     pub(crate) fn from_texture(texture: &gdk::Texture) -> Option<Self> {
         let width = u32::try_from(texture.width()).ok()?;
         let height = u32::try_from(texture.height()).ok()?;
+        let has_alpha = texture_has_alpha(texture);
+        let (format, channels) = if has_alpha {
+            (gdk::MemoryFormat::R8g8b8a8, 4)
+        } else {
+            (gdk::MemoryFormat::R8g8b8, 3)
+        };
         let mut downloader = gdk::TextureDownloader::new(texture);
-        downloader.set_format(gdk::MemoryFormat::R8g8b8);
+        downloader.set_format(format);
         let (bytes, stride) = downloader.download_bytes();
 
-        let row_len = width as usize * 3;
+        let row_len = width as usize * channels;
         if row_len == 0 || height == 0 || stride < row_len {
             return None;
         }
@@ -136,7 +144,7 @@ impl CoverImage {
         Some(CoverImage {
             width,
             height,
-            has_alpha: false,
+            has_alpha,
             pixels,
         })
     }
@@ -333,6 +341,20 @@ impl CoverImage {
     }
 }
 
+// Whether the pixels of a texture have transparency, by their format
+fn texture_has_alpha(texture: &gdk::Texture) -> bool {
+    !matches!(
+        texture.format(),
+        gdk::MemoryFormat::R8g8b8
+            | gdk::MemoryFormat::B8g8r8
+            | gdk::MemoryFormat::R16g16b16
+            | gdk::MemoryFormat::R16g16b16Float
+            | gdk::MemoryFormat::R32g32b32Float
+            | gdk::MemoryFormat::G8
+            | gdk::MemoryFormat::G16
+    )
+}
+
 // One of the album grid's thumbnails, scaled down to `size` when it's
 // larger, as when the grid shows its covers smaller than it can, or on a
 // monitor with a smaller scale than another one connected: a texture of
@@ -354,16 +376,7 @@ pub(crate) fn read_thumbnail(path: &Path, size: u32) -> Option<gdk::Texture> {
 
     // The PNG thumbnails have transparency, which is averaged premultiplied,
     // so that the transparent pixels don't darken the edges of the others
-    let has_alpha = !matches!(
-        texture.format(),
-        gdk::MemoryFormat::R8g8b8
-            | gdk::MemoryFormat::B8g8r8
-            | gdk::MemoryFormat::R16g16b16
-            | gdk::MemoryFormat::R16g16b16Float
-            | gdk::MemoryFormat::R32g32b32Float
-            | gdk::MemoryFormat::G8
-            | gdk::MemoryFormat::G16
-    );
+    let has_alpha = texture_has_alpha(&texture);
     let (format, channels) = if has_alpha {
         (gdk::MemoryFormat::R8g8b8a8Premultiplied, 4)
     } else {
@@ -888,6 +901,15 @@ mod tests {
         assert_eq!((thumbnail.width, thumbnail.height), (100, 100));
         assert!(stays_red(&thumbnail.pixels));
         let backdrop = cover.backdrop().unwrap();
+        assert!(backdrop.has_alpha);
+        assert!(stays_red(&backdrop.pixels));
+
+        // The backdrop is made from the texture the player shows, which
+        // keeps the transparency
+        let read = CoverImage::from_texture(&red_and_transparent(240).into_texture()).unwrap();
+        assert!(read.has_alpha);
+        assert_eq!(read.pixels, red_and_transparent(240).pixels);
+        let backdrop = read.backdrop().unwrap();
         assert!(backdrop.has_alpha);
         assert!(stays_red(&backdrop.pixels));
     }
