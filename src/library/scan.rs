@@ -1060,7 +1060,7 @@ fn work_entry(credits: &TrackCredits, artist: Option<&str>) -> Option<WorkEntry>
             .and_then(|arrangement| arrangement.of_id.clone()),
         part_ids: (!credits.work_part_ids.is_empty()).then(|| credits.work_part_ids.join("\n")),
         composed: match credits.work_composed.as_slice() {
-            [composed] => Some(composed.to_string()),
+            [Some(composed)] => Some(composed.to_string()),
             _ => None,
         },
     })

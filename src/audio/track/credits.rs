@@ -155,9 +155,10 @@ pub(crate) struct TrackCredits {
     // The keys of the works, e.g. "B minor", from the "Work Hierarchy"
     // plugin, see `WorkHierarchy::keys()`
     pub(crate) work_keys: Vec<String>,
-    // When the works were composed, one span for each, from the "Work
-    // Hierarchy" plugin, see `WorkHierarchy::composed()`
-    pub(crate) work_composed: Vec<DateSpan>,
+    // When the works were composed, one span for each, or `None` for a
+    // work without a date, from the "Work Hierarchy" plugin, see
+    // `WorkHierarchy::composed()`
+    pub(crate) work_composed: Vec<Option<DateSpan>>,
     // How MusicBrainz links the recording to its works, e.g. "live", from
     // the "Work Hierarchy" plugin
     pub(crate) performance_attributes: Vec<String>,

@@ -702,9 +702,10 @@ impl WorkHierarchy {
     // which are those of the nearest work that credits any. Or else the
     // span of those of the parts of it the track has, as for Beethoven's
     // Bagatelles, op. 126, which MusicBrainz dates one by one and not as a
-    // set. A tag without the work, from before the plugin gave dates, has
-    // none
-    pub(super) fn composed(&self) -> Vec<DateSpan> {
+    // set. `None` for a work without a date, so that a track of two works
+    // with one of them dated isn't taken for a track of that one. A tag
+    // without the work, from before the plugin gave dates, has none
+    pub(super) fn composed(&self) -> Vec<Option<DateSpan>> {
         // Each work's own or inherited span, and the span of its parts
         let mut works: Vec<(Option<&str>, Option<DateSpan>, Option<DateSpan>)> = Vec::new();
         for segment in &self.segments {
@@ -736,7 +737,7 @@ impl WorkHierarchy {
         }
         works
             .into_iter()
-            .filter_map(|(_, own, parts)| own.or(parts))
+            .map(|(_, own, parts)| own.or(parts))
             .collect()
     }
 
@@ -1158,7 +1159,7 @@ mod tests {
                 .unwrap()
                 .composed()
                 .iter()
-                .map(ToString::to_string)
+                .map(|composed| composed.map(|composed| composed.to_string()))
                 .collect::<Vec<_>>()
         };
 
@@ -1168,7 +1169,7 @@ mod tests {
                 work("partitas", by(&["1726/1731", "1730/1735"])),
                 work("i", by(&["1726"])),
             ] }])),
-            ["1726/1735"]
+            [Some("1726/1735".to_string())]
         );
         // The nearest dated work above it, past one that credits its
         // composer undated
@@ -1179,7 +1180,7 @@ mod tests {
                 work("bwv846", by(&[])),
                 work("prelude", by(&["1720"])),
             ] }])),
-            ["1722"]
+            [Some("1722".to_string())]
         );
         // The parts it has, when none above is dated, over the segments of
         // the work
@@ -1188,10 +1189,10 @@ mod tests {
                 { "work_index": 0, "path": [work("op126", by(&[])), work("1", by(&["1824-02"]))] },
                 { "work_index": 0, "path": [work("op126", by(&[])), work("2", by(&["1824-05"]))] },
             ])),
-            ["1824-02/1824-05"]
+            [Some("1824-02/1824-05".to_string())]
         );
-        // A span for each work, and none for one without dates, nor for a
-        // tag without the work
+        // A span for each work, or none for one without dates, and nothing
+        // for a tag without the work
         assert_eq!(
             composed(serde_json::json!([
                 { "work_index": 0, "path": [work("bwv1047", by(&["1721"]))] },
@@ -1199,7 +1200,7 @@ mod tests {
                 { "work_index": 0, "path": [work("undated", by(&[]))] },
                 { "path": [work("old", by(&["1800"]))] },
             ])),
-            ["1721", "1806"]
+            [Some("1721".to_string()), Some("1806".to_string()), None]
         );
         // A date the tag writes as something else is left out, and the
         // rest of the tag still read
@@ -1209,7 +1210,7 @@ mod tests {
             { "id": "p", "title": "W: I. P", "name": "P", "number": 1, "composers": [] },
         ] }] });
         let hierarchy = parse(&json.to_string()).unwrap();
-        assert!(hierarchy.composed().is_empty());
+        assert_eq!(hierarchy.composed(), [None]);
         assert_eq!(hierarchy.composer_ids(), Some(vec![A.to_string()]));
     }
 

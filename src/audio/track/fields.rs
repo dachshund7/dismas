@@ -375,7 +375,7 @@ impl FieldParts<'_> {
         lines.push(FieldCode::Collection, credits.work_collection.as_deref());
         lines.extend(FieldCode::Form, &credits.work_forms);
         lines.extend(FieldCode::Key, &credits.work_keys);
-        for composed in &credits.work_composed {
+        for composed in credits.work_composed.iter().flatten() {
             lines.push_string(FieldCode::Composed, &composed.to_string());
         }
         for number in catalogue_numbers(credits, self.title) {

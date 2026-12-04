@@ -2815,7 +2815,7 @@ fn tagged_test_files(name: &str) -> (PathBuf, Vec<PathBuf>) {
                   "name": "Brandenburg Concerto no. 2 in F major, BWV 1047",
                   "type": "Concerto", "keys": ["F major"],
                   "composers": [{ "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
-                                  "name": "Johann Sebastian Bach", "date": "1721" }],
+                                  "name": "Johann Sebastian Bach", "date": "1718/1721-03" }],
                   "arrangers": [{ "id": "c3d2e1f0-0000-4000-8000-000000000001",
                                   "name": "Gustav Mahler" }] },
                 { "id": "2b1e1fe4-66f7-4e1f-c5c4-7e2b9f7d4a0c",
@@ -3275,8 +3275,10 @@ fn the_queue_and_the_library_find_the_same_tracks() {
         ("form:concerto", 1),
         ("key:\"f major\"", 1),
         ("arranger:mahler", 1),
-        ("composed:1721", 1),
-        ("composed:<1721", 0),
+        ("composed:1719", 1),
+        ("composed:1721-03", 1),
+        ("composed:1721-04", 0),
+        ("composed:<1718", 0),
         ("mahler", 1),
         ("catalogue:bwv825", 1),
         ("catalogue:bwv", 2),
@@ -4747,7 +4749,8 @@ fn a_count_in_the_pickers_is_what_picking_shows() {
 
 // A work was composed over the dates of all its tracks, as a cycle that
 // MusicBrainz dates song by song, while the track of two works dates
-// neither, as the library lists it under one of them
+// neither, as the library lists it under one of them, even when only the
+// other is dated
 #[test]
 fn a_work_is_composed_over_the_dates_of_its_tracks() {
     let cycle = "1b2c3d4e-0000-4000-8000-000000000001";
@@ -4779,12 +4782,13 @@ fn a_work_is_composed_over_the_dates_of_its_tracks() {
             &[("WORK_HIERARCHY", &hierarchy.to_string())],
         );
     }
-    let work = |id: &str, name: &str, date: &str| serde_json::json!({ "id": id, "title": name, "name": name, "composers": dated(date) });
+    // Ständchen, which the track is listed under, without a date
+    let work = |id: &str, name: &str, composers: &serde_json::Value| serde_json::json!({ "id": id, "title": name, "name": name, "composers": composers });
     let hierarchy = serde_json::json!({ "version": 1, "segments": [
         { "work_index": 0, "path": [
-            work("1b2c3d4e-0000-4000-8000-000000000021", "Ständchen", "1828") ] },
+            work("1b2c3d4e-0000-4000-8000-000000000021", "Ständchen", &schubert) ] },
         { "work_index": 0, "path": [
-            work("1b2c3d4e-0000-4000-8000-000000000022", "Ave Maria", "1825") ] },
+            work("1b2c3d4e-0000-4000-8000-000000000022", "Ave Maria", &dated("1825")) ] },
     ] });
     let both = music.join("Recital").join("01.wav");
     tagged_wav_with(
