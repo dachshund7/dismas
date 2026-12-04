@@ -456,14 +456,19 @@ impl WorkHierarchy {
                             position: work.position.and_then(|n| u32::try_from(n).ok()),
                             numeral: work.numeral.as_deref(),
                             // As much of each name as the other tags keep,
-                            // see `MAX_NAMES_LEN`; there are no more of
-                            // them than `MAX_CREDITS`, see `music_credits()`
+                            // see `MAX_NAMES_LEN`, each once, as one who
+                            // wrote the music and the words is both a
+                            // composer and a writer, see `music_credits()`
                             composers: work.music_credits().map(|artists| {
-                                artists
-                                    .iter()
-                                    .filter_map(|artist| artist.name.as_deref())
-                                    .map(|name| search::text_start(name, credits::MAX_NAMES_LEN))
-                                    .collect()
+                                distinct(
+                                    artists
+                                        .iter()
+                                        .filter_map(|artist| artist.name.as_deref())
+                                        .map(|name| {
+                                            search::text_start(name.trim(), credits::MAX_NAMES_LEN)
+                                        }),
+                                )
+                                .collect()
                             }),
                             collection: work
                                 .collections
@@ -1886,6 +1891,20 @@ mod tests {
             "work_index": 1, "path": [
                 work("musical", artist("Composer"), serde_json::json!([])),
                 work("song", serde_json::json!([]), artist("Writer")),
+            ],
+        }] });
+        assert_eq!(
+            work_hierarchy_labels(&json.to_string()).map(|labels| labels.composers),
+            Some(vec!["Writer".to_string()])
+        );
+
+        // One who wrote the music and the words is named once, as a blank
+        // name isn't at all
+        let both = serde_json::json!([{ "id": B, "name": "Writer " }, { "id": C, "name": " " }]);
+        let json = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 1, "path": [
+                work("musical", artist("Composer"), serde_json::json!([])),
+                work("song", artist("Writer"), both),
             ],
         }] });
         assert_eq!(
