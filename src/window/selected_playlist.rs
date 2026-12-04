@@ -443,11 +443,23 @@ impl Window {
             return;
         }
 
-        // It could have been deleted while the toast was up
-        let selected = if playlists::exists(&replaced.selected) {
-            replaced.selected.as_str()
-        } else {
-            ""
+        // Its tracks are read before anything changes. It could have been
+        // deleted while the toast was up, or be unreadable, and the queue
+        // takes its place, from the tracks put back in the queue's file
+        // rather than read from it again: one emptied and left selected
+        // would be saved over it with the next tracks added
+        let queue = || replaced.queue.files.clone();
+        let (selected, files) = match replaced.selected.as_str() {
+            "" => ("", queue()),
+            name if !playlists::exists(name) => ("", queue()),
+            name => {
+                if let Some(files) = playlists::load(name) {
+                    (name, files)
+                } else {
+                    self.add_toast(i18n("Unable to open the playlist"));
+                    ("", queue())
+                }
+            }
         };
 
         // The dropped tracks stop first: points are saved from the current
@@ -467,7 +479,7 @@ impl Window {
         // load marks the tracks it put in again, unless it stopped as it
         // was put back, as when its rule changed meanwhile
         self.put_back_following(replaced.following.as_ref());
-        self.load_playlist(selected, false, None);
+        self.load_playlist_files(selected, files, false, None);
     }
 
     // Puts the tracks of the playlist in the queue; the tracks of the
@@ -519,7 +531,17 @@ impl Window {
             self.add_toast(i18n("Unable to open the playlist"));
             return;
         };
+        self.load_playlist_files(name, files, play, start);
+    }
 
+    // The same with its tracks, `files`, read already
+    fn load_playlist_files(
+        &self,
+        name: &str,
+        files: Vec<gio::File>,
+        play: bool,
+        start: Option<ResumePoint>,
+    ) {
         // The tracks of an album could be showing in its place
         self.show_playlist_view();
 
