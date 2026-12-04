@@ -983,9 +983,10 @@ impl LibraryView {
         imp.works_read.replace(Some(read));
 
         // A new search, or another sort, shows what it found from the top,
-        // with the header of the first work. The list keeps its place by an item, so it's given
-        // a new model, which it shows from the first work, and then it's
-        // scrolled to the top, unless a work was gone to meanwhile
+        // with the header of the first work. The list keeps its place by an
+        // item, so it's given a new model, which it shows from the first
+        // work, and then it's scrolled to the top, unless a work was gone
+        // to meanwhile
         let store = if new_search {
             // The work that was open closes, as the list starts again
             self.close_work(false);
@@ -1154,15 +1155,7 @@ fn work_tooltip(work: &library::WorkInfo) -> String {
             &[("work", &arrangement.of)],
         )
     });
-    let composed = work.composed.map(|composed| {
-        i18n_k(
-            // Translators: `{years}` must be left unmodified; it is
-            // expanded to the year a work was composed in, e.g. 1721, or
-            // the years, e.g. 1717–1723
-            "Composed {years}",
-            &[("years", &work_row::composed_years(composed))],
-        )
-    });
+    let composed = work.composed.map(work_row::composed_label);
     [
         Some(work.title.as_deref().unwrap_or(&work.name)),
         arrangement.as_deref(),

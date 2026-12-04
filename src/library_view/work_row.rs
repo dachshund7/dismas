@@ -98,8 +98,9 @@ impl WorkRow {
 
     // Shows a work: its name, then, dimmed, what it arranges and the
     // collection it's in, the years it was composed in, the number of its
-    // recordings, and a heart before them for a favorite. A work that changed is shown again in the row bound
-    // to it, as the list binds the row again only for another item
+    // recordings, and a heart before them for a favorite. A work that
+    // changed is shown again in the row bound to it, as the list binds the
+    // row again only for another item
     pub(crate) fn show(&self, work: &library::WorkInfo) {
         let imp = self.imp();
         // What an arrangement is, e.g. "for two pianos, Busoni", tells it
@@ -113,10 +114,14 @@ impl WorkRow {
         imp.name.set_markup(&with_dimmed(&work.name, &more));
         imp.count.set_label(&work.recordings.to_string());
         imp.heart.set_visible(work.favorite);
-        let composed = work.composed.map(composed_years);
-        imp.composed
-            .set_label(composed.as_deref().unwrap_or_default());
-        imp.composed.set_visible(composed.is_some());
+        // Screen readers say what the years are, as the tooltip does,
+        // rather than read two numbers in a row
+        if let Some(composed) = work.composed {
+            imp.composed.set_label(&composed_years(composed));
+            imp.composed
+                .update_property(&[gtk::accessible::Property::Label(&composed_label(composed))]);
+        }
+        imp.composed.set_visible(work.composed.is_some());
     }
 
     // The covers of the albums of the work, once it has opened
@@ -184,9 +189,20 @@ impl WorkRow {
     }
 }
 
+// When a work was composed, as its tooltip says, e.g. "Composed 1721"
+pub(super) fn composed_label(composed: DateSpan) -> String {
+    i18n_k(
+        // Translators: `{years}` must be left unmodified; it is expanded
+        // to the year a work was composed in, e.g. 1721, or the years,
+        // e.g. 1717–1723
+        "Composed {years}",
+        &[("years", &composed_years(composed))],
+    )
+}
+
 // The years a work was composed in, "1721", or "1717–1723" for a span of
 // years, whatever the dates say of the months and days
-pub(super) fn composed_years(composed: DateSpan) -> String {
+fn composed_years(composed: DateSpan) -> String {
     let (start, end) = (composed.start.year, composed.end.year);
     if start == end {
         start.to_string()

@@ -1248,7 +1248,12 @@ impl LibraryView {
         } else {
             (&*imp.sort_menu, i18n("Sort Albums"))
         };
-        imp.sort_button.set_menu_model(Some(sort_menu));
+        // Only when it changes: setting it makes another popover, which
+        // would close the menu when the library is read again while it's
+        // open
+        if imp.sort_button.menu_model().as_ref() != Some(sort_menu) {
+            imp.sort_button.set_menu_model(Some(sort_menu));
+        }
         imp.sort_button.set_tooltip_text(Some(&sort_tooltip));
         self.update_sort_icon();
         imp.tracks_button.set_visible(!works);
