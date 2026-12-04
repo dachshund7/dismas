@@ -127,7 +127,40 @@ impl Window {
                     self.end_startup();
                 }
             }
+            None => {
+                self.set_aside_unreadable_queue();
+                self.end_startup();
+            }
             _ => self.end_startup(),
+        }
+    }
+
+    // The queue starts empty when its file can't be read, which the tracks
+    // added would then be written over: the file is set aside, see
+    // `PlaylistStore::set_aside_queue()`, and the toast shows where
+    fn set_aside_unreadable_queue(&self) {
+        match self.playlists().set_aside_queue() {
+            Ok((aside, ended)) => {
+                log::warn!("The queue couldn't be read, and was moved to {aside:?}");
+                self.queue_started_over(ended);
+                let aside = gio::File::for_path(aside);
+                self.add_toast_with_button(
+                    i18n("Unable to read the queue, which was moved aside"),
+                    i18n("Show"),
+                    move |win| {
+                        let aside = aside.clone();
+                        glib::spawn_future_local(clone!(
+                            #[weak]
+                            win,
+                            async move { win.open_containing_folder(&aside).await }
+                        ));
+                    },
+                );
+            }
+            Err(e) => {
+                log::warn!("Unable to move aside the queue that couldn't be read: {e}");
+                self.add_toast(i18n("Unable to read the queue"));
+            }
         }
     }
 

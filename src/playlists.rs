@@ -572,12 +572,46 @@ pub(crate) fn load(name: &str) -> Option<Vec<gio::File>> {
     load_in(&data_dir(), name)
 }
 
+// A queue whose file can't be looked for, as its folder can't be read for
+// a moment, can't be read, rather than being one never saved: what's
+// written over it would lose its tracks
 fn load_in(dir: &Path, name: &str) -> Option<Vec<gio::File>> {
     let path = path_in(dir, name)?;
-    if name.is_empty() && !path.exists() {
-        return Some(Vec::new());
+    if name.is_empty() {
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return Some(Vec::new()),
+            Err(e) => {
+                warn!("Unable to look for the queue's file: {e}");
+                return None;
+            }
+        }
     }
     read_m3u(&path)
+}
+
+// Moves the queue's file, which can't be read, out of the way of the
+// tracks the queue gets next, to a name no file has: "queue-unreadable",
+// then "queue-unreadable-2"… Gives its new path
+fn set_aside_queue_in(dir: &Path) -> std::io::Result<PathBuf> {
+    const MOST_SET_ASIDE: usize = 100;
+    let path = queue_path_in(dir);
+    for n in 1..=MOST_SET_ASIDE {
+        let name = match n {
+            1 => format!("queue-unreadable.{EXTENSION}"),
+            n => format!("queue-unreadable-{n}.{EXTENSION}"),
+        };
+        let aside = dir.join(name);
+        match utils::rename_without_replacing(&path, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "too many queues set aside",
+    ))
 }
 
 // Adds tracks at the end of a playlist that isn't selected, whose tracks
@@ -2285,6 +2319,30 @@ mod tests {
         assert!(append_in(&dir, "Gone", &[file("d.opus")]).is_err());
         assert!(!path_in(&dir, "Gone").unwrap().exists());
         assert!(append_in(&dir, "../x", &[file("d.opus")]).is_err());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // A queue whose file can't be looked for isn't one never saved, which
+    // the tracks added would be written over
+    #[test]
+    fn a_queue_that_cant_be_looked_for_isnt_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-test-XXXXXX")).unwrap();
+        let file = |name: &str| gio::File::for_path(Path::new("/music").join(name));
+        write_path(&path_in(&dir, "").unwrap(), &[file("a.opus")]).unwrap();
+        let set_mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // EACCES here, EIO or ESTALE elsewhere
+        set_mode(0o600);
+        let loaded = load_in(&dir, "");
+        set_mode(0o700);
+        // Root looks anyway
+        if !is_root() {
+            assert_eq!(loaded, None);
+        }
+        assert_eq!(load_in(&dir, "").unwrap().len(), 1);
 
         std::fs::remove_dir_all(dir).unwrap();
     }

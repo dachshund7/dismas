@@ -456,6 +456,18 @@ impl PlaylistStore {
         self.queue_started_over()
     }
 
+    // The same for a queue whose file can't be read at startup, as one
+    // that root restored from a backup: the file is set aside, see
+    // `set_aside_queue_in()`, rather than being written over by the tracks
+    // added next, and only then does the queue start over, as its order
+    // from before a shuffle, what it followed and its marks went with the
+    // tracks in the file. One that can't be set aside keeps all it had.
+    // Gives the file's new path, and the following that ended
+    pub(crate) fn set_aside_queue(&self) -> std::io::Result<(PathBuf, Option<Following>)> {
+        let aside = set_aside_queue_in(&self.dir)?;
+        Ok((aside, self.queue_started_over()))
+    }
+
     // What playing dropped tracks is about to replace of the queue, for
     // the Undo, see `put_back_queue()`: its tracks, from its file, which
     // also has those that couldn't be read, or from `loaded` if it can't
@@ -872,6 +884,38 @@ mod tests {
         assert_eq!(load_in(&store.dir, "").unwrap().len(), 0);
         assert!(!is_shuffled_in(&store.dir, ""));
         assert_eq!(store.following(""), None);
+    }
+
+    // A queue whose file can't be read at startup is set aside, never over
+    // one set aside before, rather than written over by the tracks added
+    #[test]
+    fn a_queue_that_cannot_be_read_is_set_aside() {
+        let store = store();
+        filled(&store, "");
+        let (aside, ended) = store.set_aside_queue().unwrap();
+        assert_eq!(aside, store.dir.join("queue-unreadable.m3u8"));
+        assert_eq!(read_m3u(&aside).unwrap().len(), 2);
+        assert_eq!(ended, Some(following("Bach")));
+        assert_eq!(load_in(&store.dir, "").unwrap().len(), 0);
+        assert!(!is_shuffled_in(&store.dir, ""));
+        assert_eq!(store.following(""), None);
+        assert!(picks(&store).is_empty());
+
+        save_in(&store.dir, "", &files(&["c"]));
+        let (second, ended) = store.set_aside_queue().unwrap();
+        assert_eq!(second, store.dir.join("queue-unreadable-2.m3u8"));
+        assert_eq!(read_m3u(&second).unwrap().len(), 1);
+        assert_eq!(ended, None);
+        assert_eq!(read_m3u(&aside).unwrap().len(), 2);
+
+        // One that can't be moved keeps all it had
+        filled(&store, "");
+        if let Some(_read_only) = ReadOnly::new(store.dir.clone()) {
+            assert!(store.set_aside_queue().is_err());
+            assert_eq!(load_in(&store.dir, "").unwrap().len(), 2);
+            assert!(is_shuffled_in(&store.dir, ""));
+            assert_eq!(store.following(""), Some(following("Bach")));
+        }
     }
 
     // A following that a newer version wrote, which this one can't read,

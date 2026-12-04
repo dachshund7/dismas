@@ -340,11 +340,12 @@ impl Window {
         emptied
     }
 
-    // The queue's file was emptied, or is to be replaced, at startup,
-    // without `clear_queue()`, as its tracks aren't loaded: the order from
-    // before a shuffle goes, and the smart playlist it followed, see
-    // `PlaylistStore::queue_started_over()`, or `restart_queue()`, which
-    // empties its file first, either giving the following that `ended`
+    // The queue's file was emptied, set aside, or is to be replaced, at
+    // startup, without `clear_queue()`, as its tracks aren't loaded: the
+    // order from before a shuffle goes, and the smart playlist it followed,
+    // see `PlaylistStore::queue_started_over()`, or `restart_queue()`,
+    // which empties its file first, or `set_aside_queue()`, each giving the
+    // following that `ended`
     pub(super) fn queue_started_over(&self, ended: Option<Following>) {
         self.following_stopped(ended.as_ref());
         self.sync_queue_shuffled();
