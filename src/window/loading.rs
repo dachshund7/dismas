@@ -751,7 +751,10 @@ impl Window {
         // aren't: when the cover files of an album change, the scan lists
         // all its tracks. The cache keeps the lack of a cover too, which the
         // tracks of the album still hold, so it's forgotten as well, so that
-        // the tracks read again look for their cover again
+        // the tracks read again look for their cover again. A slot never
+        // read, nor being read, isn't: the track read again takes it again,
+        // with the other tracks of its album, rather than a new one of its
+        // own, which would split the album over two slots
         let mut covers = HashSet::new();
         let mut forgotten = HashSet::new();
         for (track, _) in shown.iter().filter(|(_, changed)| *changed) {
@@ -761,7 +764,9 @@ impl Window {
             if cover_read(track) {
                 covers.insert(uuid.clone());
             }
-            forgotten.insert(uuid);
+            if track.cover_known().is_some() || track.cover_waiting() {
+                forgotten.insert(uuid);
+            }
         }
         let tracks: Vec<Track> = shown
             .into_iter()
