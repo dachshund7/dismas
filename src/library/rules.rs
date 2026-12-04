@@ -1032,11 +1032,13 @@ fn reads_fields(directives: &Directives) -> bool {
     })
 }
 
-// The codes of the fields of a field with numbers whose value for a unit
-// is its first track's, see `Units::value()`
+// The codes of the fields of a field with numbers or dates whose value for
+// a unit is its first track's, see `Units::value()`
 fn field_number(field: Field) -> Option<&'static [FieldCode]> {
     match field.source() {
-        search_query::Source::Tags(codes) if field.kind() == Kind::Number => Some(codes),
+        search_query::Source::Tags(codes) if matches!(field.kind(), Kind::Number | Kind::Date) => {
+            Some(codes)
+        }
         _ => None,
     }
 }
@@ -1585,10 +1587,12 @@ impl Units {
             return value;
         }
         let codes = field_number(field)?;
-        field_values(self.firsts[unit].fields.as_deref()?, codes)
-            .next()?
-            .parse()
-            .ok()
+        let value = field_values(self.firsts[unit].fields.as_deref()?, codes).next()?;
+        // A date by when it starts, as "1726/1731" by 1726
+        match field.kind() {
+            Kind::Date => search_query::tagged_span(value).map(|(start, _)| start),
+            _ => value.parse().ok(),
+        }
     }
 
     // The `tied` units in a random order: each as likely as another, or as

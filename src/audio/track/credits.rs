@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::tag_date::{self, DateKind, DateSource, TagDate, TagDates};
+use crate::tag_date::{self, DateKind, DateSource, DateSpan, TagDate, TagDates};
 
 // The most names a credit takes from the tags, far more than a recording
 // has: the credits line looks for each name among the others, and in the
@@ -155,6 +155,9 @@ pub(crate) struct TrackCredits {
     // The keys of the works, e.g. "B minor", from the "Work Hierarchy"
     // plugin, see `WorkHierarchy::keys()`
     pub(crate) work_keys: Vec<String>,
+    // When the works were composed, one span for each, from the "Work
+    // Hierarchy" plugin, see `WorkHierarchy::composed()`
+    pub(crate) work_composed: Vec<DateSpan>,
     // How MusicBrainz links the recording to its works, e.g. "live", from
     // the "Work Hierarchy" plugin
     pub(crate) performance_attributes: Vec<String>,
@@ -284,6 +287,7 @@ impl TrackCredits {
             credits.work_names = hierarchy.search_names();
             credits.work_forms = hierarchy.forms();
             credits.work_keys = hierarchy.keys();
+            credits.work_composed = hierarchy.composed();
             // After the tag's, as far as names are kept, each once, as the
             // plugin names them as Picard does
             let mut arrangers: HashSet<String> = credits.arrangers.iter().cloned().collect();
@@ -365,6 +369,7 @@ impl TrackCredits {
             work_names: Vec::new(),
             work_forms: Vec::new(),
             work_keys: Vec::new(),
+            work_composed: Vec::new(),
             performance_attributes: Vec::new(),
             movement,
             movement_number,

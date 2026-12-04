@@ -6,6 +6,7 @@
 //! names the work a track performs and its movement
 
 use super::*;
+use crate::tag_date::DateSpan;
 
 // A work in a path of the "WORK_HIERARCHY" tag, from the top-level work
 // down to the one the track performs
@@ -267,6 +268,10 @@ struct HierarchyLink {
 struct HierarchyArtist {
     id: Option<String>,
     name: Option<String>,
+    // When they wrote or arranged the work, as MusicBrainz dates the
+    // credit, e.g. "1726/1731", from version 0.7 of the plugin
+    #[serde(default, deserialize_with = "lenient_text")]
+    date: Option<String>,
 }
 
 // The first `N` items of a list, the others being read past without being
@@ -326,6 +331,17 @@ fn lenient_number<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
 }
 
+// A text, or none if the field holds anything else, as one odd field
+// shouldn't make the whole tag unreadable
+fn lenient_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
 impl HierarchyWork {
     fn arrangement(&self) -> Option<Arrangement> {
         let link = self.arrangement_of.as_ref()?;
@@ -363,6 +379,15 @@ impl HierarchyWork {
                 .take(credits::MAX_CREDITS)
                 .collect(),
         )
+    }
+
+    // When its music was written: the span of the dates of the credits for
+    // it, see `music_credits()`; none if none of them is dated
+    fn composed(&self) -> Option<DateSpan> {
+        self.music_credits()?
+            .into_iter()
+            .filter_map(|artist| DateSpan::parse(artist.date.as_deref()?))
+            .reduce(DateSpan::union)
     }
 
     // Whether MusicBrainz links the work to its parent as an act
@@ -665,6 +690,56 @@ impl WorkHierarchy {
             .filter(|name| !name.is_empty())
             .unique()
             .take(credits::MAX_CREDITS)
+            .collect()
+    }
+
+    // When the works a track performs were composed, a span for each work,
+    // the one the plugin picks in a path (`work_index`), as a track can
+    // have two works of different times: from the dated credits for its
+    // music (`HierarchyWork::composed()`), or else those of the nearest
+    // work above it with a dated one, as a Prelude and Fugue of The
+    // Well-Tempered Clavier takes the collection's, unlike its composers,
+    // which are those of the nearest work that credits any. Or else the
+    // span of those of the parts of it the track has, as for Beethoven's
+    // Bagatelles, op. 126, which MusicBrainz dates one by one and not as a
+    // set. A tag without the work, from before the plugin gave dates, has
+    // none
+    pub(super) fn composed(&self) -> Vec<DateSpan> {
+        // Each work's own or inherited span, and the span of its parts
+        let mut works: Vec<(Option<&str>, Option<DateSpan>, Option<DateSpan>)> = Vec::new();
+        for segment in &self.segments {
+            let Some(index) = segment
+                .work_index
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|&index| index < segment.path.len())
+            else {
+                continue;
+            };
+            let (above, below) = segment.path.split_at(index + 1);
+            let work = above.last().and_then(|work| work.id.as_deref());
+            let own = above.iter().rev().find_map(HierarchyWork::composed);
+            let parts = below
+                .iter()
+                .filter_map(HierarchyWork::composed)
+                .reduce(DateSpan::union);
+            // The parts of the same work, over its segments, while works
+            // without an id are told apart
+            match works
+                .iter_mut()
+                .find(|(id, _, _)| id.is_some() && *id == work)
+            {
+                Some((_, _, spans)) => {
+                    *spans = match (*spans, parts) {
+                        (Some(a), Some(b)) => Some(a.union(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                None => works.push((work, own, parts)),
+            }
+        }
+        works
+            .into_iter()
+            .filter_map(|(_, own, parts)| own.or(parts))
             .collect()
     }
 
@@ -1065,6 +1140,80 @@ mod tests {
             parse(&json.to_string()).unwrap().keys(),
             ["B minor", "D major"]
         );
+    }
+
+    // When a work was composed: its own dates, or else those of the
+    // nearest work above it, or else its parts', and one span for each work
+    #[test]
+    fn composed_is_the_span_of_each_work() {
+        let by = |dates: &[&str]| {
+            serde_json::json!(
+                dates
+                    .iter()
+                    .map(|date| serde_json::json!({ "id": A, "name": "A", "date": date }))
+                    .collect::<Vec<_>>()
+            )
+        };
+        let work = |id: &str, composers: serde_json::Value| serde_json::json!({ "id": id, "title": id, "name": id, "composers": composers });
+        let composed = |segments: serde_json::Value| {
+            let json = serde_json::json!({ "version": 1, "segments": segments });
+            parse(&json.to_string())
+                .unwrap()
+                .composed()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+
+        // The work's, its composers' together
+        assert_eq!(
+            composed(serde_json::json!([{ "work_index": 0, "path": [
+                work("partitas", by(&["1726/1731", "1730/1735"])),
+                work("i", by(&["1726"])),
+            ] }])),
+            ["1726/1735"]
+        );
+        // The nearest dated work above it, past one that credits its
+        // composer undated
+        assert_eq!(
+            composed(serde_json::json!([{ "work_index": 2, "path": [
+                work("wtc", by(&["1722"])),
+                work("book", by(&[""])),
+                work("bwv846", by(&[])),
+                work("prelude", by(&["1720"])),
+            ] }])),
+            ["1722"]
+        );
+        // The parts it has, when none above is dated, over the segments of
+        // the work
+        assert_eq!(
+            composed(serde_json::json!([
+                { "work_index": 0, "path": [work("op126", by(&[])), work("1", by(&["1824-02"]))] },
+                { "work_index": 0, "path": [work("op126", by(&[])), work("2", by(&["1824-05"]))] },
+            ])),
+            ["1824-02/1824-05"]
+        );
+        // A span for each work, and none for one without dates, nor for a
+        // tag without the work
+        assert_eq!(
+            composed(serde_json::json!([
+                { "work_index": 0, "path": [work("bwv1047", by(&["1721"]))] },
+                { "work_index": 0, "path": [work("op61", by(&["1806"]))] },
+                { "work_index": 0, "path": [work("undated", by(&[]))] },
+                { "path": [work("old", by(&["1800"]))] },
+            ])),
+            ["1721", "1806"]
+        );
+        // A date the tag writes as something else is left out, and the
+        // rest of the tag still read
+        let json = serde_json::json!({ "version": 1, "segments": [{ "work_index": 0, "path": [
+            { "id": "w", "title": "W", "name": "W",
+              "composers": [{ "id": A, "name": "A", "date": 1791 }] },
+            { "id": "p", "title": "W: I. P", "name": "P", "number": 1, "composers": [] },
+        ] }] });
+        let hierarchy = parse(&json.to_string()).unwrap();
+        assert!(hierarchy.composed().is_empty());
+        assert_eq!(hierarchy.composer_ids(), Some(vec![A.to_string()]));
     }
 
     // A track of part of a work that MusicBrainz doesn't divide into parts

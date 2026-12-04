@@ -68,6 +68,8 @@ pub(crate) enum FieldCode {
     Form,
     // The keys of the work and of its parts, e.g. "b minor"
     Key,
+    // When each work was composed, e.g. "1726/1731", see `DateSpan`
+    Composed,
     // A catalogue number of the work, e.g. "bwv 1047", see
     // `CatalogueNumber::search_text()`
     Catalogue,
@@ -102,7 +104,7 @@ pub(crate) enum FieldCode {
 impl FieldCode {
     // The search syntax will need these to read the lines back
     #[cfg(test)]
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::Title,
         Self::Artist,
         Self::AlbumArtist,
@@ -120,6 +122,7 @@ impl FieldCode {
         Self::Collection,
         Self::Form,
         Self::Key,
+        Self::Composed,
         Self::Catalogue,
         Self::Genre,
         Self::Grouping,
@@ -162,6 +165,7 @@ impl FieldCode {
             Self::Collection => "cl",
             Self::Form => "fm",
             Self::Key => "ky",
+            Self::Composed => "cp",
             Self::Catalogue => "ca",
             Self::Genre => "ge",
             Self::Grouping => "gr",
@@ -371,6 +375,9 @@ impl FieldParts<'_> {
         lines.push(FieldCode::Collection, credits.work_collection.as_deref());
         lines.extend(FieldCode::Form, &credits.work_forms);
         lines.extend(FieldCode::Key, &credits.work_keys);
+        for composed in &credits.work_composed {
+            lines.push_string(FieldCode::Composed, &composed.to_string());
+        }
         for number in catalogue_numbers(credits, self.title) {
             lines.push_string(FieldCode::Catalogue, &number.search_text());
         }

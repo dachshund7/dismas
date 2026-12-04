@@ -105,6 +105,11 @@ All notable changes to this project will be documented in this file.
   search, in English whatever the title calls it: "B minor" finds
   Bach's "Messe h-Moll". A movement is found by its own key and by its
   work's. This needs version 0.7 of the Work Hierarchy plugin
+- composed: finds works by when they were composed, as MusicBrainz dates
+  their composers, such as composed:1720..1730 or composed:<1800, and
+  sort:composed in a rule orders by it. A work without a date takes that
+  of the work it's part of, or else the span of its parts'. This needs
+  version 0.7 of the Work Hierarchy plugin
 
 ### Changed
 

@@ -429,6 +429,7 @@ pub(crate) enum Field {
     Collection,
     Form,
     Key,
+    Composed,
     Catalogue,
     Genre,
     Grouping,
@@ -458,7 +459,7 @@ pub(crate) enum Field {
 }
 
 impl Field {
-    pub(crate) const ALL: [Self; 43] = [
+    pub(crate) const ALL: [Self; 44] = [
         Self::Title,
         Self::Artist,
         Self::AlbumArtist,
@@ -477,6 +478,7 @@ impl Field {
         Self::Collection,
         Self::Form,
         Self::Key,
+        Self::Composed,
         Self::Catalogue,
         Self::Genre,
         Self::Grouping,
@@ -524,6 +526,7 @@ impl Field {
             Self::Collection => "collection",
             Self::Form => "form",
             Self::Key => "key",
+            Self::Composed => "composed",
             Self::Catalogue => "catalogue",
             Self::Genre => "genre",
             Self::Grouping => "grouping",
@@ -572,6 +575,7 @@ impl Field {
             | Self::Plays => Kind::Number,
             Self::Length => Kind::Duration,
             Self::Year
+            | Self::Composed
             | Self::Recorded
             | Self::Original
             | Self::Released
@@ -612,6 +616,7 @@ impl Field {
             Self::Collection => &[C::Collection],
             Self::Form => &[C::Form],
             Self::Key => &[C::Key],
+            Self::Composed => &[C::Composed],
             Self::Catalogue => &[C::Catalogue],
             Self::Genre => &[C::Genre],
             Self::Grouping => &[C::Grouping],
@@ -689,6 +694,7 @@ impl Field {
             Self::Collection => i18n("The collection the work is in"),
             Self::Form => i18n("The kind of work, e.g. cantata or symphony"),
             Self::Key => i18n("The key of the work or its movement, e.g. B minor"),
+            Self::Composed => i18n("When the work was composed, if MusicBrainz says"),
             Self::Catalogue => {
                 i18n("A catalogue number of the work, e.g. bwv1047, or a range: bwv1046..1051")
             }

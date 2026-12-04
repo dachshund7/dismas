@@ -122,6 +122,86 @@ pub(crate) fn compare(a: Option<TagDate>, b: Option<TagDate>, descending: bool) 
     }
 }
 
+// A time from one date to another, as "1726/1731", when Bach wrote his
+// six partitas, or a single date, "1791", which spans itself: each end
+// covers its year, month or day, as far as it's known
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DateSpan {
+    pub(crate) start: TagDate,
+    pub(crate) end: TagDate,
+}
+
+impl DateSpan {
+    // The span `text` writes, each end read as `TagDate::parse` reads a
+    // date: an end that can't be read is the other one, as in "1791/", and
+    // ends the wrong way round are put the right way. None if neither end
+    // can be read
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (start, end) = match text.split_once('/') {
+            Some((start, end)) => (TagDate::parse(start), TagDate::parse(end)),
+            None => (TagDate::parse(text), None),
+        };
+        let (start, end) = match (start, end) {
+            (Some(start), Some(end)) => (start, end),
+            (Some(date), None) | (None, Some(date)) => (date, date),
+            (None, None) => return None,
+        };
+        Some(if last_day(end) < first_day(start) {
+            DateSpan {
+                start: end,
+                end: start,
+            }
+        } else {
+            DateSpan { start, end }
+        })
+    }
+
+    // The span that covers both, from the earlier start to the later end:
+    // "1726" starts before "1726-03" and ends after it
+    pub(crate) fn union(self, other: Self) -> Self {
+        DateSpan {
+            start: if first_day(other.start) < first_day(self.start) {
+                other.start
+            } else {
+                self.start
+            },
+            end: if last_day(other.end) > last_day(self.end) {
+                other.end
+            } else {
+                self.end
+            },
+        }
+    }
+}
+
+// The first day a date covers, as a key of a sort, which needn't be a day
+// of the calendar
+fn first_day(date: TagDate) -> (u16, u8, u8) {
+    (date.year, date.month.unwrap_or(1), date.day.unwrap_or(1))
+}
+
+// The last day a date covers, as a key of a sort, which needn't be a day of
+// the calendar: a month's is after its days
+fn last_day(date: TagDate) -> (u16, u8, u8) {
+    (
+        date.year,
+        date.month.unwrap_or(12),
+        date.day.unwrap_or(u8::MAX),
+    )
+}
+
+// Written as the tags write it, "1726/1731", or "1791" for a single date,
+// which the search reads back
+impl fmt::Display for DateSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.start == self.end {
+            write!(f, "{}", self.start)
+        } else {
+            write!(f, "{}/{}", self.start, self.end)
+        }
+    }
+}
+
 // A date as a key of a sort from the earliest, see `compare()`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Earliest(pub(crate) Option<TagDate>);
@@ -292,6 +372,28 @@ mod tests {
 
     fn read(text: &str) -> Option<String> {
         TagDate::parse(text).map(|date| date.to_string())
+    }
+
+    #[test]
+    fn spans_read_their_ends_and_join_others() {
+        let span = |text| DateSpan::parse(text).map(|span| span.to_string());
+        assert_eq!(span("1726/1731").as_deref(), Some("1726/1731"));
+        assert_eq!(span("1791").as_deref(), Some("1791"));
+        assert_eq!(span("1791/").as_deref(), Some("1791"));
+        assert_eq!(span("x/1791").as_deref(), Some("1791"));
+        assert_eq!(span("1731/1726").as_deref(), Some("1726/1731"));
+        assert_eq!(span("1726/1726-03").as_deref(), Some("1726/1726-03"));
+        assert_eq!(span(""), None);
+        assert_eq!(span("x/y"), None);
+
+        let union = |a, b| {
+            let (a, b) = (DateSpan::parse(a).unwrap(), DateSpan::parse(b).unwrap());
+            a.union(b).to_string()
+        };
+        assert_eq!(union("1726/1731", "1791"), "1726/1791");
+        // A year covers its months, before and after them
+        assert_eq!(union("1726-03", "1726"), "1726");
+        assert_eq!(union("1726-03/1727", "1726-01"), "1726-01/1727");
     }
 
     #[test]

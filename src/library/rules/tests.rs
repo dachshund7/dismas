@@ -834,6 +834,30 @@ fn sorting_goes_by_each_key_in_turn_with_missing_values_last() {
         gives(&mut conn, "sort:-samplerate,added by:track"),
         ["A1", "B1", "C1", "D1", "E1"]
     );
+    // A date by its start, March 1726 after 1726, those without one last
+    // either way
+    let composed = |album, date: Option<&str>, added| {
+        Row::new(album, 1).with(|row| {
+            row.added = added;
+            if let Some(date) = date {
+                row.fields = format!("cp\t{date}\n");
+            }
+        })
+    };
+    let mut dated = library(&[
+        composed("A", Some("1791"), 3),
+        composed("B", Some("1726/1731"), 1),
+        composed("C", Some("1726-03"), 2),
+        composed("D", None, 4),
+    ]);
+    assert_eq!(
+        gives(&mut dated, "sort:composed,added by:track"),
+        ["B1", "C1", "A1", "D1"]
+    );
+    assert_eq!(
+        gives(&mut dated, "sort:-composed by:track"),
+        ["A1", "C1", "B1", "D1"]
+    );
 
     // The play stats: never heard has no last time heard either way, but
     // has 0 plays
