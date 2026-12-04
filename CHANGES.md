@@ -145,6 +145,8 @@ All notable changes to this project will be documented in this file.
   sections of Liszt's Sonata in B minor, is a movement of the work, named
   after the section its title gives, and the Works page lists its
   recording with those of the work in one track
+- Wagner's catalogue numbers, WWV, put his works in order on the Works
+  page, and catalogue:wwv finds them
 
 ### Fixed
 

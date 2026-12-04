@@ -4,15 +4,18 @@
 // The catalogue numbers in the names of works, as in "BWV 846", "op. 2
 // no. 4", "K. 331" or "Hob. XVI:52", by which the Works page puts the
 // works of a composer in order. MusicBrainz keeps them only in the titles,
-// so they're read from the names, as the Work Hierarchy plugin reads them
-// (`_catalogue_numbers` in its hierarchy.py)
+// so they're read from the names, in the catalogues the Work Hierarchy
+// plugin reads (`_catalogue_numbers` in its hierarchy.py). The plugin
+// takes fewer words for numbers, as it reads whether a title names only
+// its work, while a word that starts with one, as "28:Epilog", still puts
+// the work in order
 
 // The catalogues, as written before the numbers, lowercase and without a
 // dot; a composer whose works are in two as often takes the first here
-const CATALOGUES: [&str; 35] = [
+const CATALOGUES: [&str; 36] = [
     "anh", "b", "bb", "buxwv", "bwv", "cw", "d", "fp", "fwv", "gwv", "h", "hob", "hwv", "jw", "k",
     "kv", "l", "lwv", "m", "mwv", "op", "rv", "s", "sv", "swv", "sz", "trv", "twv", "w", "wab",
-    "wd", "woo", "wq", "z", "zwv",
+    "wd", "woo", "wq", "wwv", "z", "zwv",
 ];
 // The catalogues that number their groups in Roman numerals
 const ROMAN_CATALOGUES: [&str; 2] = ["hob", "jw"];
@@ -318,6 +321,10 @@ mod tests {
                 vec![number("op", &[(55, "")])],
             ),
             ("Messiah, HWV 56", vec![number("hwv", &[(56, "")])]),
+            (
+                "Siegfried-Idyll, WWV 103",
+                vec![number("wwv", &[(103, "")])],
+            ),
             (
                 "Sonata da camera, op.2 no. 4",
                 vec![number("op", &[(2, ""), (4, "")])],
