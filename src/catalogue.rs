@@ -171,26 +171,39 @@ fn roman_in_capitals(text: &str) -> String {
 // The parts of a number to put it in order by: the number before a "/",
 // which gives another one, cut at its dots and colons, each with its
 // digits, or its Roman numeral, and what follows them, as the letter of
-// Hoboken's group "XXVIa"
+// Hoboken's group "XXVIa". The letter of a key before the digits, as in
+// Telemann's "TWV 55:D15" or Haydn's "Hob. XVI:G1", is a part of its own,
+// so that the works in a key go by their numbers, D2 before D15. Its case
+// is lost, as in the search, though Telemann's tells D major from D minor
 fn number_order(number: &str) -> Vec<(u32, String)> {
     let number = number.trim_end_matches(['.', ':']);
     let number = number.split('/').next().unwrap_or(number);
-    number
-        .split(['.', ':'])
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let digits = part.chars().take_while(char::is_ascii_digit).count();
-            if digits > 0 {
-                let value = part[..digits].parse::<u64>().unwrap_or(u64::MAX);
-                let value = u32::try_from(value).unwrap_or(u32::MAX);
-                (value, part[digits..].to_lowercase())
-            } else if let Some(group) = roman_group(part) {
-                group
-            } else {
-                (0, part.to_lowercase())
-            }
-        })
-        .collect()
+    let mut order = Vec::new();
+    for part in number.split(['.', ':']).filter(|part| !part.is_empty()) {
+        let letters = part.chars().take_while(char::is_ascii_alphabetic).count();
+        if part.starts_with(|c: char| c.is_ascii_digit()) {
+            order.push(digits_and_rest(part));
+        } else if let Some(group) = roman_group(part) {
+            order.push(group);
+        } else if letters <= 3 && part[letters..].starts_with(|c: char| c.is_ascii_digit()) {
+            order.push((0, part[..letters].to_lowercase()));
+            order.push(digits_and_rest(&part[letters..]));
+        } else {
+            order.push((0, part.to_lowercase()));
+        }
+    }
+    order
+}
+
+// The value of the digits a part of a number starts with, and what follows
+// them, in lowercase, as the "a" of "384a"
+fn digits_and_rest(part: &str) -> (u32, String) {
+    let digits = part.chars().take_while(char::is_ascii_digit).count();
+    let value = part[..digits].parse::<u64>().unwrap_or(u64::MAX);
+    (
+        u32::try_from(value).unwrap_or(u32::MAX),
+        part[digits..].to_lowercase(),
+    )
 }
 
 // A group in Roman numerals and the lowercase letters after it, as
@@ -325,6 +338,15 @@ mod tests {
                 "Siegfried-Idyll, WWV 103",
                 vec![number("wwv", &[(103, "")])],
             ),
+            // The letter of a key, a part of its own
+            (
+                "Ouverture-Suite, TWV 55:d3",
+                vec![number("twv", &[(55, ""), (0, "d"), (3, "")])],
+            ),
+            (
+                "Piano Sonata in G major, Hob. XVI:G1",
+                vec![number("hob", &[(16, ""), (0, "g"), (1, "")])],
+            ),
             (
                 "Sonata da camera, op.2 no. 4",
                 vec![number("op", &[(2, ""), (4, "")])],
@@ -397,5 +419,10 @@ mod tests {
         assert!(order("op. 2 no. 3") < order("op. 10 no. 1"));
         assert!(order("K. 384a") < order("K. 385"));
         assert!(order("Hob. II:1") < order("Hob. XVI:52"));
+        // The works in a key by their numbers, and the keys by their letters
+        assert!(order("TWV 55:D2") < order("TWV 55:d3"));
+        assert!(order("TWV 55:d3") < order("TWV 55:D15"));
+        assert!(order("TWV 55:B10") < order("TWV 55:C3"));
+        assert!(order("TWV 42:F9") < order("TWV 42:F14"));
     }
 }

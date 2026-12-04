@@ -813,6 +813,11 @@ mod tests {
         assert!(test("Hob. XXVIa:1").matches(&song));
         assert!(test("hob.XXVIa").matches(&song));
         assert!(!test("Hob. XXVI:1").matches(&song));
+        // The letter of a key, and its works by it
+        let suite = kept("Ouverture-Suite, TWV 55:D15");
+        assert!(test("TWV 55:D15").matches(&suite));
+        assert!(test("twv55:d").matches(&suite));
+        assert!(!test("TWV 55:D1").matches(&suite));
         assert!(catalogue(Op::Contains, "nothing", None).is_err());
         assert_eq!(
             catalogue(Op::Contains, "bwv1051..1046", None),

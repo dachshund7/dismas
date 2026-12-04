@@ -147,6 +147,10 @@ All notable changes to this project will be documented in this file.
   recording with those of the work in one track
 - Wagner's catalogue numbers, WWV, put his works in order on the Works
   page, and catalogue:wwv finds them
+- Catalogue numbers with the letter of a key, as Telemann's TWV 55:D15
+  or Haydn's Hob. XVI:G1, go by their numbers in each key on the Works
+  page, TWV 55:D2 before TWV 55:D15, and catalogue:twv55:d finds the
+  works in D
 
 ### Fixed
 
