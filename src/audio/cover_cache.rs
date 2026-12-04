@@ -292,6 +292,11 @@ impl CoverCache {
     // nothing and leaves the slot unset. This blocks, so it must not be
     // called on the main thread
     pub(crate) fn read_cover(cover: &AlbumCover, path: &Path) -> Option<gdk::Texture> {
+        // Known to have none, as a row's read found since the player asked:
+        // what's in the file now would be decoded only to be dropped below
+        if cover.known() == Some(false) {
+            return None;
+        }
         if let Some(source) = cover
             .info()
             .map(|info| info.source.as_path())
