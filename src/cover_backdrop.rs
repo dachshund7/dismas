@@ -185,11 +185,13 @@ mod imp {
                 return;
             }
             let obj = self.obj();
-            // A hidden widget keeps the size it had
+            // A hidden widget keeps the size it had, and the cover of a
+            // short window, which has no room for it, is as wide as ever,
+            // but has no height
             let center = self
                 .anchor
                 .upgrade()
-                .filter(|anchor| anchor.is_mapped() && anchor.width() > 0)
+                .filter(|anchor| anchor.is_mapped() && anchor.width() > 0 && anchor.height() > 0)
                 .and_then(|anchor| anchor.compute_bounds(&*obj))
                 .map_or(
                     graphene::Point::new(width * FALLBACK_CENTER.0, height * FALLBACK_CENTER.1),
