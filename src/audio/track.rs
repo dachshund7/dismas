@@ -74,7 +74,7 @@ pub(crate) use tags::{
     track_title,
 };
 pub(crate) use work_hierarchy::Arrangement;
-use work_hierarchy::{MovementName, WorkHierarchy, WorkLabels};
+use work_hierarchy::{MovementName, WorkHierarchy, WorkLabels, WorkTags};
 
 #[derive(Debug, Clone)]
 pub(crate) struct TrackData {

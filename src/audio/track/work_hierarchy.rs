@@ -108,6 +108,15 @@ pub(super) struct WorkLabels {
     pub(super) part_ids: Vec<String>,
 }
 
+// The work and movement tags, which the plugin writes with the
+// "WORK_HIERARCHY" tag, and which say whether it named a section of the
+// work, see `WorkHierarchy::labels()`
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct WorkTags<'a> {
+    pub(super) work: Option<&'a str>,
+    pub(super) movement: Option<&'a str>,
+}
+
 // A work that MusicBrainz has as an arrangement of another, which the "Work
 // Hierarchy" plugin records from its version 0.5. It's a work of its own,
 // often with the title of the work it arranges, e.g. the "catch-all for
@@ -379,13 +388,14 @@ impl WorkHierarchy {
     // The work and the movement to display. The plugin picks the work in
     // each path (`work_index`): the top-level one, or a part of it with a
     // catalogue number of its own, like each Prelude and Fugue of The
-    // Well-Tempered Clavier. The movement names the levels below it. Returns
-    // `None` if the tags should be used instead: if the track performs parts
-    // of different works, or a top-level work without parts, which may still
-    // be a movement in the tags if MusicBrainz didn't link it to its parent
-    // work, or if an older version of the plugin wrote the tag, without the
-    // work
-    pub(super) fn labels(&self) -> Option<WorkLabels> {
+    // Well-Tempered Clavier. The movement names the levels below it, or the
+    // section of the work the track has, which the work and movement tags
+    // (`tags`) say. Returns `None` if the tags should be used instead: if
+    // the track performs parts of different works, or a top-level work
+    // without parts, which may still be a movement in the tags if
+    // MusicBrainz didn't link it to its parent work, or if an older version
+    // of the plugin wrote the tag, without the work
+    pub(super) fn labels(&self, tags: WorkTags<'_>) -> Option<WorkLabels> {
         let paths = self
             .segments
             .iter()
@@ -452,10 +462,27 @@ impl WorkHierarchy {
             .map(|(path, _)| &path[depth + 1..])
             .filter(|parts| !parts.is_empty())
             .collect::<Vec<_>>();
+        // A section of a work that MusicBrainz doesn't divide into parts,
+        // which the recording's title names when the track has only part of
+        // the work, e.g. "II. Grandioso – Recitativo" of Liszt's Sonata in B
+        // minor, S. 178. Only when the work and movement tags have the work
+        // and the section, as the plugin writes them from its version 0.7:
+        // for a movement that MusicBrainz links to a work of its own, "Suite
+        // no. 1 in G major, BWV 1007: I. Prélude", which the tag can't tell
+        // from such a work, the plugin reads them from the titles instead,
+        // and its older versions made a section no movement
+        let section = match paths.as_slice() {
+            [(path, index)] if index + 1 == path.len() => path[*index].excerpt.filter(|excerpt| {
+                tags.work.map(str::trim) == Some(work.title)
+                    && tags.movement.map(str::trim) == Some(*excerpt)
+            }),
+            _ => None,
+        };
         // A track of a whole part of a work, e.g. a Prelude and Fugue in one
         // track, has no movement; a top-level work without parts is left to
-        // the tags
-        if parts.is_empty() && *depth == 0 {
+        // the tags, unless the track has a section of it, which keeps it
+        // with the recordings of the work in one track, by the work's id
+        if parts.is_empty() && *depth == 0 && section.is_none() {
             return None;
         }
         // MusicBrainz often links the composer to a work but not to its parts
@@ -471,14 +498,18 @@ impl WorkHierarchy {
             .or(work.collection)
             .map(ToString::to_string);
         // The place of the first movement, as the tracks of a recording go
-        // from one movement to the next
-        let order = parts.first().map(|parts| {
-            parts
-                .iter()
-                .map(|part| part.position.or(part.number))
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default()
-        });
+        // from one movement to the next; not known for a section, which
+        // MusicBrainz doesn't number
+        let order = match parts.first() {
+            Some(parts) => Some(
+                parts
+                    .iter()
+                    .map(|part| part.position.or(part.number))
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default(),
+            ),
+            None => section.map(|_| Vec::new()),
+        };
         let arrangement = self
             .segments
             .first()
@@ -494,7 +525,14 @@ impl WorkHierarchy {
         Some(WorkLabels {
             work: work.name.to_string(),
             title: work.title.to_string(),
-            movement: (!parts.is_empty()).then(|| movement_name(&parts)),
+            movement: if parts.is_empty() {
+                section.map(|section| MovementName {
+                    levels: None,
+                    movement: section.to_string(),
+                })
+            } else {
+                Some(movement_name(&parts))
+            },
             composers,
             id: work.id.to_string(),
             collection,
@@ -805,7 +843,7 @@ mod tests {
     }
 
     fn work_hierarchy_labels(json: &str) -> Option<WorkLabels> {
-        parse(json)?.labels()
+        parse(json)?.labels(WorkTags::default())
     }
 
     fn work_hierarchy_composer_ids(json: &str) -> Option<Vec<String>> {
@@ -962,6 +1000,79 @@ mod tests {
             movement_of(&json).as_deref(),
             Some("Acte I: 8. Air « Prendre le dessin d’un bijou » (Gerald)")
         );
+    }
+
+    // A track of part of a work that MusicBrainz doesn't divide into parts
+    // is the section its title names, which the plugin writes to the
+    // movement tag, keeping the work's id
+    #[test]
+    fn a_section_of_a_work_is_named_after_its_recording() {
+        const SONATA: &str = "Piano Sonata in B minor, S. 178";
+        const SECTION: &str = "II. Grandioso – Recitativo";
+        let hierarchy = |excerpt: &str, path: serde_json::Value| {
+            let index = path.as_array().unwrap().len() - 1;
+            parse(
+                &serde_json::json!({ "version": 1, "segments": [{
+                    "work_index": index, "attributes": ["partial"], "excerpt": excerpt,
+                    "path": path,
+                }]})
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let work =
+            |id: &str, title: &str| serde_json::json!({ "id": id, "title": title, "name": title });
+        let tags = |work, movement| WorkTags {
+            work: Some(work),
+            movement,
+        };
+
+        let sonata = hierarchy(SECTION, serde_json::json!([work("s178", SONATA)]));
+        let labels = sonata.labels(tags(SONATA, Some(SECTION))).unwrap();
+        assert_eq!(labels.id, mbid("s178"));
+        assert_eq!(labels.work, SONATA);
+        assert_eq!(
+            labels.movement,
+            Some(MovementName {
+                levels: None,
+                movement: SECTION.to_string()
+            })
+        );
+        assert_eq!(labels.order, Some(Vec::new()));
+        // Older versions of the plugin wrote no movement for it
+        assert_eq!(sonata.labels(tags(SONATA, None)), None);
+
+        // A movement that MusicBrainz links to a work of its own, not to
+        // the suite, which the plugin reads the work and movement of from
+        // the titles, is left to the tags
+        let prelude = hierarchy(
+            "Coda",
+            serde_json::json!([work(
+                "prelude",
+                "Suite no. 1 in G major, BWV 1007: I. Prélude"
+            )]),
+        );
+        assert_eq!(
+            prelude.labels(tags(
+                "Suite no. 1 in G major, BWV 1007",
+                Some("Prélude: Coda")
+            )),
+            None
+        );
+
+        // A part with a catalogue number of its own, which is the work
+        let first = "Piano Sonata no. 1 in F minor, op. 2 no. 1";
+        let set = hierarchy(
+            "1. Allegro",
+            serde_json::json!([work("op2", "3 Piano Sonatas, op. 2"), work("op2no1", first)]),
+        );
+        let movement = |movement| {
+            set.labels(tags(first, movement))
+                .and_then(|labels| labels.movement)
+                .map(|movement| movement.into_names().0)
+        };
+        assert_eq!(movement(Some("1. Allegro")).as_deref(), Some("1. Allegro"));
+        assert_eq!(movement(None), None);
     }
 
     // A part of an act of an opera, as the plugin writes it: the act and
@@ -1149,7 +1260,7 @@ mod tests {
         };
         let arrangement = |disambiguation| {
             parse(&tag(disambiguation))
-                .and_then(|hierarchy| hierarchy.labels())
+                .and_then(|hierarchy| hierarchy.labels(WorkTags::default()))
                 .and_then(|labels| labels.arrangement)
         };
 
@@ -1185,7 +1296,7 @@ mod tests {
               "name": "Chaconne", "number": 5, "position": 5 },
         ]}]});
         let labels = parse(&older.to_string())
-            .and_then(|hierarchy| hierarchy.labels())
+            .and_then(|hierarchy| hierarchy.labels(WorkTags::default()))
             .unwrap();
         assert_eq!(labels.arrangement, None);
     }
@@ -1204,7 +1315,8 @@ mod tests {
             ]}]})
             .to_string()
         };
-        let labels = |json: String| WorkHierarchy::parse(&json).and_then(|h| h.labels());
+        let labels =
+            |json: String| WorkHierarchy::parse(&json).and_then(|h| h.labels(WorkTags::default()));
         let (work, part, of) = (mbid("mass"), mbid("kyrie"), mbid("messe"));
         let sound = labels(tag(&work, &part, &of)).unwrap();
         assert_eq!(sound.id, work);
@@ -1581,6 +1693,30 @@ mod tests {
             credits.movement_label().as_deref(),
             Some("Part II: no. 22. Chorus")
         );
+    }
+
+    // A section of a work in a track is a movement of the work its id
+    // names, as the library keeps the work's recordings in one track by it
+    #[test]
+    fn a_section_keeps_the_id_of_its_work() {
+        let sonata = "Piano Sonata in B minor, S. 178";
+        let section = "IV. Allegro energico (Fugato)";
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::Work, sonata.to_string());
+        tag.insert_text(ItemKey::Movement, section.to_string());
+        let json = serde_json::json!({ "version": 1, "segments": [{
+            "work_index": 0, "attributes": ["partial"], "excerpt": section, "path": [
+                { "id": "s178", "title": sonata, "name": sonata },
+            ],
+        }]});
+        let extra = ExtraComments {
+            work_hierarchy: Some(with_mbids(&json.to_string())),
+            ..Default::default()
+        };
+        let credits = TrackCredits::from_tag(&tag, &extra);
+        assert!(credits.is_movement());
+        assert_eq!(credits.work_id, Some(mbid("s178")));
+        assert_eq!(credits.movement_label().as_deref(), Some(section));
     }
 
     #[test]

@@ -140,6 +140,11 @@ All notable changes to this project will be documented in this file.
   credited with its words and music together, count as its composers, so
   a show credited to its writer is listed under the writer, and a song of
   a musical by its writer isn't taken for the musical's composer's
+- With version 0.7 of the Work Hierarchy plugin, a track of part of a
+  work that MusicBrainz doesn't divide into movements, such as one of the
+  sections of Liszt's Sonata in B minor, is a movement of the work, named
+  after the section its title gives, and the Works page lists its
+  recording with those of the work in one track
 
 ### Fixed
 

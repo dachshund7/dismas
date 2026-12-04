@@ -284,8 +284,13 @@ impl TrackCredits {
         }
         // The hierarchy has the numbers of every level, so the movement
         // includes them where they belong, whatever the work and movement
-        // tags say. A track of a whole part with a catalogue number of its
+        // tags say; they only tell whether the track is a section of the
+        // work. A track of a whole part with a catalogue number of its
         // own, a Prelude and Fugue in one track, is not a movement
+        let tags = WorkTags {
+            work: credits.work.as_deref(),
+            movement: credits.movement.as_deref(),
+        };
         if let Some(WorkLabels {
             work,
             title,
@@ -296,7 +301,9 @@ impl TrackCredits {
             order,
             arrangement,
             part_ids,
-        }) = hierarchy.as_ref().and_then(WorkHierarchy::labels)
+        }) = hierarchy
+            .as_ref()
+            .and_then(|hierarchy| hierarchy.labels(tags))
         {
             credits.work_arrangement = arrangement;
             credits.work_part_ids = part_ids;
