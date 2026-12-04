@@ -57,7 +57,7 @@ impl PlaylistStore {
         files: &[gio::File],
         picks: Option<&[Pick]>,
     ) -> bool {
-        if !name.is_empty() && !exists_in(&self.dir, name) {
+        if self.is_gone(name) {
             return false;
         }
         if name.is_empty() {
@@ -197,20 +197,37 @@ impl PlaylistStore {
     // Stops keeping the copy of a playlist or a smart playlist, which
     // stays as it is. Gives whether it was kept
     pub(crate) fn stop_keeping(&self, name: &str) -> bool {
-        let mut was_kept = false;
-        let drop = |kept: &mut Vec<String>| {
+        self.drop_kept(name, true, true)
+    }
+
+    // Drops the name from the kept copies of the playlists, `playlists`,
+    // and of the smart playlists, `smart`. Gives whether either kept it
+    fn drop_kept(&self, name: &str, playlists: bool, smart: bool) -> bool {
+        let mut dropped = false;
+        let mut drop = |kept: &mut Vec<String>| {
             let before = kept.len();
             kept.retain(|kept| kept != name);
-            was_kept |= kept.len() != before;
+            dropped |= kept.len() != before;
         };
-        self.update_all_kept(drop);
-        was_kept
+        if playlists {
+            kept_copies::update_kept_playlists(&self.settings, &mut drop);
+        }
+        if smart {
+            kept_copies::update_kept_smart_playlists(&self.settings, &mut drop);
+        }
+        dropped
     }
 
     // Changes the records of the kept copies of both kinds alike
     fn update_all_kept(&self, mut change: impl FnMut(&mut Vec<String>)) {
         kept_copies::update_kept_playlists(&self.settings, &mut change);
         kept_copies::update_kept_smart_playlists(&self.settings, &mut change);
+    }
+
+    // Whether a saved playlist is gone, as one deleted while the queue
+    // loads in its place, which isn't written again. The queue never is
+    fn is_gone(&self, name: &str) -> bool {
+        !name.is_empty() && !exists_in(&self.dir, name)
     }
 
     // Whether a playlist of a kind has the name, as its file is there
@@ -228,19 +245,7 @@ impl PlaylistStore {
     // `Window::forget_copies()`, unless it's kept still, see
     // `no_longer_kept()`
     fn drop_kept_left(&self, name: &str, playlists: bool, smart: bool) -> Vec<String> {
-        let mut dropped = false;
-        let mut drop = |kept: &mut Vec<String>| {
-            let before = kept.len();
-            kept.retain(|kept| kept != name);
-            dropped |= kept.len() != before;
-        };
-        if playlists {
-            kept_copies::update_kept_playlists(&self.settings, &mut drop);
-        }
-        if smart {
-            kept_copies::update_kept_smart_playlists(&self.settings, &mut drop);
-        }
-        if dropped {
+        if self.drop_kept(name, playlists, smart) {
             self.no_longer_kept(vec![name.to_string()])
         } else {
             Vec::new()
@@ -293,7 +298,7 @@ impl PlaylistStore {
         files: &[gio::File],
         picks: Option<&[Pick]>,
     ) -> bool {
-        if !name.is_empty() && !exists_in(&self.dir, name) {
+        if self.is_gone(name) {
             return false;
         }
         if let Err(e) = relocate_unshuffled_in(&self.dir, name, moved) {
@@ -509,7 +514,7 @@ impl PlaylistStore {
     // a saved playlist that's gone, as one deleted that still plays while
     // the queue loads in its place, whose point would come back
     pub(crate) fn set_resume_point(&self, name: &str, point: ResumePoint) {
-        if !name.is_empty() && !exists_in(&self.dir, name) {
+        if self.is_gone(name) {
             return;
         }
         ResumePoints::update(&self.settings, |points| points.set(name, point));

@@ -605,7 +605,24 @@ mod tests {
     use gtk::prelude::*;
 
     use super::{CoverJob, CoverReader, Jobs, PlayerAsk};
-    use crate::audio::cover_cache::AlbumCover;
+    use crate::audio::cover_cache::{
+        AlbumCover,
+        tests::{png, wav},
+    };
+
+    // A folder of its own for a test's files
+    fn temp_dir() -> PathBuf {
+        gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap()
+    }
+
+    // Two tracks of an album, each file with the same cover: the folder,
+    // then the files
+    fn album_of_two() -> (PathBuf, PathBuf, PathBuf) {
+        let dir = temp_dir();
+        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
+        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        (dir, first, second)
+    }
 
     fn job(cover: &AlbumCover, path: &str, now: bool) -> CoverJob {
         CoverJob {
@@ -756,12 +773,11 @@ mod tests {
 
     #[test]
     fn a_row_gets_the_new_cover_of_its_track_read_again() {
-        use crate::audio::{CoverCache, cover_cache::tests::png};
+        use crate::audio::CoverCache;
 
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let dir = temp_dir();
         std::fs::write(dir.join("cover.png"), png(8, 4)).unwrap();
-        let path = crate::audio::cover_cache::tests::wav(&dir, "1.wav", None, None);
+        let path = wav(&dir, "1.wav", None, None);
         let track = track(&path);
         let notified = count_row_covers(&track);
 
@@ -790,12 +806,7 @@ mod tests {
 
     #[test]
     fn a_cover_whose_file_is_gone_is_read_from_another_tracks() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (one, two) = (track(&first), track(&second));
         std::fs::remove_file(&first).unwrap();
 
@@ -823,12 +834,7 @@ mod tests {
 
     #[test]
     fn a_row_bound_is_told_of_a_cover_read_for_another() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (playing, bound) = (track(&first), track(&second));
         let notified = count_row_covers(&bound);
 
@@ -845,12 +851,7 @@ mod tests {
 
     #[test]
     fn a_cover_the_player_went_past_is_still_read_for_a_row_that_asked() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (playing, drawn) = (track(&first), track(&second));
         let cover = playing.album_cover().unwrap();
         // So that the player's job, if it's taken before it's taken back,
@@ -873,12 +874,7 @@ mod tests {
 
     #[test]
     fn a_cover_the_player_went_past_is_asked_for_by_a_row_once_drawn() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (playing, bound) = (track(&first), track(&second));
         let cover = playing.album_cover().unwrap();
         std::fs::remove_file(&first).unwrap();
@@ -907,15 +903,9 @@ mod tests {
 
     #[test]
     fn a_row_bound_is_told_of_the_new_cover_of_its_track_read_again() {
-        use crate::audio::{
-            CoverCache,
-            cover_cache::tests::{png, wav},
-        };
+        use crate::audio::CoverCache;
 
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (drawn, bound) = (track(&first), track(&second));
         drawn.watch_cover();
         bound.watch_cover();
@@ -945,12 +935,7 @@ mod tests {
 
     #[test]
     fn rows_are_still_told_of_a_cover_that_failed_for_them() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (one, two) = (track(&first), track(&second));
         let hidden = dir.join("hidden");
         std::fs::rename(&first, &hidden).unwrap();
@@ -972,12 +957,7 @@ mod tests {
 
     #[test]
     fn a_cover_no_row_shows_anymore_is_not_waited_for() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (one, two) = (track(&first), track(&second));
         one.want_cover();
         two.want_cover();
@@ -993,10 +973,7 @@ mod tests {
     fn the_player_is_answered_when_a_row_failed_to_read_its_track() {
         use std::{cell::RefCell, rc::Rc};
 
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let dir = temp_dir();
         let path = wav(&dir, "1.wav", None, Some(png(8, 4)));
         let track = track(&path);
         std::fs::remove_file(&path).unwrap();
@@ -1043,10 +1020,7 @@ mod tests {
     // album's other tracks again, see `Window::reload_tracks()`
     #[test]
     fn a_cover_no_row_waits_for_is_waited_for_while_it_is_read() {
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let dir = temp_dir();
         let path = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
         let track = track(&path);
         let (started, gate) = gated_reader(path);
@@ -1072,12 +1046,7 @@ mod tests {
     fn the_players_track_is_tried_once_a_rows_read_of_its_album_failed() {
         use std::{cell::RefCell, rc::Rc};
 
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (shown, playing) = (track(&first), track(&second));
         std::fs::remove_file(&first).unwrap();
         let (started, gate) = gated_reader(first);
@@ -1118,12 +1087,7 @@ mod tests {
     fn the_player_is_answered_from_the_track_it_went_on_to() {
         use std::{cell::RefCell, rc::Rc};
 
-        use crate::audio::cover_cache::tests::{png, wav};
-
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
-        let first = wav(&dir, "1.wav", Some("Album"), Some(png(8, 4)));
-        let second = wav(&dir, "2.wav", Some("Album"), Some(png(8, 4)));
+        let (dir, first, second) = album_of_two();
         let (ahead, playing) = (track(&first), track(&second));
         std::fs::remove_file(&first).unwrap();
         let answers = Rc::new(RefCell::new(Vec::new()));
@@ -1146,13 +1110,9 @@ mod tests {
 
     #[test]
     fn a_cover_never_read_is_not_one_that_lacks() {
-        use crate::audio::{
-            CoverCache,
-            cover_cache::tests::{png, wav},
-        };
+        use crate::audio::CoverCache;
 
-        let dir =
-            gtk::glib::mkdtemp(std::env::temp_dir().join("dismas-cover-rows-XXXXXX")).unwrap();
+        let dir = temp_dir();
         let path = wav(&dir, "1.wav", None, None);
         let track = track(&path);
         assert!(!track.may_lack_cover());

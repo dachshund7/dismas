@@ -168,8 +168,8 @@ impl Window {
         // only replaced with one of the cover's, which a cover can have
         // without the other; a grey cover keeps the system's colors
         let recolored = theme.primary.is_some();
-        set_css_class(&*imp.toast_overlay, "main-window", recolored);
-        set_css_class(&*imp.toast_overlay, "cover-accent", theme.accent.is_some());
+        utils::set_css_class(&*imp.toast_overlay, "main-window", recolored);
+        utils::set_css_class(&*imp.toast_overlay, "cover-accent", theme.accent.is_some());
         imp.player_backdrop.set_stage_colors(theme.stage_colors());
 
         // An open track information dialog uses the same colors, which are
@@ -177,7 +177,7 @@ impl Window {
         if let Some(dialog) = adw::prelude::AdwApplicationWindowExt::visible_dialog(self)
             .and_downcast::<TrackInfoDialog>()
         {
-            set_css_class(&dialog, "recolored", recolored);
+            utils::set_css_class(&dialog, "recolored", recolored);
         }
     }
 
@@ -233,13 +233,5 @@ impl Window {
     pub(crate) fn set_track_position(&self, position: f64) {
         self.imp().waveform_view.set_position(position);
         self.imp().seek_scale.set_value(position);
-    }
-}
-
-fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, set: bool) {
-    if set {
-        widget.add_css_class(class);
-    } else {
-        widget.remove_css_class(class);
     }
 }

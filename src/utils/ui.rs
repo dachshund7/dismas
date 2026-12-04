@@ -26,6 +26,15 @@ pub(crate) fn setup_heart_button(button: &gtk::ToggleButton, tooltips: Option<(S
     });
 }
 
+// Adds the style class to a widget, or removes it
+pub(crate) fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, set: bool) {
+    if set {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
 // Cancels the drag of a source, if it's dragging, and says if it was
 pub(crate) fn cancel_drag(source: &gtk::DragSource) -> bool {
     let Some(drag) = source.drag() else {

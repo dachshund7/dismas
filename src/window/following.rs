@@ -406,7 +406,6 @@ impl Window {
     // they're in, see `mark_reloaded_picks()`. Meanwhile the queue's marks
     // aren't saved, as the file would lose those of the tracks not in yet
     fn rename_picks(&self, name: &str, new_name: &str) {
-        let reading = self.imp().loads.get() > 0;
         if !self.selected_playlist().is_empty() {
             return;
         }
@@ -417,7 +416,7 @@ impl Window {
             .collect();
         if !renamed.is_empty() {
             mark_picked(renamed, new_name);
-            if !reading {
+            if self.imp().loads.get() == 0 {
                 self.save_queue_picks();
             }
         }
@@ -693,11 +692,11 @@ impl Window {
         let player = self.player();
         let queue = player.queue();
         if imp.topping_up.get()
+            || !self.may_top_up()
             || !top_up_due(
                 remaining,
                 queue.playable_after_current(ENDLESS_TRACKS_AHEAD),
             )
-            || !self.may_top_up()
         {
             return;
         }

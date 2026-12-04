@@ -348,8 +348,7 @@ mod tests {
 
     // A playlist saved from a queue that follows follows the same, from the
     // first of the tracks that wait for the queue, and not an endless one;
-    // the
-    // saved playlists' entries follow their names, in their order
+    // the saved playlists' entries follow their names, in their order
     #[test]
     fn a_playlist_saved_from_the_queue_follows_what_it_does() {
         let queue = Following {

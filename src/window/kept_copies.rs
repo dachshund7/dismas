@@ -335,10 +335,9 @@ impl Window {
     // outside the app leaves its name there until the next start, see
     // `PlaylistStore::retain_smart()`, and its copy would never be written
     fn send_write(&self, name: &str, force: bool, first: bool) {
-        let kept_playlist = copies::kept_playlists(&self.imp().settings)
-            .iter()
-            .any(|kept| kept == name);
-        if !self.is_kept_smart(name) || kept_playlist && playlists::exists(name) {
+        if !self.is_kept_smart(name)
+            || copies::is_kept_playlist(&self.imp().settings, name) && playlists::exists(name)
+        {
             self.send_copy_job(|config| Job::Write {
                 name: name.to_string(),
                 config,

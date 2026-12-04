@@ -90,7 +90,7 @@ impl Window {
         if !self.imp().settings.boolean("restore-playlist") {
             // The queue of the last session is gone, rather than coming
             // back when switching to the queue, and with it what it followed
-            self.queue_started_over(true);
+            self.queue_started_over(self.playlists().restart_queue());
             if self.selected_playlist().is_empty() {
                 self.end_startup();
                 return;
@@ -735,10 +735,11 @@ impl Window {
             .filter(|(track, changed)| {
                 track.missing()
                     || *changed
-                    || (cover_read(track)
+                    || (!covers.is_empty()
                         && track
                             .album_cover_uuid()
-                            .is_some_and(|uuid| covers.contains(&uuid)))
+                            .is_some_and(|uuid| covers.contains(&uuid))
+                        && cover_read(track))
             })
             .map(|(track, _)| track)
             .collect();
@@ -896,7 +897,7 @@ impl Window {
                     return;
                 }
                 win.select_queue_to_play();
-                win.queue_started_over(false);
+                win.queue_started_over(win.playlists().queue_started_over());
                 win.load_into_queue(queue, QueueMode::Show, LoadOptions::default());
             });
             return;

@@ -836,11 +836,7 @@ impl QueueRow {
     fn update_playing(&self) {
         let imp = self.imp();
         imp.track_playing_image.set_visible(imp.playing.get());
-        if imp.playing.get() {
-            self.add_css_class("playing");
-        } else {
-            self.remove_css_class("playing");
-        }
+        utils::set_css_class(self, "playing", imp.playing.get());
         self.update_playing_icon();
         self.update_cover_icons();
     }

@@ -124,8 +124,11 @@ pub(crate) fn kept_smart_playlists(settings: &gio::Settings) -> Vec<String> {
 // Whether the copy of a playlist or a smart playlist is kept. The queue,
 // whose name is empty, is never a kept playlist
 pub(crate) fn is_kept(settings: &gio::Settings, name: &str) -> bool {
-    !name.is_empty() && kept_playlists(settings).iter().any(|kept| kept == name)
-        || is_kept_smart(settings, name)
+    !name.is_empty() && is_kept_playlist(settings, name) || is_kept_smart(settings, name)
+}
+
+pub(crate) fn is_kept_playlist(settings: &gio::Settings, name: &str) -> bool {
+    kept_playlists(settings).iter().any(|kept| kept == name)
 }
 
 pub(crate) fn is_kept_smart(settings: &gio::Settings, name: &str) -> bool {

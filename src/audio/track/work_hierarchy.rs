@@ -145,6 +145,15 @@ impl Arrangement {
     }
 }
 
+// Each of the texts once, but those blank, as many as a track's credits
+// can be
+fn distinct<'a>(texts: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    texts
+        .filter(|text| !text.trim().is_empty())
+        .unique()
+        .take(credits::MAX_CREDITS)
+}
+
 // Whether the disambiguation of a work marks the work MusicBrainz keeps for
 // the arrangements of another that have no work of their own, which
 // editors spell "catch-all for arrangements", "catch all" or with other
@@ -649,15 +658,12 @@ impl WorkHierarchy {
     // they're part of, e.g. "Cantata" and "Aria", so that a search finds the
     // movements of a cantata, and an aria of any work
     pub(super) fn forms(&self) -> Vec<String> {
-        self.segments
-            .iter()
-            .flat_map(|segment| &segment.path)
-            .filter_map(|work| work.work_type.as_deref())
-            .filter(|form| !form.trim().is_empty())
-            .unique()
-            .take(credits::MAX_CREDITS)
-            .map(ToString::to_string)
-            .collect()
+        distinct(
+            self.every_work()
+                .filter_map(|work| work.work_type.as_deref()),
+        )
+        .map(ToString::to_string)
+        .collect()
     }
 
     // The keys of the works a track performs and of the works they're part
@@ -665,15 +671,12 @@ impl WorkHierarchy {
     // its title calls it, as "h-Moll", and a movement in another key than
     // its work's by either
     pub(super) fn keys(&self) -> Vec<String> {
-        self.segments
-            .iter()
-            .flat_map(|segment| &segment.path)
-            .flat_map(|work| work.keys.iter().flatten())
-            .filter(|key| !key.trim().is_empty())
-            .unique()
-            .take(credits::MAX_CREDITS)
-            .cloned()
-            .collect()
+        distinct(
+            self.every_work()
+                .flat_map(|work| work.keys.iter().flatten().map(String::as_str)),
+        )
+        .map(ToString::to_string)
+        .collect()
     }
 
     // The names of those who arranged the works a track performs, or the
@@ -681,16 +684,19 @@ impl WorkHierarchy {
     // of the works performed, but not those of an arrangement whose
     // movements are, as the orchestrator of a suite
     pub(super) fn arrangers(&self) -> Vec<&str> {
-        self.segments
-            .iter()
-            .flat_map(|segment| &segment.path)
-            .flat_map(|work| work.arrangers.iter().flatten())
-            .filter_map(|arranger| arranger.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unique()
-            .take(credits::MAX_CREDITS)
-            .collect()
+        distinct(
+            self.every_work()
+                .flat_map(|work| work.arrangers.iter().flatten())
+                .filter_map(|arranger| arranger.name.as_deref())
+                .map(str::trim),
+        )
+        .collect()
+    }
+
+    // The works a track performs and the works they're part of, in every
+    // path, those above repeated
+    fn every_work(&self) -> impl Iterator<Item = &HierarchyWork> {
+        self.segments.iter().flat_map(|segment| &segment.path)
     }
 
     // When the works a track performs were composed, a span for each work,

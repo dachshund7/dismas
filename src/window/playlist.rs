@@ -343,14 +343,9 @@ impl Window {
     // The queue's file was emptied, or is to be replaced, at startup,
     // without `clear_queue()`, as its tracks aren't loaded: the order from
     // before a shuffle goes, and the smart playlist it followed, see
-    // `PlaylistStore::queue_started_over()`. With `empty_file`, its file is
-    // emptied first, see `PlaylistStore::restart_queue()`
-    pub(super) fn queue_started_over(&self, empty_file: bool) {
-        let ended = if empty_file {
-            self.playlists().restart_queue()
-        } else {
-            self.playlists().queue_started_over()
-        };
+    // `PlaylistStore::queue_started_over()`, or `restart_queue()`, which
+    // empties its file first, either giving the following that `ended`
+    pub(super) fn queue_started_over(&self, ended: Option<Following>) {
         self.following_stopped(ended.as_ref());
         self.sync_queue_shuffled();
     }
