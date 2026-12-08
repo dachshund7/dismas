@@ -15,8 +15,9 @@
 // until it's changed. Examples has rules to start from. Closing with
 // anything changed since the editor opened asks first, as Esc would lose it.
 // A description, if one is given, shows on the smart playlist's row in
-// place of its rule. Keep Going makes a rule with a limit endless, see
-// `SmartRule::is_endless()`. The window writes the file, see `connect_save()`
+// place of its rule. Keep Going makes a rule with `limit:` or `per:`
+// endless, see `SmartRule::is_endless()`. The window writes the file, see
+// `connect_save()`
 
 use std::{
     cell::{Cell, OnceCell, RefCell},

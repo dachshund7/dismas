@@ -160,12 +160,12 @@ template $DismasSmartPlaylistDialog: Adw.Dialog {
           }
         }
 
-        // Only for a rule with a limit, see `rule_changed()`
+        // Only for a rule with limit: or per:, see `rule_changed()`
         Adw.PreferencesGroup {
           Adw.SwitchRow endless_row {
             title: _("_Keep Going");
             use-underline: true;
-            subtitle: _("When the queue is about to end, the rule picks more tracks; for a rule with limit:");
+            subtitle: _("When the queue is about to end, the rule picks more tracks; for a rule with limit: or per:");
           }
         }
 

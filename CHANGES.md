@@ -23,6 +23,9 @@ calendar versioning); earlier entries are from upstream Amberol.
 
 ### Fixed
 
+- The subtitle of Keep Going, in the editor of a smart playlist, said it
+  was for a rule with `limit:`, though a rule with `per:` takes it too. It
+  now names both
 - A crafted AAC file of a few bytes, in a music folder, was read without
   end at every start, keeping a processor core busy, and the scan of the
   music folders never finished
