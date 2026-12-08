@@ -1567,6 +1567,7 @@ fn a_fields_old_name_is_read_but_never_written_or_hinted() {
 
 #[test]
 fn a_rule_needs_syntax_2_only_where_it_spells_a_new_name() {
+    const { assert!(SYNTAX_VERSION >= 2) };
     for text in [
         "catalog:bwv1047",
         "-catalog:bwv1047",
@@ -1577,7 +1578,6 @@ fn a_rule_needs_syntax_2_only_where_it_spells_a_new_name() {
         "composer:bach catalogue:op2 catalog:bwv sort:year by:album",
     ] {
         assert_eq!(syntax_of(text), 2, "{text}");
-        assert!(SYNTAX_VERSION >= syntax_of(text));
     }
     for text in [
         "",

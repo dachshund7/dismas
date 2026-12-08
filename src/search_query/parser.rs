@@ -145,6 +145,12 @@ impl Parser {
         self.problems.push(Problem { span, kind });
     }
 
+    // Takes note of a field's name as the text spells it, whether in a
+    // term, `has:` or a key of `sort:` or `pick:`, for the syntax it needs
+    fn spelled(&mut self, field_name: &str) {
+        self.syntax = self.syntax.max(Field::syntax_of_name(field_name));
+    }
+
     // A problem only rules have
     fn rule_problem(&mut self, span: Range<usize>, kind: ProblemKind) {
         if self.mode == Mode::Rule {
@@ -338,7 +344,7 @@ impl Parser {
             }
             return match known {
                 Name::Field(field) => {
-                    self.syntax = self.syntax.max(Field::syntax_of_name(name));
+                    self.spelled(name);
                     let period = match at.map(|at| (field, Span::of_plays(at))) {
                         None => None,
                         Some((Field::Plays, Some(back))) => Some(Period::new(back)),
@@ -535,7 +541,7 @@ impl Parser {
             }
         } else {
             if let Some(field) = Field::from_name(&name) {
-                self.syntax = self.syntax.max(Field::syntax_of_name(&name));
+                self.spelled(&name);
                 Node::Has(field)
             } else {
                 self.problem(span, ProblemKind::UnknownField(name));
@@ -566,6 +572,9 @@ impl Parser {
                 match sort_keys(&text, list) {
                     Some(keys) => {
                         list.extend(keys);
+                        for key in text.split(',') {
+                            self.spelled(key.trim_start_matches('-'));
+                        }
                         true
                     }
                     None => false,

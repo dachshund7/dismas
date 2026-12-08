@@ -13,14 +13,15 @@
 //
 // `rule` is the rule as `Query::to_text()` prints it, which reads back as
 // the same query, and `syntax` the lowest version of the search syntax
-// that reads it, see `file_text()`. `description`, when the user gave one, says what the smart
-// playlist is for, in place of the rule on its row, and `endless`, when
-// it's true, that a rule with a limit picks more tracks once the queue it
-// plays in is about to end. The file has no version of its own: the keys this version
-// doesn't know are kept when it writes the file again, so that an older
-// Dismas saving a rule doesn't lose what a newer one added, and a file in a
-// newer syntax is left alone, as a newer `plays.db` is. Dismas is the only
-// writer, and the file is the only place the rule is kept
+// that reads it, see `file_text()`. `description`, when the user gave one,
+// says what the smart playlist is for, in place of the rule on its row,
+// and `endless`, when it's true, that a rule with a limit picks more
+// tracks once the queue it plays in is about to end. The file has no
+// version of its own: the keys this version doesn't know are kept when it
+// writes the file again, so that an older Dismas saving a rule doesn't
+// lose what a newer one added, and a file in a newer syntax is left alone,
+// as a newer `plays.db` is. Dismas is the only writer, and the file is the
+// only place the rule is kept
 
 use std::{
     os::unix::fs::MetadataExt,

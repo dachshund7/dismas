@@ -7,6 +7,7 @@
 use std::{borrow::Cow, collections::HashSet};
 
 use lofty::{
+    config::ParsingMode,
     id3::v2::{
         ExtendedTextFrame, Frame, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
     },
@@ -49,13 +50,17 @@ const WORK_HIERARCHY: &str = "work_hierarchy";
 // The name of the tag with the recording date, written the same way
 const RECORDING_DATE: &str = "recordingdate";
 
+// How lofty reads the tags, lofty's default, which `synced_lyrics` reads
+// its frames in too
+const PARSING_MODE: ParsingMode = ParseOptions::DEFAULT_PARSING_MODE;
+
 // The synchronized lyrics of an ID3v2 tag, from a SYLT frame whose times
 // are in milliseconds, as those in MPEG frames would need the frame rate.
 // A frame of lyrics or of a transcription comes before the others, as
 // another can hold the chords, say. The frame is read in the mode the rest
-// of the tag was, as `parse_options` keeps lofty's default
+// of the tag was
 fn synced_lyrics(tag: &Id3v2Tag) -> Option<Vec<(Duration, String)>> {
-    let mode = ParseOptions::DEFAULT_PARSING_MODE;
+    let mode = PARSING_MODE;
     let frames: Vec<SynchronizedTextFrame> = tag
         .into_iter()
         .filter_map(|frame| match frame {
@@ -264,6 +269,7 @@ impl ReadOptions {
     // Each of lofty's setters returns a copy, so they're chained on a value
     fn parse_options(self) -> ParseOptions {
         ParseOptions::new()
+            .parsing_mode(PARSING_MODE)
             .read_cover_art(self.covers)
             .read_properties(self.properties)
     }
@@ -625,13 +631,18 @@ mod tests {
     // A raw AAC file, a few ADTS frames of AAC LC at 44.1 kHz in stereo,
     // each a 7-byte header and 10 bytes of nothing
     fn write_test_aac(path: &Path) {
+        std::fs::write(path, adts_frames(100)).unwrap();
+    }
+
+    // Frames of AAC LC at 44.1 kHz in stereo, each an ADTS header and 10
+    // bytes of silence
+    fn adts_frames(count: usize) -> Vec<u8> {
         let frame = [0xFF, 0xF1, 0x50, 0x80, 0x02, 0x3F, 0xFC];
-        let mut bytes = Vec::new();
-        for _ in 0..100 {
-            bytes.extend(frame);
-            bytes.extend([0; 10]);
-        }
-        std::fs::write(path, bytes).unwrap();
+        frame
+            .into_iter()
+            .chain([0; 10])
+            .collect::<Vec<u8>>()
+            .repeat(count)
     }
 
     // DSD silence, the idle pattern, a block of 4096 bytes for each of two
@@ -704,14 +715,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dismas-tags-adts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let aac = dir.join("Crafted.aac");
-        // AAC LC at 44.1 kHz in stereo, as in `write_test_aac`, of 3 bytes,
+        // AAC LC at 44.1 kHz in stereo, as in `adts_frames`, of 3 bytes,
         // then of none
         let mut bytes = vec![0xFF, 0xF1, 0x50, 0x80, 0x00, 0x7F, 0xFC];
         bytes.extend([0xFF, 0xF1, 0x50, 0x80, 0x00, 0x1F, 0xFC]);
-        for _ in 0..3 {
-            bytes.extend([0xFF, 0xF1, 0x50, 0x80, 0x02, 0x3F, 0xFC]);
-            bytes.extend([0; 10]);
-        }
+        bytes.extend(adts_frames(3));
         std::fs::write(&aac, bytes).unwrap();
 
         let read = crate::utils::within_seconds(move || read_file_tags(&aac, ReadOptions::SCAN));

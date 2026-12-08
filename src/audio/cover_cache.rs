@@ -355,9 +355,11 @@ impl CoverCache {
     pub(crate) fn write_file(cover: &AlbumCover, texture: &gdk::Texture, dir: &Path) {
         cover.slot.file.get_or_init(|| {
             let png = texture.save_to_png_bytes();
-            cache_cover_art(dir, &cover.uuid, &png, || {
-                Self::global().lock().unwrap().holds(cover)
-            })
+            glib::mkdir_with_parents(dir, 0o700);
+            let current = || Self::global().lock().unwrap().holds(cover);
+            write_cover_file(dir, &cover.uuid, &png, current)
+                .inspect_err(|e| warn!("Unable to cache cover data: {e}"))
+                .ok()
         });
     }
 
@@ -366,8 +368,7 @@ impl CoverCache {
     fn holds(&self, cover: &AlbumCover) -> bool {
         self.entries
             .get(&cover.uuid)
-            .and_then(Weak::upgrade)
-            .is_some_and(|slot| Arc::ptr_eq(&slot, &cover.slot))
+            .is_some_and(|slot| Weak::as_ptr(slot) == Arc::as_ptr(&cover.slot))
     }
 
     // Loads the cover art of a file again, at full resolution; this does not
@@ -545,25 +546,6 @@ pub(crate) fn cache_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| glib::mkdtemp(std::env::temp_dir().join("dismas-covers-XXXXXX")).unwrap())
         .clone()
-}
-
-// Saves the cover in the cache directory, for the MPRIS controller, see
-// `CoverCache::write_file()`
-fn cache_cover_art(
-    dir: &Path,
-    uuid: &str,
-    png: &[u8],
-    current: impl FnOnce() -> bool,
-) -> Option<PathBuf> {
-    glib::mkdir_with_parents(dir, 0o700);
-
-    match write_cover_file(dir, uuid, png, current) {
-        Ok(path) => Some(path),
-        Err(e) => {
-            warn!("Unable to cache cover data: {e}");
-            None
-        }
-    }
 }
 
 // The cover files are written one at a time, so that a write that removes
@@ -995,17 +977,8 @@ pub(crate) mod tests {
         };
         let forget = || CoverCache::global().lock().unwrap().forget(uuid);
         // Of a width each, so that each has a file of its own
-        let texture = |width: usize| -> gdk::Texture {
-            let bytes = glib::Bytes::from_owned(vec![200; width * 4]);
-            gdk::MemoryTexture::new(
-                width as i32,
-                1,
-                gdk::MemoryFormat::R8g8b8a8,
-                &bytes,
-                width * 4,
-            )
-            .upcast()
-        };
+        let texture =
+            |width| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png(width, 1))).unwrap();
 
         let old = slot();
         forget();
