@@ -23,7 +23,9 @@
       <li>a Works page that lists the works of each composer and compares their recordings</li>
       <li>playlists, with M3U import and export</li>
       <li>playlists that resume where they were</li>
-      <li>smart playlists of the tracks played recently or the most, and favorite tracks, albums and works</li>
+      <li>smart playlists of your own, written as searches of the library, which take in new tracks as they come, and of the tracks played recently or the most</li>
+      <li>favorite tracks, albums and works</li>
+      <li>playlists, plays and favorites that follow files renamed or moved within the music folders</li>
       <li>a queue you can search, sort and reorder, with Play Next</li>
       <li>gapless playback</li>
       <li>CUE sheets, which split an album ripped to a single file into its tracks</li>
@@ -96,6 +98,23 @@
   </kudos>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2026.12" date="2026-12-08">
+      <description>
+        <p>Smart playlists of your own, files that keep their places and plays when renamed, works by key and by when they were composed, and colors taken anew from the cover.</p>
+        <ul>
+          <li>Make smart playlists of your own, with a rule written as a search, from Examples, from a search of the Albums or Works page, or from a copy of Recently Played, Most Played or Not Heard Lately</li>
+          <li>Let the queue take in the new tracks that a smart playlist picks, or keep going with more of them as it's about to end</li>
+          <li>Keep a copy of a smart playlist up to date in the export folder</li>
+          <li>Keep a file's place in the playlists, its plays and its heart when it's renamed or moved within the music folders</li>
+          <li>Stop after any track or work of the queue, from its menu</li>
+          <li>Find works by their key or by when they were composed, and sort the Works page by date, with version 0.7 of the Work Hierarchy plugin</li>
+          <li>Count the plays of the last weeks or months with plays@, and pick so many per composer or album with per:</li>
+          <li>See the cover's colors in a glow around it, and the accent color on the waveform and the playing track</li>
+          <li>Play a random album, track or work with a smart playlist, in place of the items of the Albums and Works pages' menu</li>
+          <li>Read crafted music files without crashing or taking gigabytes of memory</li>
+        </ul>
+      </description>
+    </release>
     <release version="2026.11.2" date="2026-11-09">
       <description>
         <p>Playlists that phones and servers can read, Find Missing Tracks, and album sorts by when the music was released, first released and recorded.</p>

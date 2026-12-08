@@ -2,25 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+Versions from `2026.10` onward are releases of Dismas (using `YYYY.MM`
+calendar versioning); earlier entries are from upstream Amberol.
+
 ## [unreleased]
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12] - 2026-12-08
 
 ### Added
 
 - Smart playlists of your own. New Smart Playlist, the + button by the
   smart playlists on the Playlists page, takes a name and a rule, written
-  as a search of the library, such as composer:bach is:favorite-album,
-  with sort:, pick:, limit: and by: to choose the tracks and their order,
-  such as sort:-added limit:20 by:album. The rule is checked as it's
-  typed, and says what it finds, such as "20 of 143 albums · 21 hours",
+  as a search of the library, such as `composer:bach is:favorite-album`,
+  with `sort:`, `pick:`, `limit:` and `by:` to choose the tracks and their
+  order, such as `sort:-added limit:20 by:album`. The rule is checked as
+  it's typed, and says what it finds, such as "20 of 143 albums · 21 hours",
   with the names of the first ones. Examples has rules to start from, and
-  Search Syntax lists what a rule can have. A smart playlist shows
-  the tracks its rule picks at that moment, and Play puts them in place
-  of the queue, as with Recently Played. Its menu has Open as a Search,
-  which searches the album pages for what its rule matches, Edit…,
-  Export…, which saves the tracks it picks as a playlist file, and
-  Delete…. A description, if you give one, shows on its row in place of
-  the rule. Each is kept as a file of its own, next to the saved
-  playlists
+  Search Syntax lists what a rule can have. A smart playlist shows the
+  tracks its rule picks at that moment, and Play puts them in place of the
+  queue, as with Recently Played. Its menu has Open as a Search, which
+  searches the album pages for what its rule matches, Edit…, Delete…, and
+  Export…, which saves the tracks it picks as a playlist file. A
+  description, if you give one, shows on its row in place of the rule. Each
+  is kept as a file of its own, next to the saved playlists
 - Save Search as Smart Playlist…, in the menu of the Albums and Works
   pages, starts a smart playlist from what the page searches for, with
   the composer and the performer picked and the heart, so that it plays
@@ -29,17 +41,16 @@ All notable changes to this project will be documented in this file.
 - Once a smart playlist of your own plays in place of the queue, the
   queue takes in the new tracks of the library that its rule picks, such
   as an album ripped or downloaded into a music folder, as long as the
-  rule has no limit:. They go at the end of the queue, or, while the queue
-  is shuffled or plays in the rule's own shuffle or random order, they're
-  mixed in after the playing track. A file tagged again, or renamed as
-  it's tagged, comes in once its rule takes it and didn't before, such as
-  an album tagged after it was copied in; the tracks you took out of the
-  queue stay out. More than
-  300 at once, as when a music folder is added, wait, also over a
-  restart, for Add New Tracks in the menu of the Queue's row on the
-  Playlists page, which says while it lasts that the queue takes in new
-  tracks. Stop Adding New Tracks, in that menu, or Stop in the toast ends
-  it, and so do playing something else, Remove All, deleting the smart
+  rule has no `limit:`. They go at the end of the queue, or, while the
+  queue is shuffled or plays in the rule's own shuffle or random order,
+  they're mixed in after the playing track. A file tagged again, or renamed
+  as it's tagged, comes in once its rule takes it and didn't before, such
+  as an album tagged after it was copied in; the tracks you took out of the
+  queue stay out. More than 300 at once, as when a music folder is added,
+  wait, also over a restart, for Add New Tracks in the menu of the Queue's
+  row on the Playlists page, which says while it lasts that the queue takes
+  in new tracks. Stop Adding New Tracks, in that menu, or Stop in the toast
+  ends it, and so do playing something else, Remove All, deleting the smart
   playlist and changing its rule
 - Recently Played, Most Played and Not Heard Lately have a menu on the
   Playlists page, with Play and Edit a Copy…, which starts a smart
@@ -58,9 +69,9 @@ All notable changes to this project will be documented in this file.
   of a whole music folder moved on its drive, once the setting names its
   new place. Find Missing Tracks finds such files that way first, before
   it goes by their names. Before the first time plays move, a copy of
-  the play history is kept beside it, as plays-before-moves.db, and
+  the play history is kept beside it, as `plays-before-moves.db`, and
   before each time 200 tracks or more move at once, another, as
-  plays-before-large-move.db, which the next such time replaces. Both
+  `plays-before-large-move.db`, which the next such time replaces. Both
   stay until the history is cleared
 - A playlist saved from a queue that takes in a smart playlist's new
   tracks takes them in too, at its end, and goes on doing so while other
@@ -70,7 +81,7 @@ All notable changes to this project will be documented in this file.
   makes it endless: once it plays in place of the queue, the queue takes
   more of its tracks as it's about to end, which it picks again among
   those the queue doesn't have, such as two more hours of works with
-  pick:shuffle limit:2h by:whole-work. The Queue's row says so, and Stop
+  `pick:shuffle limit:2h by:whole-work`. The Queue's row says so, and Stop
   Adding New Tracks ends it, as playing something else does. With Repeat
   All or Repeat Track, the queue never ends, so nothing is added. Play
   after the queue ended, also after a restart, picks more of its tracks
@@ -94,34 +105,37 @@ All notable changes to this project will be documented in this file.
 - Stop Adding New Tracks is also in the menu of the playlist pane's
   title, next to the tracks, while the playlist shown follows a smart
   playlist
-- per: keeps at most so many of what by: takes for each composer,
+- `per:` keeps at most so many of what `by:` takes for each composer,
   artist, album artist, album or work, as they're picked, such as
-  pick:shuffle per:composer limit:2h by:whole-work for two hours of works
+  `pick:shuffle per:composer limit:2h by:whole-work` for two hours of works
   by as many composers
-- plays@-26w: counts the plays of the last 26 weeks, or of another time
-  back from now up to a year, such as plays@-1m:>=3, and sort:-plays@-26w
-  and pick:-plays@-26w order the tracks by them
-- key: finds works by their key, as key:"b minor", and so does a plain
+- `plays@-26w:` counts the plays of the last 26 weeks, or of another time
+  back from now up to a year, such as `plays@-1m:>=3`, and
+  `sort:-plays@-26w` and `pick:-plays@-26w` order the tracks by them
+- `key:` finds works by their key, as `key:"b minor"`, and so does a plain
   search, in English whatever the title calls it: "B minor" finds
   Bach's "Messe h-Moll". A movement is found by its own key and by its
   work's. This needs version 0.7 of the Work Hierarchy plugin
-- composed: finds works by when they were composed, as MusicBrainz dates
-  their composers, such as composed:1720..1730 or composed:<1800, and
-  sort:composed in a rule orders by it. A work without a date takes that
+- `composed:` finds works by when they were composed, as MusicBrainz dates
+  their composers, such as `composed:1720..1730` or `composed:<1800`, and
+  `sort:composed` in a rule orders by it. A work without a date takes that
   of the work it's part of, or else the span of its parts'. This needs
   version 0.7 of the Work Hierarchy plugin
 - The Works page shows when each work was composed, as 1721 or
   1717–1723, beside the number of its recordings, and in its tooltip,
-  from the same dates as composed:
+  from the same dates as `composed:`
 - The sort button of the Works page sorts each composer's works by their
   catalogue numbers, as before, or by when they were composed, with
   those without a date last. The queue's Composer sort and the rules'
-  sort:composer keep the catalogue order
+  `sort:composer` keep the catalogue order
+- Track Information gives the track's length, as Length, the name the
+  search syntax gives it; for a track of a CUE sheet, the length of its
+  part of the file
 
 ### Changed
 
 - Update dependencies
-- The Added sort and added: go by when a file came into the library. A
+- The Added sort and `added:` go by when a file came into the library. A
   file moved into a music folder, such as an album ripped months ago, is
   added when Dismas first finds it, rather than when the file was made,
   and keeps that time when it's renamed. A folder that appears inside a
@@ -136,7 +150,7 @@ All notable changes to this project will be documented in this file.
   heard more than a year ago, when fewer than 100 were heard since, and
   Most Played puts the tracks played as often in the order they were last
   heard in, even for less than a play
-- is:favorite-work counts a work and the arrangements that the Works
+- `is:favorite-work` counts a work and the arrangements that the Works
   page lists under it as one, as the heart of the Works page does: it
   finds the arrangements of a favorite work, and the work and the other
   arrangements of a favorite arrangement. So a search saved from the
@@ -164,13 +178,37 @@ All notable changes to this project will be documented in this file.
 - With version 0.7 of the Work Hierarchy plugin, a track's arrangers
   include those of the work its movement is part of, such as the
   orchestrator of a suite, which the Arranger tag leaves out: Track Info
-  names them, and arranger: and a plain search find them
+  names them, and `arranger:` and a plain search find them
 - Wagner's catalogue numbers, WWV, put his works in order on the Works
-  page, and catalogue:wwv finds them
+  page, and `catalogue:wwv` finds them
 - Catalogue numbers with the letter of a key, as Telemann's TWV 55:D15
   or Haydn's Hob. XVI:G1, go by their numbers in each key on the Works
-  page, TWV 55:D2 before TWV 55:D15, and catalogue:twv55:d finds the
+  page, TWV 55:D2 before TWV 55:D15, and `catalogue:twv55:d` finds the
   works in D
+- The colors that match the cover art are taken from the cover anew. The
+  window takes the hues of the cover's main colors, each surface at a
+  lightness of its own in the light and the dark style, so that the text
+  keeps its contrast on every cover: yellow covers tinted the light style
+  strongly and were gone in the dark one, blue ones the other way round,
+  and a cover's colors could mix into grey. A cover too muted to tint
+  anything, or mostly white paper, leaves the window as it is. The player
+  has a glow of the cover's main color around the cover, and of its
+  second color toward a corner, which follows the cover as the window
+  changes size and fades to the next cover's colors
+- The played part of the waveform and the row of the track playing in
+  the queue are in the accent color, the system's or the cover's. In
+  fullscreen the waveform is white; in high contrast it's in the text
+  color, and the row playing has a bar at its start
+- A queue of thousands of albums loads faster, at startup too, as a
+  cover is decoded when its row or the player shows it, rather than
+  every album's as the queue loads. The cover given to the desktop's
+  media controls is written to the cache only for the tracks that play,
+  not for each album scrolled past
+- A search of the queue with `added:`, `is:favorite-album` or
+  `is:favorite-work`, typed after a listen was saved, no longer reads all
+  the library's tracks again, which held up the window for a tenth of a
+  second on a library of 22,000 tracks, and for seconds when the disk had
+  to be read; it reads only what changed
 
 ### Fixed
 
@@ -197,15 +235,15 @@ All notable changes to this project will be documented in this file.
 - On the Playlists page, in the queue's menu while a playlist was
   selected, S only moved the focus between Switch To and Save as
   Playlist…, as both had S. Save as Playlist… is now A
-- In the searches, a quote inside a word, as in 12" version, opened a
+- In the searches, a quote inside a word, as in `12" version`, opened a
   phrase that ran to the end of the search, so the tracks with that quote
   weren't found. Only a quote at the start of a word or of a field's value
   opens a phrase now, and any other quote is searched for as it is. In a
-  phrase, a quote has a backslash before it, as in "12\" version", which
+  phrase, a quote has a backslash before it, as in `"12\" version"`, which
   Search Syntax now shows
-- A search for 12" didn't find the tracks whose tags have a double prime
-  in place of the quote, as in 12″ Version. The searches now take a double
-  prime as a quote, and a prime, as in 7′, as an apostrophe
+- A search for `12"` didn't find the tracks whose tags have a double prime
+  in place of the quote, as in `12″ Version`. The searches now take a
+  double prime as a quote, and a prime, as in `7′`, as an apostrophe
 - In New Playlist, Save as Playlist… and Rename…, when the window got
   narrower or wider while the name was being typed, the whole name was
   selected and the keyboard focus left it, for Cancel once the window was
@@ -213,8 +251,8 @@ All notable changes to this project will be documented in this file.
   cursor and the selection, and screen readers name it. In Preferences,
   Pre-amp and Path in Exported Playlists had all of their text selected
   the same way, and now keep the cursor and the selection too
-- A search for the favorites, with is:favorite, is:favorite-album or
-  is:favorite-work, didn't find a favorite just marked, or kept one just
+- A search for the favorites, with `is:favorite`, `is:favorite-album` or
+  `is:favorite-work`, didn't find a favorite just marked, or kept one just
   unmarked, until the search changed: in the queue and on the Albums page
   after a heart on an album, a work or a recording, and on the Works page
   after one on a track or an album
@@ -223,24 +261,183 @@ All notable changes to this project will be documented in this file.
   the smart playlists, opened a second dialog over the first, as the
   click went through the dialog to the button under it. Nothing under a
   dialog takes clicks now
+- A music file whose Work Hierarchy tag held JSON nested in a way that
+  only a crafted file does could crash Dismas, and at every start, as the
+  library reads its files then
+- Crafted music files could make Dismas take gigabytes of memory as it
+  read them, also at every start: a Work Hierarchy tag or a CUE sheet in
+  the tags of 16 MiB, or a small FLAC file of silence at a very low
+  sample rate, whose waveform had millions of peaks. What's read of them
+  is now held to sizes that no real file reaches
+- A file of lyrics that was a link to a file of the system, such as
+  `/proc/self/environ`, was shown as the track's lyrics and given to the
+  desktop's media controls, as such files report no size. A file of
+  lyrics with no size is left out now
+- A crafted tag could put a track under another work on the Works page,
+  which then shared its heart, through the work's id or a character
+  hidden in the name of the work or of a composer; and a broken or
+  crafted album id of hundreds of characters left its album without a
+  cover in the grid. Only ids in the form MusicBrainz gives are taken
+- A CUE sheet split a file of another album that its FILE line named
+  through `..`, and the library took in a file that a sheet named in a
+  hidden folder or one left out. A hidden sheet, such as one renamed
+  `.Album.cue` so as not to split its file, didn't split it on the album
+  pages, but did once the album was in the queue. A sheet now finds its
+  files only in its own folder, and only the sheets and the files that
+  the library reads count
+- A short last track of a CUE sheet could let the rest of the file play
+  on; a track queued after a track of a CUE sheet as it ended was shown
+  but never played; Stop After This Track, set in a track's last
+  seconds, let the next part of the file play; and a track of a CUE
+  sheet played again right after itself, with Play Next or Repeat Track,
+  played on into the part after it
+- Seeking back in the last seconds of a track could jump into the next
+  one, or past its end, as gapless playback had started to read the next
+  file
+- Clicking a track just as the one playing ended could skip it, and show
+  the position of the track before for a moment
+- After switching to Repeat All on the last track, Next and Alt+Right
+  stayed off until the track changed
+- With a file twice in the queue, turning Shuffle off put the copy
+  playing in the place of the first one, and the tracks between played
+  again
+- Sorting the queue by a date went by the dates of a work's first
+  movement alone, so an album of one work whose first movement lacked a
+  date was sorted under another, and the sort could say the tracks were
+  already in order
+- Files of the same name and tags, as untagged `Track 01.wav` files in
+  several folders are, showed the waveform of the one played first, and
+  a track of a CUE sheet could show the waveform of another part of its
+  file, after its sheet was edited or from another sheet of the file
+- Quitting just after a skip, or while the play history was busy, could
+  lose the listen to the track that ended. Quitting waits for it now,
+  five seconds at most
+- A listen saved while the computer's clock was more than a year ahead
+  deleted the listens of the real year, for good. A clock set ahead now
+  costs a week of them at most, and only while it's wrong
+- A queue whose file couldn't be read at startup, as one owned by root
+  after restoring a backup made as root, was taken as empty, and the
+  next track added wrote over it. It's set aside as
+  `queue-unreadable.m3u8` now, and a toast says so
+- Play on an album that the library no longer had, as one retagged in
+  Picard while the scan still ran, emptied the queue with no Undo, and
+  so did Play on selected albums that a composer, a performer or the
+  heart had since hidden. Nothing empties the queue now, and the albums
+  hidden are unselected
+- When the playlists' folder couldn't be listed at startup, every
+  playlist lost its order from before its shuffle, its resume point and
+  Keep a Copy. Opening files without audio with Dismas at startup, such
+  as a PDF, left an empty queue that was saved over the last session's
+- After Play replaced the queue, its Undo stayed up while tracks were
+  added, and Ctrl+Z then put back the queue from before without them.
+  Adding tracks now takes the Undo away
+- Adding albums, or dragging them to the queue, put their tracks in the
+  playlist selected once their tracks were looked up, rather than the
+  one selected when asked, and Play on albums replaced a playlist played
+  meanwhile
+- A playlist made or renamed with the name of one deleted outside Dismas
+  started where the other one stopped, and had its copy kept in the
+  export folder without being asked
+- After Keep a Copy in the Export Folder was turned off, or Stop Keeping
+  Copies chosen in Preferences, a playlist kept later under the same
+  name wrote over the old copy without asking, even when another program
+  had changed it, and so did one kept in an export folder chosen again
+- Find Missing Tracks said that a track was still missing when it found
+  a file that the playlist had twice
+- Undo, after a music folder was removed in Preferences, listed the
+  folder twice when it was added again meanwhile, put it inside a folder
+  added meanwhile, where the folders it left out were read again, and
+  lost its path in exported playlists, or showed it only once
+  Preferences was opened again
+- A music folder added, or a folder left out, in Preferences wasn't
+  scanned until the next start or Scan Now when Preferences closed
+  before the folder was stored, as through the portal or on a slow drive
+- A folder held by one music folder and linked to from another, as a
+  drive linked from `~/Music` and added as a music folder too, had each of
+  its tracks twice in the library
+- When the music folders couldn't all be watched for changes, as a large
+  library with an IDE or a sync client running can need more watches than
+  the system allows, or a music folder couldn't be watched, changes went
+  unnoticed until the next start. Those music folders are read again
+  when the albums show, every five minutes at most, as folders on a
+  network share are
+- A `library.db` damaged past its start, as by a disk error or a bad copy,
+  left the album grid empty at every start, and a damaged one failed to
+  open when a new version read the library again. It's made again,
+  keeping what can be read of it, such as when each file came in. At the
+  first start, the scan or the albums could fail, as two threads set up
+  the new library at once
+- An album whose thumbnail couldn't be saved, as on a full disk, kept a
+  blank cover for good when its cover was in its tags, or the cover from
+  before its tags changed. The next scan makes it again
+- A cover with transparent parts had darkened edges in the player and
+  the queue's rows, and its blurred backdrop in fullscreen turned the
+  transparent parts black
+- In fullscreen, once the controls faded out: with animations off, the
+  tap meant to bring them back could skip or pause the music; a click
+  after the pointer brought them back could go to the cover behind them,
+  so that Next did nothing until the pointer moved again; and the
+  tooltip of a control the pointer rested on stayed over the cover
+- With Caps Lock on, Return on a recording's cover on the Works page
+  closed the work rather than opening the album, and Up and Down didn't
+  move between the covers and the works
+- On X11, a track dragged over a work's header in the queue and
+  cancelled with Esc still moved to the top of the queue when let go
+- In right-to-left languages, with the queue pane open, the zones for
+  dropping files were over the pane, and a file dropped on the main area
+  could only be added, not played
+- In the queue, Remove in the menu of selected tracks did nothing once
+  the playing track changed while the menu was open, as when the track
+  ended or a headset paused the music
+- The tray icon's menu could offer Play while the music played, after a
+  track changed
+- On the Works page, the heart that a work showed for a favorite
+  arrangement of it couldn't be taken off from the menu of the work's
+  header in the queue, which offered Add Work to Favorites
+- On the Works page with the heart on, the Composers and Performers lists
+  offered composers without favorite works, and their counts took the
+  arrangements listed under a work for works of their own
+- Picking a performer also showed the albums of another whose sort name
+  is the first one's name, such as The 1975 for 1975
+- `catalogue:` found nothing with an en dash, as in
+  `catalogue:"BWV 1001–1006"`, which the tags have, only with a hyphen, and
+  it took Hoboken's groups only in capitals: `catalogue:"hob. xvi"` was not
+  a catalogue number
+- On the album pages, a search with punctuation didn't find an album
+  with an album artist whose title has it, such as "who's next" for The
+  Who's Who's Next, or "well-tempered" and "st. matthew"
+- A date with a time, as iTunes and ID3v2.4 write one, such as
+  `1986-11-04T10:00:00`, was searched as its whole month, so
+  `recorded:1986-11-20` found it
+- A search took the performers of a classical album artist to start
+  after its first semicolon rather than its last, as the credits do, so
+  a track by one of two composers that the album artist named was found
+  by the other's name
+- A NUL that a tagger left in a tag of a Vorbis or MP4 file cut a
+  track's search text short when any of its tags had a letter outside
+  ASCII, so that its other tags didn't find it
 
 ### Removed
 
 - Play a Random Album, Track and Work, in the menu of the Albums and
   Works pages. A smart playlist plays one instead, such as A random album
-  in Examples, pick:shuffle limit:1 by:whole-album, which is more likely
+  in Examples, `pick:shuffle limit:1 by:whole-album`, which is more likely
   to pick one you haven't heard lately, and can start from Save Search as
   Smart Playlist… to pick from what the page shows
+- Dismas is no longer among the apps a file manager offers for opening a
+  folder, which it claimed from Amberol, and could become the one a
+  double click on a folder opened. Folders still open from the command
+  line, with a drop on the window and with Add Folder…
 
 ## [2026.11.2] - 2026-11-09
 
 ### Added
 
 - The date a recording was first released is read under the names other
-  programs give it, not only as MusicBrainz Picard writes it: ORIGINAL
-  RELEASE DATE (foobar2000), ORIGYEAR (MusicBee, Mp3tag), ORIGINAL YEAR
-  (Jaikoz, SongKong) and ORIGINALRELEASEDATE, in whatever capitals a
-  program writes them; the library is read again once
+  programs give it, not only as MusicBrainz Picard writes it:
+  `ORIGINAL RELEASE DATE` (foobar2000), `ORIGYEAR` (MusicBee, Mp3tag),
+  `ORIGINAL YEAR` (Jaikoz, SongKong) and `ORIGINALRELEASEDATE`, in
+  whatever capitals a program writes them; the library is read again once
 - The albums can be sorted by Original Release, when their music was
   first released, and by Recorded, when it was recorded. Each falls back
   to the other dates when an album lacks its own, so both work in a
@@ -260,14 +457,14 @@ All notable changes to this project will be documented in this file.
   folder and file, as when an artist's folder was renamed. It puts the
   ones it finds back in their places; their play history stays with the
   old files
-- Exported playlists name each track and give its length, in an #EXTINF
+- Exported playlists name each track and give its length, in an `#EXTINF`
   line, which other players show, also for the tracks they can't find:
   its artist and title from the library, or from its CUE sheet, or a
   title from the name of its file
 - A music folder can be given another path in exported playlists, in its
   row in Preferences, for the tracks written with absolute paths: the
-  path that a server mounts it at, such as /music, or that a phone or
-  Windows knows it by, such as /storage/emulated/0/Music or D:\Music,
+  path that a server mounts it at, such as `/music`, or that a phone or
+  Windows knows it by, such as `/storage/emulated/0/Music` or `D:\Music`,
   whose tracks are then written with backslashes
 - Playlists from Strawberry keep their tracks of CUE sheets: Strawberry
   names one by its audio file, after a line with the track's number,
@@ -277,7 +474,7 @@ All notable changes to this project will be documented in this file.
 
 - Update dependencies
 - An exported playlist names its tracks by paths relative to it, climbing
-  out of its folder with "../", whenever the playlist and the tracks are
+  out of its folder with `../`, whenever the playlist and the tracks are
   in the same music folder, as phones and servers such as Navidrome need
   for a playlist in a Playlists folder there. Only the tracks under the
   playlist's folder had relative paths. In the Flatpak, where every path
@@ -370,7 +567,7 @@ All notable changes to this project will be documented in this file.
 - The Performers list has an Artists section, with the album artists of
   albums that aren't classical works, such as bands, even when the tags
   credit the band's members, or the artists of the tracks of a
-  compilation, and the performer: search finds them too; Performers so
+  compilation, and the `performer:` search finds them too; Performers so
   shows in a library with no conductors or soloists in its tags too. A
   composer given as the album artist isn't listed, and the library is
   read again once
@@ -574,17 +771,17 @@ All notable changes to this project will be documented in this file.
   pane found, closes the search and shows the track among all the tracks
   of the playlist
 - The searches, of the playlist and of the albums, tracks and works, take
-  fields, as in composer:bach, year:<1970, catalogue:bwv1046..1051,
-  released:-30d or length:>10min, with OR, "-" or NOT to leave tracks
-  out, parentheses, and quotes for phrases. composer:(bach OR handel)
-  looks for either in one field, has:composer finds the tracks with a
-  composer, and is:live, is:favorite and other flags find the tracks they
-  name. The play history and the hearts can be searched too:
-  plays:10.. played:<-2m finds tracks played often but not lately, and
-  added:-30d, favorited:2026 and is:favorite-album find what they say.
-  Search Syntax, in the main menu, lists them all. A search with a
-  mistake, like year:abc, finds nothing, and a line under it says why,
-  which screen readers announce
+  fields, as in `composer:bach`, `year:<1970`, `catalogue:bwv1046..1051`,
+  `released:-30d` or `length:>10min`, with `OR`, `-` or `NOT` to leave
+  tracks out, parentheses, and quotes for phrases.
+  `composer:(bach OR handel)` looks for either in one field, `has:composer`
+  finds the tracks with a composer, and `is:live`, `is:favorite` and other
+  flags find the tracks they name. The play history and the hearts can be
+  searched too: `plays:10.. played:<-2m` finds tracks played often but not
+  lately, and `added:-30d`, `favorited:2026` and `is:favorite-album` find
+  what they say. Search Syntax, in the main menu, lists them all. A search
+  with a mistake, like `year:abc`, finds nothing, and a line under it says
+  why, which screen readers announce
 - Searches find curly quotes and long dashes when they're typed as plain
   ones, so "bach's" finds "Bach’s" and "kyrie - christe" finds "Kyrie –
   Christe", and they ignore how many spaces are between words
@@ -712,7 +909,7 @@ All notable changes to this project will be documented in this file.
   MusicBrainz, in any language, such as "Trout" for Schubert's
   "Forellenquintett". The other names need version 0.6 of the plugin
 - Track Information says when a track was recorded, from the
-  RECORDINGDATE tag that the Work Hierarchy plugin writes from MusicBrainz
+  `RECORDINGDATE` tag that the Work Hierarchy plugin writes from MusicBrainz
 - The tracks of an album show when it was made under its title, with its
   record label and catalogue number
 - The player shows the year after the album, as in "Cello Suites · 1961"
@@ -733,10 +930,10 @@ All notable changes to this project will be documented in this file.
 - Pre-amp, in the ReplayGain settings, plays every track louder or
   quieter than its ReplayGain, by up to 15 dB, those without ReplayGain
   tags too, but never raises a track past its peak
-- ReplayGain also takes the R128 gains of Opus files (R128_TRACK_GAIN and
-  R128_ALBUM_GAIN), which some tools write in place of ReplayGain tags, as
-  the Opus format has them; those files played without their gains, and
-  Track Information shows them now
+- ReplayGain also takes the R128 gains of Opus files (`R128_TRACK_GAIN`
+  and `R128_ALBUM_GAIN`), which some tools write in place of ReplayGain
+  tags, as the Opus format has them; those files played without their
+  gains, and Track Information shows them now
 - A work that MusicBrainz has as an arrangement of another, which often
   has the same title, says so in its header, with what it is when
   MusicBrainz says, such as "for two pianos, Busoni", and Track
@@ -1369,7 +1566,7 @@ The first release of Dismas, a fork of Amberol's development version after
 ### Changed
 
 - Replaced unmaintained mpris-player crate with mpris-server [!150]
-- Replaced deprecated gsteamer-player with gstreamer-play [!152]
+- Replaced deprecated gstreamer-player with gstreamer-play [!152]
 - Translation updates
 
 ### Fixed
@@ -1399,8 +1596,6 @@ The first release of Dismas, a fork of Amberol's development version after
 
 - Support higher scaling factors in the cover image [#344]
 - Update application metadata [!145, !157, !164]
-
-### Removed
 
 ## [0.10.3] - 2023-05-23
 
@@ -1458,7 +1653,7 @@ The first release of Dismas, a fork of Amberol's development version after
   - Belarusian
   - French
   - Korean
-  - Friulan
+  - Friulian
   - Czech
 
 ### Changed
@@ -1487,7 +1682,6 @@ The first release of Dismas, a fork of Amberol's development version after
   - Indonesian
   - Occitan
   - Lithuanian
-  - Occitan
   - Galician
   - Finnish
   - Basque
@@ -1512,15 +1706,13 @@ The first release of Dismas, a fork of Amberol's development version after
 - Fix waveform overdrawing [!124]
 - Improve the readability of the drop overlay [#288]
 
-### Removed
-
 ## [0.9.2] - 2022-12-10
 
 ### Added
 
 - Allow continuous seeking on the waveform widget [#99]
 - New translations
-  - Icelanding
+  - Icelandic
   - Hungarian
   - British English
   - Greek
@@ -1688,7 +1880,7 @@ The first release of Dismas, a fork of Amberol's development version after
   - Finnish
   - Portuguese
   - Nepali
-  
+
 ### Changed
 
 - Flip the waveform channels [!76]
@@ -1715,8 +1907,6 @@ The first release of Dismas, a fork of Amberol's development version after
 - Start playing when selecting the current row
 - Set min-height for the song details [#155]
 - Restore queue actions once loading ends [#160]
-
-### Removed
 
 ## [0.7.0] - 2022-06-03
 
