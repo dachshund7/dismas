@@ -365,9 +365,8 @@ fn refocus(
 }
 
 // The row of a built-in smart playlist: what it picks, and a menu to play
-// it or, for one with a rule, to start a smart playlist of the user's from
-// a copy of the rule, as the built-in ones can't be changed. Most Played
-// has none, see `SmartPlaylist::rule()`
+// it or to start a smart playlist of the user's from a copy of its rule,
+// see `SmartPlaylist::rule()`, as the built-in ones can't be changed
 fn builtin_smart_row(kind: SmartPlaylist) -> adw::ActionRow {
     let title = kind.title();
     let target = kind.name().to_variant();

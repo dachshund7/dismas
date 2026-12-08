@@ -14,14 +14,15 @@
   added (ascending and descending)
 - [ ] Search, with fields such as `composer:` and `year:<1970`, and a
   mistake, which says why it finds nothing
-- [ ] The Composers and Performers lists, and the heart beside the search
+- [ ] The Composers and Performers lists, and Show Only Favorite Albums
+  beside the search
 - [ ] Open an album; play it; add it to the queue; its menu: Play Next, Add
   to Playlist, Open Booklet
-- [ ] The Tracks toggle (Ctrl+T): an album opened with it on lists only the
-  tracks that match, Show Whole Album restores the rest, and the covers say
-  how many match
+- [ ] Take Only the Matching Tracks (Ctrl+T): an album opened with it on
+  lists only the tracks that match, Show Whole Album restores the rest, and
+  the covers say how many match
 - [ ] The Works page: open a work, play one of its recordings, sort by
-  catalogue number and by date composed; Go to Work from a track
+  Catalog and by Composed; Go to Work from a track
 - [ ] Select albums and tracks, with Shift+click and Ctrl+A
 - [ ] Make the covers larger and smaller: Ctrl+plus, Ctrl+minus, Ctrl+0,
   Ctrl and the mouse wheel
@@ -47,7 +48,7 @@
 
 ### 4. Queue
 
-- [ ] Open folder; open file; drag and drop (including between tracks)
+- [ ] Add Tracks… and Add Folder…; drag and drop (including between tracks)
 - [ ] Shuffle, and putting back the order from before
 - [ ] Repeat: Do Not Repeat, Repeat All Tracks, Repeat the Current Track
 - [ ] Search, and playing only the tracks it found
@@ -134,7 +135,8 @@ Checklist for a release:
   a planned version that a release in another month changes. The README
   that `main` now has may link to sections that only they add
 - [ ] Check the metainfo's links, which point at `main`. After a build, run
-  this in the repository folder:
+  this in the repository folder, with `.Devel` before `.metainfo` if
+  `_build` has the development profile:
 
   ```sh
   appstreamcli validate --explain _build/data/io.github.dachshund7.Dismas.metainfo.xml

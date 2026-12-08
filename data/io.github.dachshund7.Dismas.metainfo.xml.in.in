@@ -23,7 +23,7 @@
       <li>a Works page that lists the works of each composer and compares their recordings</li>
       <li>playlists, with M3U import and export</li>
       <li>playlists that resume where they were</li>
-      <li>smart playlists of your own, written as searches of the library, which take in new tracks as they come, and of the tracks played recently or the most</li>
+      <li>smart playlists of your own, written as searches of the library, which can take in new tracks as they come, and of the tracks played recently or the most</li>
       <li>favorite tracks, albums and works</li>
       <li>playlists, plays and favorites that follow files renamed or moved within the music folders</li>
       <li>a queue you can search, sort and reorder, with Play Next</li>
@@ -36,7 +36,7 @@
       <li>a sleep timer, and stopping after any track or work of the queue</li>
       <li>colors that match the cover art</li>
       <li>a tray icon while playing in the background</li>
-      <li>MPRIS integration</li>
+      <li>media keys and the desktop's media controls (MPRIS)</li>
     </ul>
   </description>
   <branding>

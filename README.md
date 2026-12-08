@@ -4,8 +4,6 @@
 
 <h1 align="center">Dismas</h1>
 
-<p align="center">A music player for your local library and playlists, for Linux and GNOME.</p>
-
 <p align="center">
   <a href="https://github.com/dachshund7/dismas/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/dachshund7/dismas/ci.yml?branch=main&label=CI"></a>
   <a href="https://github.com/dachshund7/dismas/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/dachshund7/dismas?label=release"></a>
@@ -13,10 +11,9 @@
   <a href="https://claude.com/claude-code"><img alt="Claude" src="https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff"></a>
 </p>
 
-A player for the music on your computer, with an album grid, a powerful
-search, playlists, and the works, movements and performers that classical
-music needs. It's written in Rust with GTK4 and libadwaita, and fits in well
-on GNOME desktops.
+A player for the music on your computer, with an album grid, a search of
+every tag, playlists, and the works, movements and performers that classical
+music needs. It's written in Rust with GTK4 and libadwaita.
 
 Dismas is a fork of [Amberol](https://gitlab.gnome.org/World/amberol) by
 Emmanuele Bassi. It holds to these rules:
@@ -45,11 +42,14 @@ Emmanuele Bassi. It holds to these rules:
   folders in Preferences, such as one on a second drive, and leave out
   folders inside them. New, changed and removed tracks show up by
   themselves, and the albums of a drive that's unplugged come back with it.
+  A folder on a network share isn't watched, so it's read again when the
+  album grid is shown, at most every 5 minutes.
 - **Search by any tag:** the album search and the queue search look in every
-  tag, not just the title, artist and album, so "Karajan Brahms" finds a
+  tag, not only the title, artist and album, so "Karajan Brahms" finds a
   recording by its conductor and its composer. Case and accents don't matter,
   so "dvorak" finds Dvořák. An album that only partly matches says how many
-  of its tracks do, and the Tracks toggle (Ctrl+T) plays or adds only those.
+  of its tracks do, and Take Only the Matching Tracks (Ctrl+T), a button in
+  the header bar, plays or adds only those.
 - **Search syntax:** both searches take fields, ranges, dates, `OR` and `NOT`,
   and know what you've listened to:
   - `catalog:bwv1046..1051 year:<1970` finds the Brandenburg Concertos in
@@ -85,15 +85,17 @@ Emmanuele Bassi. It holds to these rules:
   Navidrome read them, a playlist names its tracks by paths relative to it;
   for Plex and Jellyfin, a preference writes absolute paths, and a music
   folder can be given the path that a server, a phone or Windows knows it by.
-  Keep a Copy in the Export Folder keeps such a copy of a playlist or smart
-  playlist up to date, there or anywhere. A click on the Playlists page shows
-  a playlist's tracks in the pane while the music goes on. Each playlist
-  resumes where it was, when you switch back to it and when Dismas starts.
-  Files renamed or moved within the music folders keep their places in the
-  queue and playlists, their resume points, their play history and their
-  favorites (on ext4, Btrfs, XFS, F2FS, bcachefs and ZFS); tracks whose files
-  are missing stay in their places, grayed out, until they're back, or until
-  Find Missing Tracks finds where they moved in the music folders.
+  Keep a Copy in the Export Folder keeps such a copy of a playlist, or of a
+  smart playlist you made, up to date in a folder you choose. A click on the
+  Playlists page shows a playlist's tracks in the pane while the music goes
+  on. Each playlist resumes where it was, when you switch back to it and when
+  Dismas starts. Files renamed or moved within the music folders keep their
+  places in the queue and playlists, their resume points, their play history
+  and their favorites, on the filesystems that the
+  [wiki](https://github.com/dachshund7/dismas/wiki/Playlists#renamed-or-moved-files)
+  lists. Tracks whose files are missing stay in their places, grayed out,
+  until they're back, or until Find Missing Tracks finds where they moved in
+  the music folders.
 - **Smart playlists:** Recently Played, Most Played and Not Heard Lately pick
   tracks from what you've listened to, and you can make your own. A smart
   playlist's rule is a search of the library, with words that choose the
@@ -106,19 +108,20 @@ Emmanuele Bassi. It holds to these rules:
 
   The editor says what a rule finds as you type it, and Save Search as Smart
   Playlist… starts one from what the Albums or Works page shows. Once one
-  without a `limit:` plays, the queue takes in the new tracks its rule picks,
-  such as an album you rip, and a playlist saved from it does too; with Keep
-  Going, a smart playlist with a `limit:` adds more tracks as the queue is
-  about to end. The
-  [wiki](https://github.com/dachshund7/dismas/wiki/Search-syntax-examples#smart-playlists)
-  explains the rules, with more examples.
+  without a `limit:` or `per:` plays, the queue takes in the new tracks its
+  rule picks, such as an album you rip, and a playlist saved from it does
+  too. With Keep Going, a smart playlist with a `limit:` or `per:` adds more
+  tracks as the queue is about to end. The
+  [wiki](https://github.com/dachshund7/dismas/wiki/Smart-playlists) explains
+  the rules, with more examples.
 - **Favorites:** mark tracks, albums, works and recordings as favorites.
 - **Queue:** drag tracks to reorder them, or use Alt+Up and Alt+Down. Play
   Next puts a track after the playing one, or after the last movement of the
-  work that's playing. Sort the playlist once by album, artist, composer,
-  title, file name, release date, first release or recording date, or reverse
-  its order, and undo sorting, removing tracks or replacing the queue with
-  Ctrl+Z. Drop files and albums between the tracks, where you want them.
+  work that's playing, and after the tracks it put there before. Sort the
+  playlist once by album, artist, composer, title, file name, release date,
+  first release or recording date, or reverse its order, and undo sorting,
+  removing tracks or replacing the queue with Ctrl+Z. Drop files and albums
+  between the tracks, where you want them.
 - **Gapless playback:** tracks play back to back, so movements and live
   recordings that run into each other aren't cut by a gap.
 - **Shuffle:** it goes by what you've heard. Tracks heard in the last few days
@@ -152,13 +155,14 @@ Emmanuele Bassi. It holds to these rules:
   extension, and bars with only an XEmbed tray need
   [snixembed](https://git.sr.ht/~steef/snixembed).
 - **Media controls:** the desktop's media controls (MPRIS) can play, seek, and
-  change the volume and Shuffle, and they get each track's lyrics, rating and
-  play count.
+  change the volume, Shuffle and the repeat mode, and they get each track's
+  lyrics, rating and play count.
 - **Layout:** the cover and the waveform grow into any spare room, and Match
-  Cover Art tints the window with the cover's colors. With Zen Mode on, the
-  controls fade out once the pointer leaves the window, and in fullscreen
-  (F11) the player sits by itself over a blurred copy of the cover. Ctrl+plus
-  and Ctrl+minus make the album covers and the lyrics larger or smaller.
+  Cover Art tints the window with the cover's colors. With Zen Mode on and
+  the playlist pane hidden, the controls fade out once the pointer leaves the
+  window, and in fullscreen (F11) the player sits by itself over a blurred
+  copy of the cover. Ctrl+plus and Ctrl+minus, or a pinch, make the album
+  covers and the lyrics larger or smaller.
 
 ## Screenshots
 
@@ -177,42 +181,42 @@ Emmanuele Bassi. It holds to these rules:
 
 ## Keyboard shortcuts
 
-| Shortcut                         | Action                                                                           |
-|----------------------------------|----------------------------------------------------------------------------------|
-| Space                            | Play / pause                                                                     |
-| Alt+← / Alt+→                    | Previous / next track                                                            |
-| Ctrl+← / Ctrl+→                  | Seek backward / forward                                                          |
-| Ctrl+↑ / Ctrl+↓                  | Volume up / down                                                                 |
-| Ctrl+M                           | Mute or unmute                                                                   |
-| Ctrl+R                           | Change the repeat mode                                                           |
-| Ctrl+S                           | Shuffle, or put back the order from before                                       |
-| Ctrl+D                           | Mark or unmark the playing track as a favorite                                   |
-| Ctrl+I                           | Track information                                                                |
-| Ctrl+Shift+L                     | Show or hide the lyrics                                                          |
-| Ctrl+C                           | Copy the details of the track with the focus, or else of the playing track       |
-| Ctrl+1 to Ctrl+3                 | Player / albums / works                                                          |
-| Ctrl+T                           | Take only the matching tracks, or whole albums                                   |
-| Ctrl+P                           | Playlists                                                                        |
-| Ctrl+F                           | Search where the focus is: the albums or works, or the playlist                  |
-| F5                               | Scan the music folders for changes                                               |
-| Ctrl+O / Ctrl+Shift+O            | Add tracks / a folder to the playlist                                            |
-| Ctrl+L                           | Remove all the tracks of the playlist                                            |
-| Ctrl+A                           | Select all the tracks or albums                                                  |
-| Delete                           | Remove the selected tracks                                                       |
-| Alt+↑ / Alt+↓                    | Move the track with the focus up / down                                          |
-| Ctrl+Z                           | Undo                                                                             |
-| Menu or Shift+F10                | Open the menu of a track, an album or a playlist                                 |
+| Shortcut                         | Action                                         |
+|----------------------------------|------------------------------------------------|
+| Space                            | Play / pause                                   |
+| Alt+← / Alt+→                    | Previous / next track                          |
+| Ctrl+← / Ctrl+→                  | Seek backward / forward                        |
+| Ctrl+↑ / Ctrl+↓                  | Volume up / down                               |
+| Ctrl+M                           | Mute or unmute                                 |
+| Ctrl+R                           | Change the repeat mode                         |
+| Ctrl+S                           | Shuffle, or put back the order from before     |
+| Ctrl+D                           | Mark or unmark the playing track as a favorite |
+| Ctrl+I                           | Track information                              |
+| Ctrl+Shift+L                     | Show or hide the lyrics                        |
+| Ctrl+C                           | Copy the details of the track with the focus, or else of the playing track |
+| Ctrl+1 to Ctrl+3                 | Player / albums / works                        |
+| Ctrl+T                           | Take only the matching tracks, or whole albums |
+| Ctrl+P                           | Playlists                                      |
+| Ctrl+F                           | Search where the focus is: the albums or works, or the playlist |
+| F5                               | Scan the music folders for changes             |
+| Ctrl+O / Ctrl+Shift+O            | Add tracks / a folder to the playlist          |
+| Ctrl+L                           | Remove all the tracks of the playlist          |
+| Ctrl+A                           | Select all the tracks or albums                |
+| Delete                           | Remove the selected tracks                     |
+| Alt+↑ / Alt+↓                    | Move the track with the focus up / down        |
+| Ctrl+Z                           | Undo                                           |
+| Menu or Shift+F10                | Open the menu of a track, an album or a playlist |
 | Ctrl+plus / Ctrl+minus           | Make the album covers or the lyrics larger / smaller; Ctrl and the mouse wheel too |
-| Ctrl+0                           | Album covers or lyrics at their normal size                                      |
+| Ctrl+0                           | Album covers or lyrics at their normal size    |
 | Esc                              | Cancel a drag, leave selection mode, hide the playlist pane, or leave fullscreen |
-| Page Up / Page Down / Home / End | Scroll the list under the pointer                                                |
-| F9                               | Show or hide the playlist pane                                                   |
-| F10                              | Main menu                                                                        |
-| F11                              | Fullscreen                                                                       |
-| Ctrl+,                           | Preferences                                                                      |
-| Ctrl+?                           | Keyboard shortcuts                                                               |
-| Ctrl+W                           | Close the window, or the dialog over it                                          |
-| Ctrl+Q                           | Quit                                                                             |
+| Page Up / Page Down / Home / End | Scroll the list under the pointer              |
+| F9                               | Show or hide the playlist pane                 |
+| F10                              | Main menu                                      |
+| F11                              | Fullscreen                                     |
+| Ctrl+,                           | Preferences                                    |
+| Ctrl+?                           | Keyboard shortcuts                             |
+| Ctrl+W                           | Close the window, or the dialog over it        |
+| Ctrl+Q                           | Quit                                           |
 
 ## Command line
 
@@ -240,8 +244,8 @@ GitHub come with a Flatpak, `dismas.flatpak`. Install it with:
 flatpak install --user dismas.flatpak
 ```
 
-That installs the GNOME runtime it needs from Flathub too (provided Flathub
-is configured as a remote). Dismas isn't on Flathub itself.
+That installs the GNOME runtime it needs from Flathub too. Dismas isn't on
+Flathub itself.
 
 ### Prebuilt tarball
 
@@ -264,12 +268,14 @@ installed in `~/.local`.
 
 ### Building from source
 
-To build Dismas from source, you'll need Meson, Ninja, Rust, a C compiler,
-`blueprint-compiler`, gettext, and the development files for GTK 4 ≥ 4.19.5,
-libadwaita ≥ 1.8, GStreamer ≥ 1.20 (including plugins-base and plugins-bad),
-SQLite ≥ 3.45.3, and on Linux, libseccomp and fontconfig. Decoding cover art
-needs the glycin loaders at run time, plus `bwrap` outside Flatpak, and
-playing FLAC, MP3 and WAV files needs GStreamer's plugins-good.
+To build Dismas from source, you'll need Meson ≥ 0.60, Ninja, Rust ≥ 1.96, a
+C compiler, `blueprint-compiler` (which Meson fetches with git when it isn't
+installed), gettext, and the development files for GTK 4 ≥ 4.19.5,
+libadwaita ≥ 1.8, GStreamer ≥ 1.20 (including plugins-base and plugins-bad)
+and SQLite ≥ 3.45.3. On Linux, it also needs the development files for
+libseccomp and fontconfig, and at run time the glycin loaders and, outside
+Flatpak, `bwrap`, to decode the covers. GStreamer's plugins-good play FLAC,
+MP3, WAV and M4A files, and give ReplayGain and the waveform.
 
 ```sh
 meson setup _build                     # add -Dprofile=development for a debug build
@@ -338,8 +344,10 @@ Dismas installed without Flatpak can:
   which gives Dismas access to them through the document portal. If that
   access is taken back, the folder shows as unavailable until it's added
   again. Such a folder isn't watched for changes, so it's read again when
-  the album grid is shown, at most every 5 minutes. Symbolic links in the
-  Music folder that point outside it don't work in the sandbox.
+  the album grid is shown, at most every 5 minutes, and the files renamed or
+  moved in it don't keep their places, plays and favorites, as the portal
+  doesn't give what Dismas follows them by. Symbolic links in the Music
+  folder that point outside it don't work in the sandbox.
 - Files opened or dropped from outside the music folders reach Dismas one at
   a time, through the document portal, without the files next to them. A
   `.cue` sheet then can't reach its audio file, and cover and lyrics files

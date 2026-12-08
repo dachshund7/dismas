@@ -1,6 +1,6 @@
 # Contribution guidelines
 
-Thank you for considering contributing to Dismas, a fork of Amberol!
+Thank you for considering contributing to Dismas!
 
 You can help by reporting bugs, suggesting features, improving the
 documentation, translating the strings added in Dismas, or writing code.
@@ -69,27 +69,18 @@ You remain responsible for what you submit:
   ```
 
 The repository has an [`AGENTS.md`](./AGENTS.md) file describing how the code
-is organized. It is written for coding agents, but people will find it useful
-too.
+is organized, the conventions it follows, and how the documents are written.
+It is written for coding agents, but people will find it useful too.
 
 ## Your first contribution
 
 ### Prerequisites
 
-You will need:
-
-- Meson (≥ 0.60) and Ninja
-- the Rust compiler and Cargo, and a C compiler
-- `blueprint-compiler` and gettext
-- the development files for GTK 4 ≥ 4.19.5, libadwaita ≥ 1.8, GStreamer
-  ≥ 1.20 (including plugins-base and plugins-bad), SQLite ≥ 3.45.3, and
-  on Linux, libseccomp and fontconfig
-- the glycin loaders, plus `bwrap` outside Flatpak, to decode cover art
-- GStreamer's plugins-good, to play FLAC, MP3 and WAV files and to run the
-  tests
-
-To run all of the local checks and validation tests, you'll also want
-`desktop-file-utils`, `appstream`, `typos`, `reuse` (≥ 4) and `cargo-deny`.
+You will need what [building from source](./README.md#building-from-source)
+needs, and GStreamer's plugins-good, without which the tests that play audio
+pass without checking anything. To run all of the checks below, you'll also
+want `desktop-file-utils`, `appstream`, `typos`, `reuse` (≥ 4), `cargo-deny`,
+and rustfmt and clippy, which some distributions package apart from Rust.
 
 GNOME Builder can also build the project from the Flatpak manifest of the
 development version, `io.github.dachshund7.Dismas.Devel.json`, and download
@@ -105,9 +96,10 @@ cd dismas
 ```
 
 Configure and build with Meson, which runs Cargo itself. Passing
-`-Dprofile=development` makes a debug build with the `.Devel` app ID, which
-compiles faster and keeps its own library, playlists and settings apart from
-a regular install (the default profile builds `--release`):
+`-Dprofile=development` makes a debug build, which compiles faster than the
+default profile's `--release` build, logs at the debug level, and has the
+`.Devel` app ID and the commit in its version. Outside Flatpak, it shares its
+library, playlists and settings with any other Dismas you run:
 
 ```sh
 meson setup _build -Dprofile=development
@@ -133,37 +125,30 @@ When you're done, push the branch to your fork and open a pull request.
 
 ### Checks
 
-CI runs these on every pull request, and it's quicker to run them before you
+CI runs these on every pull request, but it's quicker to run them before you
 push:
 
 ```sh
 build-aux/checks.sh                         # cargo fmt, typos, POTFILES.in, resource order
 cargo clippy --all-targets -- -D warnings
 cargo test
-meson test -C _build                        # desktop file, metainfo, schema and lints
+meson test -C _build                        # desktop file, metainfo and schema, reuse, checks.sh
 reuse lint                                  # SPDX headers; needs reuse ≥ 4
 cargo deny check advisories                 # when changing dependencies
 ```
 
 Every source file needs `SPDX-FileCopyrightText` and `SPDX-License-Identifier`
-headers (non-source files that can't carry inline headers are listed in
-[`REUSE.toml`](./REUSE.toml)). If you change `Cargo.toml`, commit the updated
-`Cargo.lock` as well — CI checks that the build leaves `Cargo.lock` unchanged.
-
-### Conventions
-
-- The UI calls audio files "tracks", not "songs".
-- UI changes should work with the keyboard, touch and screen readers. See
-  [`AGENTS.md`](./AGENTS.md) for the UI guidelines and how the code is laid
-  out.
+headers; [`REUSE.toml`](./REUSE.toml) gives them for the files that have none
+of their own. If you change `Cargo.toml`, commit the updated `Cargo.lock` as
+well: CI checks that the build leaves `Cargo.lock` unchanged.
 
 ### Translations
 
 The `po/*.po` files come from upstream Amberol's translators, so leave the
 existing translations alone. Strings added in Dismas appear in English until
 someone translates them here, and so do translations that spelled or declined
-the name "Amberol" in a way that couldn't simply be swapped for "Dismas". If
-you add translatable files, list them in `po/POTFILES.in`.
+the name "Amberol" where putting "Dismas" in its place wasn't enough. If you
+add translatable files, list them in `po/POTFILES.in`.
 
 ### Commit messages
 

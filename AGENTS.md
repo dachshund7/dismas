@@ -39,14 +39,14 @@ CI (`.github/workflows/`) builds and tests in `fedora:45`, as Ubuntu's GTK is to
 - **Message passing** (header comment of `src/audio.rs`): GStreamer and the controllers (MPRIS, suspend inhibition, the tray) fire from other threads, so nothing touches the UI's state directly. `AudioPlayer` (`audio/player.rs`) is the hub; `GstBackend` reports over a channel, controllers send `PlaybackAction`s back, and `PlayerState`, which the UI binds to, only changes on the main context.
 - Gapless playback goes around GstPlay (`update_next_track`, `TrackAdvanced`), and skips the hand-over where it could hang GstPlay.
 - The audio filter runs a second or more ahead of the sink, so the end of a CUE track is decided there: the backend gets the run of queued parts of the file (`GstBackend::set_upcoming`) and cuts the audio at its end.
-- Start GStreamer with `audio::init_gstreamer`, which keeps out the demuxers that reach the network, never with `gst::init`.
+- The app starts GStreamer with `audio::init_gstreamer`, which keeps out the demuxers that reach the network, never with `gst::init`.
 - Shuffling and sorting (`audio/shuffle.rs`, `audio/sort.rs`) reorder the queue (`audio/queue.rs`) for real, keeping a work's adjacent movements together.
 
 ### Reading music files
 
 Files in the music folders can be crafted and are scanned at every start, so a read that crashes or hangs would do so at every start. Every read keeps to these rules:
 
-- Dismas never writes to music files; `clippy.toml` bans lofty's write API, and tests write tags only through `utils::write_test_id3v2`.
+- Dismas never writes to music files; `clippy.toml` bans lofty's write API, and tests write tags with lofty only through `utils::write_test_id3v2`.
 - Tags are only read through `read_file_tags` (`audio/track/tags.rs`); `audio/track/lofty_gaps.rs` fills in what lofty misreads, each gap with a canary test. lofty is patched with one commit (`[patch.crates-io]` in `Cargo.toml`); RELEASING.md says how to upgrade it.
 - Files lofty can't read are read by GStreamer's Discoverer in a sandboxed child process (`audio/track/discovered.rs`, `sandbox.rs`). A call the sandbox doesn't allow fails with ENOSYS, a file it doesn't grant with EACCES: grant what GStreamer or glibc needs in `sandbox.rs`, after tracing `dismas --discover-file covers <file>`.
 - Each read of an untrusted file goes through `utils::guarded`, which catches a panic, and opens it with `utils::open_regular_file`, never `File::open`, as a named pipe would block.
@@ -71,14 +71,14 @@ Files in the music folders can be crafted and are scanned at every start, so a r
 ### UI
 
 - Each widget is a Rust subclass (`src/*.rs`) with a Blueprint template (`src/gtk/*.blp`). **Adding a widget:** update the `.blp` list in `src/gtk/meson.build`, `src/dismas.gresource.xml` and `po/POTFILES.in` together.
-- `Window` is the coordinator: `window.rs` holds its template, properties and `win.*` actions, and its methods are split by area into `window/*.rs`. The album pages are `LibraryView` (`library_view/`).
+- `Window` is the coordinator: `window.rs` holds its template, properties and most `win.*` actions, and its methods are split by area into `window/*.rs`. The album pages are `LibraryView` (`library_view/`).
 - **Playlists** (`playlists.rs`) are M3U8 files in `~/.local/share/dismas/`, one at a time loaded into the single `Queue`. Anything that adds or replaces tracks goes through `Window::after_loads`, or the tracks land in another playlist's file. Names go through `check_name` and `path_in`, as they also come over D-Bus.
 - **`PlaylistStore`** (`playlists/store.rs`) is the only code that changes what's kept of a playlist: its file, its order from before a shuffle, the queue's marks, its resume point, what it follows, its kept copy's record and the selection. Each operation changes all of them in an order a crash can't make lose anything, and reports what the window does about it (rows, toasts, copies). Its tests run in a folder of their own.
 - **A read that failed isn't an empty one.** A read whose result is pruned by, replaces something or is written over something returns a `Result` (as `playlists::read_names`), and the tidy-up is skipped on an error, as what it would delete may not be rebuilt. `Window::replace_queue_with` refuses an empty list, so nothing empties the queue for files the library no longer has.
 - GtkApplication exports the window's actions on the session bus, so an action that opens files or deletes data is installed on the class instead.
 - Settings are GSettings, shown in Preferences; the main menu only has actions.
 - The `@media` queries of a stylesheet loaded from Rust (a `CssProvider` added to the display) follow GTK's settings, which can differ from libadwaita's color scheme, so rules that depend on the scheme go in `style.css`, as the cover's colors do (`cover_theme::stylesheet`).
-- All file drops go to the one drop target on the drag overlay (`drag_overlay.rs`): on X11 a second target breaks the next drag.
+- All file drops go to the one drop target on the drag overlay (`Window::setup_drop_target`): on X11 a second target breaks the next drag.
 - Sizes come from measuring the content, not constants, and every page fits in 360 pixels.
 - GTK runs the application's accels before the focused widget sees the key, so a key that a focused widget uses too (Space, Home, End, Ctrl+A/C/Z…) is a shortcut in the window's capture or bubble phase instead (`setup_key_shortcuts`).
 - **GTK pitfalls**, each with a helper in `utils/ui.rs`: set changing tooltips in `query-tooltip` (`set_row_tooltip`), never while binding rows, as on X11 it grabs the server; scroll a list with headers with `scroll_to_top_when_laid_out`; after a menu's action removes its row, `forget_focus_above` / `forget_focus_below`; focus a flow box child with `focus_flow_box_child`; pass every dialog text field to `keep_field_across_breakpoints`. Idle callbacks don't run while a list scrolls.
@@ -94,3 +94,24 @@ UI strings use `src/i18n.rs` in Rust and `_()` / `C_()` in Blueprint. The `po/*.
 - The UI calls audio files "tracks", not "songs".
 - Every UI change works for keyboard, touch and screen-reader users. Menus also open with the Menu key (`utils::setup_menu_key`) and a touch-only `GestureLongPress`; drags have a key or a menu item; custom widgets and buttons repeated on each row get accessible names (an icon-only button's tooltip names it). Check the names with the system Python's `Atspi` bindings, in a headless session with `at-spi-bus-launcher`. A gesture inside a scrolled list acts when it's let go of, so that the list still scrolls. Touch can't be tried here, so touch code keeps to GTK's documented gesture rules.
 - This file is a map and a list of the rules that hold across files; keep it to that. How a feature works, and why, goes in comments next to its code.
+
+## Writing
+
+These rules cover the Markdown files (`README.md`, `CHANGES.md`, `CONTRIBUTING.md`, `RELEASING.md` and this one), the metainfo's text, and the wiki, which is a repository of its own (`dachshund7/dismas.wiki`, usually checked out beside this one as `../dismas.wiki`). The first applies to everything written in the project.
+
+- American English everywhere: UI text, documents and the wiki, comments, log and commit messages, identifiers, and the search syntax (`catalog:`, `behavior`, `canceled`, `color`, `favorite`, `gray`, `normalize`). What comes from elsewhere stays as it is: dependencies' names, such as GIO's `Cancellable`, quoted tags and text of other apps, upstream's entries in `CHANGES.md`, and `po/`. So does `catalogue:`, the old name that the grammar still reads, where it stands for what a released version took. `typos` checks the American spelling (`.typos.toml`), but lets some British words through, such as catalogue, so check by eye too.
+- Plain, direct sentences that say what a thing does. No marketing words (powerful, seamless, simply), no filler (automatically, just, labels such as "Rules to know:"), and no opening sentence that describes the page ("This page describes…").
+- No em dashes. Use a colon, a semicolon, a comma, parentheses or a new sentence. Quoted app text keeps its own, as in the details that Ctrl+C copies (`Track::copied_details`).
+- **Bold** for the label that starts a list item naming a thing, such as a feature or a requirement, and in the wiki for the names of UI elements (buttons, menus, pages, dialog fields). Not for emphasis. The repository's files write UI names plain, as the README does. Either way they're written as the app writes them.
+- Code formatting for what's typed or read literally: search terms and rules, commands, tag names, file names and paths. App messages quoted in a table are plain text.
+- GitHub alert boxes (`> [!WARNING]`, `> [!IMPORTANT]`) only for what can cost the reader something, such as data that can't be rebuilt (`plays.db`, the rules of smart playlists). Anything else is plain text.
+- Each fact in one place, which the others link to, so that two pages can't disagree. A link may sum the fact up in a clause; its details stay in its home.
+- Check every claim against the code, not against another document: the README, the change log and the wiki have each been wrong in ways only the code showed. UI names come from the `.blp` files and the `i18n` strings; a button that shows only an icon goes by its tooltip.
+- Hard-wrap prose at 80 columns, except in this file and the wiki, which keep each paragraph and list item to one line. Tables and code blocks can run longer.
+- In `CHANGES.md`, items end without a period. Added and Changed say what Dismas does now; Fixed says what went wrong before, as "Shuffle froze the window for seconds on a playlist of tens of thousands of tracks", then what it does instead.
+
+In the wiki:
+
+- A page's file name is its URL. The README links to `Search-syntax-examples`, `Smart-playlists`, `Playlists` and `Picard-settings`, and to sections of them, so a page is never renamed or deleted, and a heading changes only with the links to it; a page that has to move leaves a page under its old name that links to the new one. A new page is listed on `Home.md`.
+- The wiki describes the latest release. Changes for the next one are committed but not pushed until it's out, as the wiki step of `RELEASING.md` says, and until then call it the release after the last one.
+- Every search example parses: run each through `search_query::Query::parse` and look at its `problems()`. A search goes in `Mode::Search`, alone and with a word after it, since a value at the end of a search is taken as still being typed and passes unchecked; a rule goes in `Mode::Rule`. A table of mistakes quotes `Problem::message()` as it is.
