@@ -353,10 +353,21 @@ impl CoverCache {
     // waits for the first. This blocks, so it must not be called on the
     // main thread
     pub(crate) fn write_file(cover: &AlbumCover, texture: &gdk::Texture, dir: &Path) {
-        cover
-            .slot
-            .file
-            .get_or_init(|| cache_cover_art(dir, &cover.uuid, &texture.save_to_png_bytes()));
+        cover.slot.file.get_or_init(|| {
+            let png = texture.save_to_png_bytes();
+            cache_cover_art(dir, &cover.uuid, &png, || {
+                Self::global().lock().unwrap().holds(cover)
+            })
+        });
+    }
+
+    // Whether `cover` is its album's slot, rather than one forgotten since,
+    // see `forget()`. A forgotten album without a new slot yet has none
+    fn holds(&self, cover: &AlbumCover) -> bool {
+        self.entries
+            .get(&cover.uuid)
+            .and_then(Weak::upgrade)
+            .is_some_and(|slot| Arc::ptr_eq(&slot, &cover.slot))
     }
 
     // Loads the cover art of a file again, at full resolution; this does not
@@ -538,10 +549,15 @@ pub(crate) fn cache_dir() -> PathBuf {
 
 // Saves the cover in the cache directory, for the MPRIS controller, see
 // `CoverCache::write_file()`
-fn cache_cover_art(dir: &Path, uuid: &str, png: &[u8]) -> Option<PathBuf> {
+fn cache_cover_art(
+    dir: &Path,
+    uuid: &str,
+    png: &[u8],
+    current: impl FnOnce() -> bool,
+) -> Option<PathBuf> {
     glib::mkdir_with_parents(dir, 0o700);
 
-    match write_cover_file(dir, uuid, png) {
+    match write_cover_file(dir, uuid, png, current) {
         Ok(path) => Some(path),
         Err(e) => {
             warn!("Unable to cache cover data: {e}");
@@ -550,14 +566,31 @@ fn cache_cover_art(dir: &Path, uuid: &str, png: &[u8]) -> Option<PathBuf> {
     }
 }
 
+// The cover files are written one at a time, so that a write that removes
+// its album's previous files can't remove one written meanwhile for a
+// cover read since
+static WRITING: Mutex<()> = Mutex::new(());
+
 // Writes a cover to a file named after the album and a hash of the
 // picture. A changed cover gets a new file, rather than replacing the old
-// one, whose picture the desktop could have kept for the same file name;
-// the files of the album's previous covers are removed
-fn write_cover_file(dir: &Path, uuid: &str, png: &[u8]) -> Result<PathBuf, glib::Error> {
+// one, whose picture the desktop could have kept for the same file name.
+// The files of the album's previous covers are removed if `current` says
+// the cover is still the album's. The write for a cover read again since,
+// as after the album was tagged again, can finish last when its thread
+// stalls, and the newer cover's file would be among the ones it removes;
+// its own is left to the cleanup of old caches, see `audio::CACHE_AGE`
+fn write_cover_file(
+    dir: &Path,
+    uuid: &str,
+    png: &[u8],
+    current: impl FnOnce() -> bool,
+) -> Result<PathBuf, glib::Error> {
     let hash = utils::hex(&Sha256::digest(png));
     let name = format!("{uuid}-{}.png", &hash[..16]);
     let path = dir.join(&name);
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if path.exists() {
         // Used, so it's kept when old caches are cleaned up
         utils::touch(&path);
@@ -566,6 +599,10 @@ fn write_cover_file(dir: &Path, uuid: &str, png: &[u8]) -> Result<PathBuf, glib:
 
     glib::file_set_contents(&path, png)?;
     debug!("Created cover data cache at {path:?}");
+    if !current() {
+        debug!("Kept the album's other cover files, as its cover was read again");
+        return Ok(path);
+    }
 
     // Along with the file of the album's cover from before the files were
     // named after their picture
@@ -637,9 +674,10 @@ pub(crate) mod tests {
         std::fs::write(dir.join("album.png"), b"old").unwrap();
         std::fs::write(dir.join("other-0123456789abcdef.png"), b"other").unwrap();
 
-        let first = write_cover_file(&dir, "album", b"first").unwrap();
-        assert_eq!(write_cover_file(&dir, "album", b"first").unwrap(), first);
-        let second = write_cover_file(&dir, "album", b"second").unwrap();
+        let write = |png: &[u8]| write_cover_file(&dir, "album", png, || true).unwrap();
+        let first = write(b"first");
+        assert_eq!(write(b"first"), first);
+        let second = write(b"second");
         assert_ne!(first, second);
 
         let second_name = second.file_name().unwrap().to_str().unwrap().to_string();
@@ -937,6 +975,55 @@ pub(crate) mod tests {
         CoverCache::write_file(&other, &texture, &blocked);
         assert!(other.file_tried());
         assert_eq!(other.file(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The write for a cover that was read again since, as after the album
+    // was tagged again, can finish last when its thread stalls. It leaves
+    // the newer cover's file, which it took for one of the album's previous
+    // covers and removed, so that MPRIS had no cover for the newer one's
+    // tracks until the end of the session
+    #[test]
+    fn a_late_write_for_a_cover_read_again_leaves_the_newer_file() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("dismas-covers-XXXXXX")).unwrap();
+        // A key of the test's own, as the tests share the cache
+        let uuid = "a-late-write-for-a-cover-read-again";
+        let slot = || AlbumCover {
+            slot: CoverCache::global().lock().unwrap().slot(uuid),
+            uuid: uuid.to_string(),
+            by_folder: false,
+        };
+        let forget = || CoverCache::global().lock().unwrap().forget(uuid);
+        // Of a width each, so that each has a file of its own
+        let texture = |width: usize| -> gdk::Texture {
+            let bytes = glib::Bytes::from_owned(vec![200; width * 4]);
+            gdk::MemoryTexture::new(
+                width as i32,
+                1,
+                gdk::MemoryFormat::R8g8b8a8,
+                &bytes,
+                width * 4,
+            )
+            .upcast()
+        };
+
+        let old = slot();
+        forget();
+        let new = slot();
+        CoverCache::write_file(&new, &texture(2), &dir);
+        CoverCache::write_file(&old, &texture(1), &dir);
+        let (old_file, new_file) = (old.file().unwrap(), new.file().unwrap());
+        assert_ne!(old_file, new_file);
+        assert!(new_file.exists());
+        assert!(old_file.exists());
+
+        // The album's cover as it is now still removes the others
+        forget();
+        let newest = slot();
+        CoverCache::write_file(&newest, &texture(3), &dir);
+        assert!(newest.file().unwrap().exists());
+        assert!(!new_file.exists());
+        assert!(!old_file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

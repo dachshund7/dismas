@@ -29,6 +29,10 @@ calendar versioning); earlier entries are from upstream Amberol.
 - A crafted AAC file of a few bytes, in a music folder, was read without
   end at every start, keeping a processor core busy, and the scan of the
   music folders never finished
+- After an album's cover changed while Dismas ran, the desktop's media
+  controls could show no cover for its tracks until Dismas was restarted,
+  when the file of the old cover was written last and removed the new
+  one's. A cover's file is now left alone by the writes of older covers
 
 ### Removed
 
