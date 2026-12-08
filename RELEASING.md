@@ -100,6 +100,12 @@ Checklist for a release.
   Release workflow build the Flatpak and the prebuilt tarball, and put them
   in a draft release as `dismas.flatpak` and `dismas-$VERSION-x86_64.tar.xz`,
   with the version's section of the change log as its notes
+- [ ] Push the wiki's changes for this release, once its pages call it by
+  this version. In the wiki,
+  `grep -n -e 'after <last version>' -e '<planned version>' *.md`
+  finds where they still call it the release after the last one, or name
+  a planned version that a release in another month changes. The README
+  that main now has may link to sections that only they add
 - [ ] Check the metainfo's links, which point at main. After a build, run
   this in the repository folder:
 
