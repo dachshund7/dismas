@@ -34,7 +34,7 @@ image.cover-placeholder.small {
 }
 
 /* With "Match Cover Art", a cover with transparency is on the colors of the
- * glow, and the cover casts a shadow of its own hue, rather than a grey one
+ * glow, and the cover casts a shadow of its own hue, rather than a gray one
  * that looks muddy under a warm or bright cover; the shadow just under it
  * stays dark */
 .main-window trackcover picture.cover {
@@ -129,7 +129,7 @@ playbackcontrol {
 /* The sleep timer button is filled while the timer is on, the shuffle
  * button while the playlist is shuffled, the composers button while the
  * grid shows the albums of one, the heart beside the album search while it
- * shows only the favorites, as the grey of a checked button hardly
+ * shows only the favorites, as the gray of a checked button hardly
  * differs from the one of the others, and a colored icon alone would
  * hardly show */
 libraryview menubutton.filtering > button,
@@ -599,8 +599,8 @@ dragoverlay {
 /* The accent color is made from the most chromatic color of the cover, at
  * a lightness that white text can be read on, in both color schemes, and
  * the accent color of text from it, with the contrast of text on each
- * surface; they're only replaced when the cover has one that isn't grey,
- * which it can have without a main color, as a grey photo with a red title */
+ * surface; they're only replaced when the cover has one that isn't gray,
+ * which it can have without a main color, as a gray photo with a red title */
 .cover-accent {
   --accent-bg-color: var(--cover-accent-bg);
   --accent-fg-color: var(--cover-accent-fg);

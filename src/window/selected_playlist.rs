@@ -863,7 +863,7 @@ impl Window {
     pub(super) async fn import_playlist(&self) {
         let dialog = playlist_file_dialog(&i18n("Import a Playlist")).await;
         let Ok(file) = dialog.open_future(Some(self)).await else {
-            // Cancelled
+            // Canceled
             return;
         };
         let Some(path) = file.path() else {
@@ -947,7 +947,7 @@ impl Window {
         let dialog = playlist_file_dialog(&i18n("Export the Playlist")).await;
         dialog.set_initial_name(Some(&format!("{title}.m3u8")));
         let Ok(file) = dialog.save_future(Some(self)).await else {
-            // Cancelled
+            // Canceled
             return;
         };
         let Some(path) = file.path() else {

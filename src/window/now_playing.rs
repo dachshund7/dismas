@@ -167,7 +167,7 @@ impl Window {
 
         // The window is only tinted with a main color, and the accent color
         // only replaced with one of the cover's, which a cover can have
-        // without the other; a grey cover keeps the system's colors
+        // without the other; a gray cover keeps the system's colors
         let recolored = theme.primary.is_some();
         utils::set_css_class(&*imp.toast_overlay, "main-window", recolored);
         utils::set_css_class(&*imp.toast_overlay, "cover-accent", theme.accent.is_some());

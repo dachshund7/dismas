@@ -52,7 +52,7 @@ Emmanuele Bassi. It holds to these rules:
   of its tracks do, and the Tracks toggle (Ctrl+T) plays or adds only those.
 - **Search syntax:** both searches take fields, ranges, dates, `OR` and `NOT`,
   and know what you've listened to:
-  - `catalogue:bwv1046..1051 year:<1970` finds the Brandenburg Concertos in
+  - `catalog:bwv1046..1051 year:<1970` finds the Brandenburg Concertos in
     recordings from before 1970
   - `(beatles OR kinks) year:1966 -is:live` finds the tracks of either band
     from 1966, leaving out live recordings
@@ -66,7 +66,7 @@ Emmanuele Bassi. It holds to these rules:
   composers of your albums, and their conductors, ensembles, soloists and
   bands. Pick one to see their albums, or one of each to see where they meet.
 - **Works:** the Works page lists the works by composer, in the order of their
-  catalogue numbers or when they were composed, with how many recordings each
+  catalog numbers or when they were composed, with how many recordings each
   has. Open one to compare the albums it's recorded on, or go there from a
   movement with Go to Work.
 - **Classical music:** the queue and the album view show each work above its
@@ -92,7 +92,7 @@ Emmanuele Bassi. It holds to these rules:
   Files renamed or moved within the music folders keep their places in the
   queue and playlists, their resume points, their play history and their
   favorites (on ext4, Btrfs, XFS, F2FS, bcachefs and ZFS); tracks whose files
-  are missing stay in their places, greyed out, until they're back, or until
+  are missing stay in their places, grayed out, until they're back, or until
   Find Missing Tracks finds where they moved in the music folders.
 - **Smart playlists:** Recently Played, Most Played and Not Heard Lately pick
   tracks from what you've listened to, and you can make your own. A smart

@@ -2018,13 +2018,13 @@ mod tests {
 
         // The levels above the movement go under it, and the performers
         // after them
-        let levelled = track(TrackCredits {
+        let leveled = track(TrackCredits {
             movement_levels: Some(("Part I".to_string(), "1. Sinfony".to_string())),
             ..credits.clone()
         });
-        assert_eq!(levelled.row_title(), "1. Sinfony");
-        assert_eq!(levelled.row_subtitle(), "Part I");
-        assert_eq!(levelled.row_credits(), "Paul McCreesh");
+        assert_eq!(leveled.row_title(), "1. Sinfony");
+        assert_eq!(leveled.row_subtitle(), "Part I");
+        assert_eq!(leveled.row_credits(), "Paul McCreesh");
 
         // Without levels, the performers go under it
         let movement = track(credits.clone());

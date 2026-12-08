@@ -3,10 +3,10 @@
 
 use super::*;
 
-// The drag that Esc cancelled. The windowing system can go on with it until
+// The drag that Esc canceled. The windowing system can go on with it until
 // the button is released (on X11, it does), so its drop is refused
 thread_local! {
-    static CANCELLED_DRAG: RefCell<glib::WeakRef<gdk::Drag>> = RefCell::default();
+    static CANCELED_DRAG: RefCell<glib::WeakRef<gdk::Drag>> = RefCell::default();
 }
 
 // Fills the heart of a toggle button while it's on, and gives it the
@@ -40,17 +40,17 @@ pub(crate) fn cancel_drag(source: &gtk::DragSource) -> bool {
     let Some(drag) = source.drag() else {
         return false;
     };
-    CANCELLED_DRAG.with_borrow(|cancelled| cancelled.set(Some(&drag)));
+    CANCELED_DRAG.with_borrow(|canceled| canceled.set(Some(&drag)));
     source.drag_cancel();
     true
 }
 
-// Whether a drop is the one of a drag that was cancelled
-pub(crate) fn is_drag_cancelled(drop: Option<&gdk::Drop>) -> bool {
+// Whether a drop is the one of a drag that was canceled
+pub(crate) fn is_drag_canceled(drop: Option<&gdk::Drop>) -> bool {
     let Some(drag) = drop.and_then(gdk::Drop::drag) else {
         return false;
     };
-    CANCELLED_DRAG.with_borrow(|cancelled| cancelled.upgrade().as_ref() == Some(&drag))
+    CANCELED_DRAG.with_borrow(|canceled| canceled.upgrade().as_ref() == Some(&drag))
 }
 
 // The main menu, for the menu buttons of each page

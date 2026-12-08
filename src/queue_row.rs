@@ -16,8 +16,8 @@ use crate::{
     utils,
 };
 
-fn is_cancelled(target: &gtk::DropTarget) -> bool {
-    utils::is_drag_cancelled(target.current_drop().as_ref())
+fn is_canceled(target: &gtk::DropTarget) -> bool {
+    utils::is_drag_canceled(target.current_drop().as_ref())
 }
 
 mod imp {
@@ -595,7 +595,7 @@ impl QueueRow {
             #[upgrade_or]
             gdk::DragAction::empty(),
             move |target, _, y| {
-                let position = this.drop_position(y).filter(|_| !is_cancelled(target));
+                let position = this.drop_position(y).filter(|_| !is_canceled(target));
                 this.show_drop_position(position);
                 if position.is_some() {
                     gdk::DragAction::MOVE
@@ -616,7 +616,7 @@ impl QueueRow {
             false,
             move |target, value, _, y| {
                 this.show_drop_position(None);
-                if is_cancelled(target) {
+                if is_canceled(target) {
                     return false;
                 }
                 let Ok(track) = value.get::<Track>() else {
@@ -694,7 +694,7 @@ impl QueueRow {
     // focusable widget above it. Presses on the handle leave the focus, as
     // the list scrolls a row that's cut off into view when it's focused,
     // which would move it under the pointer as a drag starts; the row is
-    // focused when the click is released or the drag cancelled, and the
+    // focused when the click is released or the drag canceled, and the
     // window focuses a dropped track
     fn grab_row_focus(&self) {
         let mut widget = self.parent();

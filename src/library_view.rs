@@ -874,7 +874,7 @@ impl LibraryView {
         self.update_sort_icon();
     }
 
-    // The works have one direction, from the first in a catalogue or the
+    // The works have one direction, from the first in a catalog or the
     // earliest composed
     fn update_sort_icon(&self) {
         let (_, descending) = self.sort_order();

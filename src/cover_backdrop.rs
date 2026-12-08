@@ -277,7 +277,7 @@ impl CoverBackdrop {
 
     // Fades the glow into the colors of the new cover, from those drawn,
     // which can be partway from the cover before; without colors, as with
-    // recoloring off, in high contrast or for a grey cover, it fades out.
+    // recoloring off, in high contrast or for a gray cover, it fades out.
     // The animation skips to its end when animations are off, or the
     // player isn't shown
     pub(crate) fn set_stage_colors(&self, colors: Option<StageColors>) {

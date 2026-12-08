@@ -854,7 +854,7 @@ impl Window {
     }
 
     // Says that a track couldn't be played; the player went on to the next
-    // track if it could. A track whose file is gone is greyed out from then
+    // track if it could. A track whose file is gone is grayed out from then
     // on, as it would be after the playlist opens again. Looking for the
     // file is done in another thread, as a network drive that's gone can
     // keep it waiting. Several tracks can fail one after the other, so the
@@ -982,7 +982,7 @@ impl Window {
     // The files or the folders picked in a dialog
     fn add_files_from_dialog(&self, picked: Result<gio::ListModel, glib::Error>) {
         let Ok(picked) = picked else {
-            // Cancelled
+            // Canceled
             return;
         };
         let files: Vec<gio::File> = picked.iter::<gio::File>().flatten().collect();
@@ -1028,7 +1028,7 @@ impl Window {
             gdk::DragAction::empty(),
             move |target: &gtk::DropTarget, x: f64, y: f64| {
                 let drop = target.current_drop();
-                let place = if utils::is_drag_cancelled(drop.as_ref()) {
+                let place = if utils::is_drag_canceled(drop.as_ref()) {
                     None
                 } else {
                     win.file_drop_at(x, y, drags_albums(drop.as_ref()))
@@ -1061,7 +1061,7 @@ impl Window {
             #[upgrade_or]
             false,
             move |target, value, x, y| {
-                if utils::is_drag_cancelled(target.current_drop().as_ref()) {
+                if utils::is_drag_canceled(target.current_drop().as_ref()) {
                     return false;
                 }
 

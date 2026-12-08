@@ -197,12 +197,13 @@ fn a_description_is_kept_on_one_line() {
 fn a_file_in_a_newer_syntax_is_left_alone() {
     let dir = test_dir();
     // Whatever the rest of it is, which a newer syntax can change
+    let later = SYNTAX_VERSION + 1;
     for contents in [
-        r#"{"syntax": 2, "rule": "composer:bach plays@-26w:3.. by:album"}"#,
-        r#"{"syntax": 2, "rule": {"all": []}}"#,
-        r#"{"syntax": 3}"#,
+        format!(r#"{{"syntax": {later}, "rule": "composer:bach plays@-26w:3.. by:album"}}"#),
+        format!(r#"{{"syntax": {later}, "rule": {{"all": []}}}}"#),
+        format!(r#"{{"syntax": {}}}"#, later + 1),
     ] {
-        write_file(&dir, "Later", contents);
+        write_file(&dir, "Later", &contents);
         assert_eq!(load_in(&dir, "Later"), Err(LoadError::Newer), "{contents}");
         assert_eq!(file_text_of(&dir, "Later"), contents);
     }
@@ -211,6 +212,63 @@ fn a_file_in_a_newer_syntax_is_left_alone() {
         playlists::sorted_names_in(&dir, Kind::SmartPlaylist).unwrap(),
         ["Later"]
     );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// The syntax a file says, and its rule's text
+fn syntax_and_text_of(dir: &Path, name: &str) -> (u64, String) {
+    let keys = serde_json::from_str::<Value>(&file_text_of(dir, name)).unwrap();
+    (
+        keys["syntax"].as_u64().unwrap(),
+        keys["rule"].as_str().unwrap().to_string(),
+    )
+}
+
+// A rule that syntax 1 saved with `catalogue:`, the old name of
+// `catalog:`, reads as it did, and stays in syntax 1 until its text is
+// edited, which writes `catalog:` and syntax 2. 2026.12 leaves a file in
+// syntax 2 alone, where it would read `catalog:` as a mistake
+#[test]
+fn a_rule_is_written_in_the_lowest_syntax_its_text_needs() {
+    let dir = test_dir();
+    write_file(
+        &dir,
+        "Brandenburg",
+        r#"{"syntax": 1, "rule": "catalogue:bwv1046..1051 by:album"}"#,
+    );
+    let old = load_in(&dir, "Brandenburg").unwrap();
+    assert_eq!(
+        old.query().unwrap(),
+        Query::parse("catalog:bwv1046..1051 by:album", Mode::Rule)
+    );
+    save_in(&dir, "Brandenburg", &old.with_description("Concertos")).unwrap();
+    assert_eq!(
+        syntax_and_text_of(&dir, "Brandenburg"),
+        (1, "catalogue:bwv1046..1051 by:album".to_string())
+    );
+
+    // Typed with the old name, it's written with the new one
+    let typed = rule("catalogue:bwv1047");
+    save_in(&dir, "Second", &typed).unwrap();
+    assert_eq!(
+        syntax_and_text_of(&dir, "Second"),
+        (2, "catalog:bwv1047 by:work".to_string())
+    );
+    assert_eq!(load_in(&dir, "Second"), Ok(typed));
+
+    // A file edited by hand that says 1 for `catalog:` is put right
+    write_file(&dir, "Hand", r#"{"syntax": 1, "rule": "catalog:op2"}"#);
+    let hand = load_in(&dir, "Hand").unwrap();
+    save_in(&dir, "Hand", &hand).unwrap();
+    assert_eq!(
+        syntax_and_text_of(&dir, "Hand"),
+        (2, "catalog:op2".to_string())
+    );
+
+    // A rule without the new names stays readable by syntax 1
+    save_in(&dir, "Bach", &rule("composer:bach title:catalog by:album")).unwrap();
+    assert_eq!(syntax_and_text_of(&dir, "Bach").0, 1);
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -317,7 +375,8 @@ fn every_file_is_listed_with_what_is_wrong_with_it() {
     write_file(&dir, "Typo", r#"{"syntax": 1, "rule": "composr:bach"}"#);
     let long = format!(r#"{{"syntax": 1, "rule": "{}"}}"#, "a".repeat(MAX_RULE_LEN));
     write_file(&dir, "Long", long);
-    write_file(&dir, "Later", r#"{"syntax": 2, "rule": "a"}"#);
+    let later = format!(r#"{{"syntax": {}, "rule": "a"}}"#, SYNTAX_VERSION + 1);
+    write_file(&dir, "Later", later);
     write_file(&dir, "Broken", "composer:bach");
     // A saved playlist isn't one
     std::fs::write(dir.join("playlists").join("Mix.m3u8"), "").unwrap();

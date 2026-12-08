@@ -475,6 +475,11 @@ mod tests {
         assert!(endless.holds(Some(&rule("composer:bach  limit:10 by:track")), true));
         assert!(!endless.holds(Some(&rule("composer:bach limit:10 by:track")), false));
         assert!(!endless.holds(Some(&rule("composer:bach limit:20 by:track")), true));
+        // A following kept before `catalogue:` was renamed `catalog:`, of a
+        // rule now written with the new name
+        let renamed = following("Brandenburg", "catalogue:bwv1046..1051 by:track");
+        assert!(renamed.holds(Some(&rule("catalog:bwv1046..1051 by:track")), false));
+        assert!(renamed.same_as(&following("Brandenburg", "catalog:bwv1046..1051 by:track")));
     }
 
     #[test]

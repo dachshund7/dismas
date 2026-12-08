@@ -3280,8 +3280,8 @@ fn the_queue_and_the_library_find_the_same_tracks() {
         ("composed:1721-04", 0),
         ("composed:<1718", 0),
         ("mahler", 1),
-        ("catalogue:bwv825", 1),
-        ("catalogue:bwv", 2),
+        ("catalog:bwv825", 1),
+        ("catalog:bwv", 2),
         ("length:>5", 1),
         ("path:sheet", 2),
         ("path:untagged/cd", 1),
@@ -5366,7 +5366,7 @@ fn artists_are_listed_when_nothing_else_names_them() {
 }
 
 #[test]
-fn the_works_of_a_composer_are_in_the_order_of_their_catalogue() {
+fn the_works_of_a_composer_are_in_the_order_of_their_catalog() {
     use super::TrackFilter;
 
     let conn = test_db();

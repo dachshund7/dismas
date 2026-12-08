@@ -150,12 +150,12 @@ pub(crate) fn track_search_text(tag: &Tag, credits: &TrackCredits) -> String {
         text.push(' ');
         text.push_str(text_start(&works, MAX_SEARCHED_TEXT));
     }
-    // The catalogue numbers as one word too, e.g. "bwv1047", as they're
+    // The catalog numbers as one word too, e.g. "bwv1047", as they're
     // often typed without the space
     let title = track_title(tag);
-    for word in fields::catalogue_numbers(credits, title.as_deref())
+    for word in fields::catalog_numbers(credits, title.as_deref())
         .iter()
-        .filter_map(crate::catalogue::CatalogueNumber::word)
+        .filter_map(crate::catalog::CatalogNumber::word)
     {
         text.push(' ');
         text.push_str(&word);

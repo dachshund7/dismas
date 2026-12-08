@@ -71,7 +71,7 @@ fn decode_peaks(bytes: &[u8]) -> Option<Vec<(f64, f64)>> {
     )
 }
 
-// The most peaks a waveform keeps. Past them, each two neighbours become
+// The most peaks a waveform keeps. Past them, each two neighbors become
 // one, see `push_peak()`: the length of a track isn't that of its file, as
 // a crafted file of a few kilobytes can hold weeks of silence, and the view
 // draws a few hundred bars. At a peak for each quarter of a second, a track
@@ -94,7 +94,7 @@ impl Default for Envelope {
 
 // Adds the peak of a level to the waveform: as a peak of its own, or into
 // the last one until it stands for as much of the track as the others.
-// Once there are `MAX_PEAKS`, each two neighbours become one, which keeps
+// Once there are `MAX_PEAKS`, each two neighbors become one, which keeps
 // the louder of them, so that the waveform keeps its shape
 fn push_peak(peaks: &mut Vec<(f64, f64)>, envelope: &mut Envelope, peak: (f64, f64)) {
     let louder = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.max(b.1));

@@ -47,7 +47,7 @@ mod imp {
         #[property(get, set = Self::set_position, explicit_notify, minimum = 0.0, maximum = 1.0)]
         pub(crate) position: Cell<f64>,
         pub(crate) hover_position: Cell<Option<f64>>,
-        // left and right channel peaks, normalised between 0 and 1
+        // left and right channel peaks, normalized between 0 and 1
         pub(crate) peaks: RefCell<Option<Vec<PeakPair>>>,
         // The peaks to show once the current ones have gone down, while
         // they change; the change can be to no peaks

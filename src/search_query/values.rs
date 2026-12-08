@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The values of the fields that aren't text: numbers, lengths, dates,
-//! catalogue numbers and paths, as a search writes them and as the fields
+//! catalog numbers and paths, as a search writes them and as the fields
 //! of a track keep them
 
 use std::{
@@ -15,7 +15,7 @@ use gtk::glib;
 use super::{Field, Kind, Op, ProblemKind, Test};
 use crate::{
     audio::normalize_search_text,
-    catalogue,
+    catalog,
     tag_date::{DateSpan, TagDate, days_in},
 };
 
@@ -103,7 +103,7 @@ pub(super) fn ordered(
         Kind::Number => numbers(op, value, at_end, number, ProblemKind::NotANumber(field)),
         Kind::Duration => durations(field, op, value, at_end),
         Kind::Date => dates(field, op, value, at_end),
-        Kind::Catalogue => catalogue(op, value, at_end),
+        Kind::Catalog => catalog(op, value, at_end),
         Kind::Text | Kind::Path => return None,
     };
     Some((test, end.opened.get()))
@@ -552,16 +552,16 @@ fn dates(field: Field, op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Te
     Ok(Test::Dates(range))
 }
 
-// A catalogue number to find, e.g. "bwv1047", "op27", "bwv" or
+// A catalog number to find, e.g. "bwv1047", "op27", "bwv" or
 // "bwv1046..1051"
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CatalogueTest {
-    catalogue: &'static str,
-    number: CatalogueNumberTest,
+pub(crate) struct CatalogTest {
+    catalog: &'static str,
+    number: CatalogNumberTest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum CatalogueNumberTest {
+enum CatalogNumberTest {
     Any,
     // The parts of the number it starts with, so that "op. 2" finds
     // "op. 2 no. 4"
@@ -570,13 +570,13 @@ enum CatalogueNumberTest {
     Range(Option<u32>, Option<u32>),
 }
 
-fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, ProblemKind> {
-    let error = || ProblemKind::NotACatalogueNumber;
+fn catalog(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, ProblemKind> {
+    let error = || ProblemKind::NotACatalogNumber;
     if !matches!(op, Op::Contains | Op::Equals) {
-        return Err(ProblemKind::CantCompare(Field::Catalogue));
+        return Err(ProblemKind::CantCompare(Field::Catalog));
     }
     if let Some((from, until)) = value.split_once("..") {
-        let from = catalogue::typed_catalogue_numbers(from)
+        let from = catalog::typed_catalog_numbers(from)
             .into_iter()
             .next()
             .ok_or_else(error)?;
@@ -587,12 +587,12 @@ fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, Proble
         };
         let reversed = matches!((lo, hi), (Some(lo), Some(hi)) if hi < lo);
         open_if_reversed(&mut hi, reversed, at_end)?;
-        return Ok(Test::Catalogue(CatalogueTest {
-            catalogue: from.catalogue,
-            number: CatalogueNumberTest::Range(lo, hi),
+        return Ok(Test::Catalog(CatalogTest {
+            catalog: from.catalog,
+            number: CatalogNumberTest::Range(lo, hi),
         }));
     }
-    if let Some(number) = catalogue::typed_catalogue_numbers(value).into_iter().next() {
+    if let Some(number) = catalog::typed_catalog_numbers(value).into_iter().next() {
         // Folded, as the fields keep the numbers, with the kinds of dashes
         // made one: "BWV 1001–1006" with an en dash
         let order = number
@@ -600,26 +600,26 @@ fn catalogue(op: Op, value: &str, at_end: Option<&AtEnd>) -> Result<Test, Proble
             .into_iter()
             .map(|(value, rest)| (value, normalize_search_text(&rest)))
             .collect();
-        return Ok(Test::Catalogue(CatalogueTest {
-            catalogue: number.catalogue,
-            number: CatalogueNumberTest::Starts(order),
+        return Ok(Test::Catalog(CatalogTest {
+            catalog: number.catalog,
+            number: CatalogNumberTest::Starts(order),
         }));
     }
-    let catalogue = catalogue::catalogue_name(value).ok_or_else(error)?;
-    Ok(Test::Catalogue(CatalogueTest {
-        catalogue,
-        number: CatalogueNumberTest::Any,
+    let catalog = catalog::catalog_name(value).ok_or_else(error)?;
+    Ok(Test::Catalog(CatalogTest {
+        catalog,
+        number: CatalogNumberTest::Any,
     }))
 }
 
-impl CatalogueTest {
-    // Whether it finds a catalogue number as the fields keep it, see
-    // `CatalogueNumber::search_text()`
+impl CatalogTest {
+    // Whether it finds a catalog number as the fields keep it, see
+    // `CatalogNumber::search_text()`
     pub(crate) fn matches(&self, kept: &str) -> bool {
-        let Some((catalogue, number)) = kept.split_once(' ') else {
+        let Some((catalog, number)) = kept.split_once(' ') else {
             return false;
         };
-        if catalogue != self.catalogue {
+        if catalog != self.catalog {
             return false;
         }
         let parts: Vec<(u32, &str)> = number
@@ -630,8 +630,8 @@ impl CatalogueTest {
             })
             .collect();
         match &self.number {
-            CatalogueNumberTest::Any => true,
-            CatalogueNumberTest::Starts(start) => {
+            CatalogNumberTest::Any => true,
+            CatalogNumberTest::Starts(start) => {
                 start.len() <= parts.len()
                     && start
                         .iter()
@@ -640,7 +640,7 @@ impl CatalogueTest {
                             value == kept && rest == kept_rest
                         })
             }
-            CatalogueNumberTest::Range(lo, hi) => parts.first().is_some_and(|(value, _)| {
+            CatalogNumberTest::Range(lo, hi) => parts.first().is_some_and(|(value, _)| {
                 lo.is_none_or(|lo| *value >= lo) && hi.is_none_or(|hi| *value <= hi)
             }),
         }
@@ -803,9 +803,9 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_numbers_match_by_their_parts() {
-        let test = |value: &str| match catalogue(Op::Contains, value, None).unwrap() {
-            Test::Catalogue(test) => test,
+    fn catalog_numbers_match_by_their_parts() {
+        let test = |value: &str| match catalog(Op::Contains, value, None).unwrap() {
+            Test::Catalog(test) => test,
             _ => unreachable!(),
         };
         assert!(test("bwv1047").matches("bwv 1047"));
@@ -828,9 +828,8 @@ mod tests {
         assert!(test("hob. ic").matches("hob 1c.1"));
         assert!(test("hob. ii..16").matches("hob 16.52"));
         // As the fields keep a number, folded, whatever the dash typed
-        let kept = |name: &str| {
-            normalize_search_text(&catalogue::catalogue_numbers(name)[0].search_text())
-        };
+        let kept =
+            |name: &str| normalize_search_text(&catalog::catalog_numbers(name)[0].search_text());
         let partitas = kept("Sonatas and Partitas, BWV 1001\u{2013}1006");
         assert!(test("BWV 1001\u{2013}1006").matches(&partitas));
         assert!(test("BWV 1001-1006").matches(&partitas));
@@ -849,9 +848,9 @@ mod tests {
         assert!(test("twv55:c").matches(&in_c));
         assert!(test("TWV 55:C").matches(&in_c));
         assert!(!test("twv55:cis").matches(&in_c));
-        assert!(catalogue(Op::Contains, "nothing", None).is_err());
+        assert!(catalog(Op::Contains, "nothing", None).is_err());
         assert_eq!(
-            catalogue(Op::Contains, "bwv1051..1046", None),
+            catalog(Op::Contains, "bwv1051..1046", None),
             Err(ProblemKind::ReversedRange)
         );
     }

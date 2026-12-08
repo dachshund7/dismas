@@ -1,24 +1,24 @@
 // SPDX-FileCopyrightText: 2026  John Hamilton
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The catalogue numbers in the names of works, as in "BWV 846", "op. 2
+// The catalog numbers in the names of works, as in "BWV 846", "op. 2
 // no. 4", "K. 331" or "Hob. XVI:52", by which the Works page puts the
 // works of a composer in order. MusicBrainz keeps them only in the titles,
-// so they're read from the names, in the catalogues the Work Hierarchy
+// so they're read from the names, in the catalogs the Work Hierarchy
 // plugin reads (`_catalogue_numbers` in its hierarchy.py). The plugin
 // takes fewer words for numbers, as it reads whether a title names only
 // its work, while a word that starts with one, as "28:Epilog", still puts
 // the work in order
 
-// The catalogues, as written before the numbers, lowercase and without a
+// The catalogs, as written before the numbers, lowercase and without a
 // dot; a composer whose works are in two as often takes the first here
-const CATALOGUES: [&str; 36] = [
+const CATALOGS: [&str; 36] = [
     "anh", "b", "bb", "buxwv", "bwv", "cw", "d", "fp", "fwv", "gwv", "h", "hob", "hwv", "jw", "k",
     "kv", "l", "lwv", "m", "mwv", "op", "rv", "s", "sv", "swv", "sz", "trv", "twv", "w", "wab",
     "wd", "woo", "wq", "wwv", "z", "zwv",
 ];
-// The catalogues that number their groups in Roman numerals
-const ROMAN_CATALOGUES: [&str; 2] = ["hob", "jw"];
+// The catalogs that number their groups in Roman numerals
+const ROMAN_CATALOGS: [&str; 2] = ["hob", "jw"];
 // How a number in a set is introduced, as in "op. 2 no. 4"
 const NUMBER_IN_SET: [&str; 4] = ["no", "nr", "nº", "n°"];
 // How much of a name is read for its numbers. No real name comes near it,
@@ -27,20 +27,20 @@ const NUMBER_IN_SET: [&str; 4] = ["no", "nr", "nº", "n°"];
 // names of one track took about 1 GB
 const MAX_NAME_LEN: usize = 4096;
 
-// A catalogue number of a work: its catalogue, and the parts of the number
+// A catalog number of a work: its catalog, and the parts of the number
 // to put it in order by, e.g. 1006 and 1 for "BWV 1006.1/1006", or 384
 // and "a" for "K. 384a/388", so that "BWV 1004" comes before "BWV 1007"
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct CatalogueNumber {
-    // As in `CATALOGUES`, with "kv" as "k", as Köchel's catalogue is
+pub(crate) struct CatalogNumber {
+    // As in `CATALOGS`, with "kv" as "k", as Köchel's catalog is
     // written both ways
-    pub(crate) catalogue: &'static str,
+    pub(crate) catalog: &'static str,
     pub(crate) order: Vec<(u32, String)>,
 }
 
-impl CatalogueNumber {
+impl CatalogNumber {
     // How the search keeps it, e.g. "bwv 1047", "op 2.4" or "hob 16.52":
-    // the catalogue, then the parts of the number, which a search for a
+    // the catalog, then the parts of the number, which a search for a
     // number compares one by one, so that "op. 2" finds "op. 2 no. 4"
     pub(crate) fn search_text(&self) -> String {
         let parts: Vec<String> = self
@@ -48,26 +48,26 @@ impl CatalogueNumber {
             .iter()
             .map(|(value, rest)| format!("{value}{rest}"))
             .collect();
-        format!("{} {}", self.catalogue, parts.join("."))
+        format!("{} {}", self.catalog, parts.join("."))
     }
 
     // As one word, e.g. "bwv1047", which plain words find, as they're
     // often typed without the space
     pub(crate) fn word(&self) -> Option<String> {
         let (value, rest) = self.order.first()?;
-        Some(format!("{}{value}{rest}", self.catalogue))
+        Some(format!("{}{value}{rest}", self.catalog))
     }
 }
 
-// A catalogue by the name written before its numbers, e.g. "BWV" or "op.",
-// with "kv" as "k", as in `CatalogueNumber`
-pub(crate) fn catalogue_name(word: &str) -> Option<&'static str> {
+// A catalog by the name written before its numbers, e.g. "BWV" or "op.",
+// with "kv" as "k", as in `CatalogNumber`
+pub(crate) fn catalog_name(word: &str) -> Option<&'static str> {
     let word = word.strip_suffix('.').unwrap_or(word).to_lowercase();
-    CATALOGUES
+    CATALOGS
         .iter()
         .copied()
-        .find(|catalogue| *catalogue == word)
-        .map(|catalogue| if catalogue == "kv" { "k" } else { catalogue })
+        .find(|catalog| *catalog == word)
+        .map(|catalog| if catalog == "kv" { "k" } else { catalog })
 }
 
 // What the words of a name are split at
@@ -87,24 +87,24 @@ fn read_part(name: &str) -> (&str, bool) {
     (&name[..end], true)
 }
 
-// The catalogue numbers in the name of a work, in the order they're in;
+// The catalog numbers in the name of a work, in the order they're in;
 // none in "Book I" or "Act II"
-pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
+pub(crate) fn catalog_numbers(name: &str) -> Vec<CatalogNumber> {
     let (name, cut) = read_part(name);
     let words: Vec<&str> = name
         .split(is_separator)
         .filter(|word| !word.is_empty())
         .collect();
 
-    let is_number = |catalogue: &str, number: &str| {
+    let is_number = |catalog: &str, number: &str| {
         number.starts_with(|c: char| c.is_ascii_digit())
-            || (ROMAN_CATALOGUES.contains(&catalogue) && number.starts_with(['I', 'V', 'X']))
+            || (ROMAN_CATALOGS.contains(&catalog) && number.starts_with(['I', 'V', 'X']))
     };
 
     let mut numbers = Vec::new();
     for (i, word) in words.iter().enumerate() {
         let following = words.get(i + 1).copied().unwrap_or_default();
-        let (found, number, after) = match catalogue_name(word) {
+        let (found, number, after) = match catalog_name(word) {
             Some(found) if is_number(found, following) => (found, following, i + 2),
             _ => {
                 // Written as one word, as in "op.2" or "W389"
@@ -113,7 +113,7 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
                     .find(|(_, c)| !c.is_alphabetic())
                     .map_or(word.len(), |(at, _)| at);
                 let number = word[split..].strip_prefix('.').unwrap_or(&word[split..]);
-                match catalogue_name(&word[..split]) {
+                match catalog_name(&word[..split]) {
                     Some(found) if is_number(found, number) => (found, number, i + 1),
                     _ => continue,
                 }
@@ -124,7 +124,7 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
         if cut && after + 1 >= words.len() {
             continue;
         }
-        let mut order = number_order(number, ROMAN_CATALOGUES.contains(&found));
+        let mut order = number_order(number, ROMAN_CATALOGS.contains(&found));
         // A number in a set, as in "op. 2 no. 4", unless the name of a part
         // follows a colon, as in "op. 90, D. 899: No. 1"
         if !number.ends_with(':')
@@ -134,23 +134,23 @@ pub(crate) fn catalogue_numbers(name: &str) -> Vec<CatalogueNumber> {
         {
             order.extend(number_order(set_number, false));
         }
-        numbers.push(CatalogueNumber {
-            catalogue: found,
+        numbers.push(CatalogNumber {
+            catalog: found,
             order,
         });
     }
     numbers
 }
 
-// The catalogue numbers of a search, as `catalogue_numbers()`, or else with
+// The catalog numbers of a search, as `catalog_numbers()`, or else with
 // Hoboken's groups typed in lowercase, as "hob. xvi:52" or "hob.xxvia:1".
 // Not those of a work's name, whose "in" or "vi" would be taken for groups
-pub(crate) fn typed_catalogue_numbers(text: &str) -> Vec<CatalogueNumber> {
-    let numbers = catalogue_numbers(text);
+pub(crate) fn typed_catalog_numbers(text: &str) -> Vec<CatalogNumber> {
+    let numbers = catalog_numbers(text);
     if !numbers.is_empty() {
         return numbers;
     }
-    catalogue_numbers(&roman_in_capitals(text))
+    catalog_numbers(&roman_in_capitals(text))
 }
 
 // `text` with the lowercase I, V and X that start its words, or what
@@ -175,7 +175,7 @@ fn roman_in_capitals(text: &str) -> String {
 // Telemann's "TWV 55:D15" or Haydn's "Hob. XVI:G1", is a part of its own,
 // so that the works in a key go by their numbers, D2 before D15. Its case
 // is lost, as in the search, though Telemann's tells D major from D minor.
-// Only the first part of a catalogue with groups, `roman`, is read as a
+// Only the first part of a catalog with groups, `roman`, is read as a
 // numeral: elsewhere, a key's C is C, not 100, as in a search for the
 // works in C, "TWV 55:C", or in C sharp, "TWV 55:Cis"
 fn number_order(number: &str, roman: bool) -> Vec<(u32, String)> {
@@ -215,7 +215,7 @@ fn digits_and_rest(part: &str) -> (u32, String) {
 // A group in Roman numerals and the lowercase letters after it, as
 // Hoboken's "XXVIa" or "Ic", which are groups 26 and 1, not "C" read as a
 // numeral; or a numeral all in lowercase. A search's groups typed in
-// lowercase are put in capitals first, see `typed_catalogue_numbers()`
+// lowercase are put in capitals first, see `typed_catalog_numbers()`
 fn roman_group(part: &str) -> Option<(u32, String)> {
     let split = part
         .find(|c: char| c.is_lowercase())
@@ -228,7 +228,7 @@ fn roman_group(part: &str) -> Option<(u32, String)> {
     Some((roman_value(numeral)?, letters.to_string()))
 }
 
-// The value of a Roman numeral, as in the groups of Hoboken's catalogue
+// The value of a Roman numeral, as in the groups of Hoboken's catalog
 fn roman_value(numeral: &str) -> Option<u32> {
     let value = |c: char| match c.to_ascii_uppercase() {
         'I' => Some(1),
@@ -251,11 +251,11 @@ fn roman_value(numeral: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogueNumber, MAX_NAME_LEN, catalogue_numbers, typed_catalogue_numbers};
+    use super::{CatalogNumber, MAX_NAME_LEN, catalog_numbers, typed_catalog_numbers};
 
-    fn number(catalogue: &'static str, order: &[(u32, &str)]) -> CatalogueNumber {
-        CatalogueNumber {
-            catalogue,
+    fn number(catalog: &'static str, order: &[(u32, &str)]) -> CatalogNumber {
+        CatalogNumber {
+            catalog,
             order: order
                 .iter()
                 .map(|(value, rest)| (*value, rest.to_string()))
@@ -275,20 +275,20 @@ mod tests {
             ("hob. XVI:52", vec![(16, ""), (52, "")]),
         ] {
             assert_eq!(
-                typed_catalogue_numbers(typed),
+                typed_catalog_numbers(typed),
                 [number("hob", &order)],
                 "{typed}"
             );
         }
-        assert!(catalogue_numbers("Hob. xvi").is_empty());
+        assert!(catalog_numbers("Hob. xvi").is_empty());
         assert_eq!(
-            typed_catalogue_numbers("BWV 1047"),
+            typed_catalog_numbers("BWV 1047"),
             [number("bwv", &[(1047, "")])]
         );
     }
 
     #[test]
-    fn catalogue_numbers_are_read_as_the_plugin_reads_them() {
+    fn catalog_numbers_are_read_as_the_plugin_reads_them() {
         for (name, numbers) in [
             (
                 "Prelude and Fugue no. 1 in C major, BWV 846",
@@ -363,7 +363,7 @@ mod tests {
                 vec![number("op", &[(90, "")]), number("d", &[(899, "")])],
             ),
         ] {
-            assert_eq!(catalogue_numbers(name), numbers, "{name}");
+            assert_eq!(catalog_numbers(name), numbers, "{name}");
         }
     }
 
@@ -371,7 +371,7 @@ mod tests {
     // Works page, rather than first
     #[test]
     fn lettered_groups_go_after_their_group() {
-        let order = |name: &str| catalogue_numbers(name).remove(0);
+        let order = |name: &str| catalog_numbers(name).remove(0);
         assert!(order("Hob. I:1") < order("Hob. Ia:1"));
         assert!(order("Hob. Ia:1") < order("Hob. II:1"));
         assert!(order("Hob. XXVI:1") < order("Hob. XXVIa:1"));
@@ -385,24 +385,24 @@ mod tests {
             "Act II",
             "Flow, my tears",
             "Missa Papae Marcelli",
-            // A word of a name, not a catalogue
+            // A word of a name, not a catalog
             "D minor",
             "",
         ] {
-            assert_eq!(catalogue_numbers(name), [], "{name}");
+            assert_eq!(catalog_numbers(name), [], "{name}");
         }
     }
 
     #[test]
     fn only_the_start_of_a_long_name_is_read() {
         let padding = "word ".repeat(MAX_NAME_LEN / 5 + 1);
-        assert_eq!(catalogue_numbers(&format!("{padding}BWV 846")), []);
+        assert_eq!(catalog_numbers(&format!("{padding}BWV 846")), []);
         assert_eq!(
-            catalogue_numbers(&format!("BWV 846 {padding}BWV 847")),
+            catalog_numbers(&format!("BWV 846 {padding}BWV 847")),
             [number("bwv", &[(846, "")])]
         );
         // A name of one long word has nothing to cut it at
-        assert_eq!(catalogue_numbers(&"x".repeat(MAX_NAME_LEN * 2)), []);
+        assert_eq!(catalog_numbers(&"x".repeat(MAX_NAME_LEN * 2)), []);
     }
 
     #[test]
@@ -410,16 +410,16 @@ mod tests {
         // "BWV 10" before the end, "04" after it
         let name = format!("{} BWV 1004", "x".repeat(MAX_NAME_LEN - 7));
         assert_eq!(&name[MAX_NAME_LEN - 2..MAX_NAME_LEN], "10");
-        assert_eq!(catalogue_numbers(&name), []);
+        assert_eq!(catalog_numbers(&name), []);
         // "op. 2 no." before the end, the number in the set after it
         let name = format!("{} op. 2 no. 4", "x".repeat(MAX_NAME_LEN - 11));
         assert_eq!(&name[MAX_NAME_LEN - 4..MAX_NAME_LEN], "no. ");
-        assert_eq!(catalogue_numbers(&name), []);
+        assert_eq!(catalog_numbers(&name), []);
     }
 
     #[test]
     fn numbers_are_in_the_order_of_their_values() {
-        let order = |name| catalogue_numbers(name).remove(0);
+        let order = |name| catalog_numbers(name).remove(0);
         assert!(order("BWV 1004") < order("BWV 1007"));
         assert!(order("BWV 846") < order("BWV 1001"));
         assert!(order("op. 2 no. 3") < order("op. 10 no. 1"));
@@ -433,11 +433,11 @@ mod tests {
     }
 
     // A key's C is no numeral, alone or with its accidental, as in a search
-    // for the works in a key; only the groups of Hoboken's catalogue and of
+    // for the works in a key; only the groups of Hoboken's catalog and of
     // Janáček's are numerals
     #[test]
     fn the_letter_of_a_key_is_no_numeral() {
-        let order = |name| catalogue_numbers(name).remove(0).order;
+        let order = |name| catalog_numbers(name).remove(0).order;
         let parts = |parts: &[(u32, &str)]| {
             (parts.iter())
                 .map(|(value, rest)| (*value, rest.to_string()))

@@ -218,7 +218,7 @@ impl CoverImage {
     // `thumbnail`, would make up colors at the edges between others, and in
     // halftones. The transparent pixels are left out; the white ones are
     // counted apart by `cover_theme::clusters_of`, and the black ones make
-    // grey groups that take no role
+    // gray groups that take no role
     pub(crate) fn samples(&self) -> Vec<[u8; 3]> {
         let bytes_per_pixel = if self.has_alpha { 4 } else { 3 };
         let (columns, rows) = (self.width.min(SAMPLE_GRID), self.height.min(SAMPLE_GRID));
@@ -1009,11 +1009,11 @@ mod tests {
         assert_eq!((backdrop.width, backdrop.height), (64, 32));
         assert_eq!(backdrop.pixels.len(), 64 * 32 * 3);
 
-        // The middle row goes from black to white through greys, without
+        // The middle row goes from black to white through grays, without
         // darkening at the edges
         let row = &backdrop.pixels[16 * 64 * 3..17 * 64 * 3];
-        let greys = row.chunks(3).filter(|p| p[0] > 32 && p[0] < 224).count();
-        assert!(greys >= 4, "{greys} greys");
+        let grays = row.chunks(3).filter(|p| p[0] > 32 && p[0] < 224).count();
+        assert!(grays >= 4, "{grays} grays");
         assert!(row[0] < 16);
         assert!(row[row.len() - 1] > 240);
     }

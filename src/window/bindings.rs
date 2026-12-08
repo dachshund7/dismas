@@ -446,7 +446,7 @@ impl Window {
             can_shuffle && self.can_reorder(&self.selected_playlist()),
         );
         // The button that opens the sorts has no action of its own, and a
-        // greyed out button tells screen readers it's off
+        // grayed out button tells screen readers it's off
         let can_sort = n_tracks > 1 && !loading;
         self.action_set_enabled("queue.sort", can_sort);
         self.imp()

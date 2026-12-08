@@ -12,8 +12,8 @@
 //     }
 //
 // `rule` is the rule as `Query::to_text()` prints it, which reads back as
-// the same query, and `syntax` the version of the search syntax it's
-// written in. `description`, when the user gave one, says what the smart
+// the same query, and `syntax` the lowest version of the search syntax
+// that reads it, see `file_text()`. `description`, when the user gave one, says what the smart
 // playlist is for, in place of the rule on its row, and `endless`, when
 // it's true, that a rule with a limit picks more tracks once the queue it
 // plays in is about to end. The file has no version of its own: the keys this version
@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 use crate::{
     i18n::i18n,
     playlists::{self, Kind},
-    search_query::{Mode, Problem, Query, SYNTAX_VERSION},
+    search_query::{self, Mode, Problem, Query, SYNTAX_VERSION},
     utils,
 };
 
@@ -316,7 +316,7 @@ fn from_file_text(contents: &[u8]) -> Result<SmartRule, LoadError> {
     let mut keys: Map<String, Value> =
         serde_json::from_slice(contents).map_err(|_| LoadError::Unreadable)?;
     match keys.remove("syntax").as_ref().and_then(Value::as_u64) {
-        Some(syntax) if syntax == u64::from(SYNTAX_VERSION) => (),
+        Some(syntax) if (1..=u64::from(SYNTAX_VERSION)).contains(&syntax) => (),
         Some(syntax) if syntax > u64::from(SYNTAX_VERSION) => return Err(LoadError::Newer),
         _ => return Err(LoadError::Unreadable),
     }
@@ -385,9 +385,15 @@ struct FileKeys<'a> {
     others: &'a Map<String, Value>,
 }
 
+// The syntax is the lowest the rule's text needs, so that the releases
+// before it can still read a rule that doesn't use what it added, and it's
+// worked out from the text each time: the editor stores the text the query
+// prints as, with the fields' new names, though the rule was typed with
+// their old ones, and a file edited by hand can say a lower version than
+// its text needs
 fn file_text(rule: &SmartRule) -> std::io::Result<String> {
     let keys = FileKeys {
-        syntax: SYNTAX_VERSION,
+        syntax: search_query::syntax_of(&rule.text),
         rule: &rule.text,
         description: rule.description(),
         endless: rule.endless,

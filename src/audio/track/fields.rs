@@ -15,7 +15,7 @@ use super::{
     search::{MAX_SEARCHED_TEXT, text_start},
     *,
 };
-use crate::catalogue;
+use crate::catalog;
 
 // The longest a track can be. A file can report a far longer one in its
 // header, e.g. an Ogg file cut off in the middle of a page, and the clock
@@ -70,14 +70,14 @@ pub(crate) enum FieldCode {
     Key,
     // When each work was composed, e.g. "1726/1731", see `DateSpan`
     Composed,
-    // A catalogue number of the work, e.g. "bwv 1047", see
-    // `CatalogueNumber::search_text()`
-    Catalogue,
+    // A catalog number of the work, e.g. "bwv 1047", see
+    // `CatalogNumber::search_text()`
+    Catalog,
     Genre,
     Grouping,
     Label,
-    // The release's catalogue number
-    CatalogueNumber,
+    // The release's catalog number
+    CatalogNumber,
     ReleaseType,
     Media,
     Format,
@@ -123,11 +123,11 @@ impl FieldCode {
         Self::Form,
         Self::Key,
         Self::Composed,
-        Self::Catalogue,
+        Self::Catalog,
         Self::Genre,
         Self::Grouping,
         Self::Label,
-        Self::CatalogueNumber,
+        Self::CatalogNumber,
         Self::ReleaseType,
         Self::Media,
         Self::Format,
@@ -166,11 +166,11 @@ impl FieldCode {
             Self::Form => "fm",
             Self::Key => "ky",
             Self::Composed => "cp",
-            Self::Catalogue => "ca",
+            Self::Catalog => "ca",
             Self::Genre => "ge",
             Self::Grouping => "gr",
             Self::Label => "lb",
-            Self::CatalogueNumber => "cn",
+            Self::CatalogNumber => "cn",
             Self::ReleaseType => "rt",
             Self::Media => "md",
             Self::Format => "ft",
@@ -378,14 +378,14 @@ impl FieldParts<'_> {
         for composed in credits.work_composed.iter().flatten() {
             lines.push_string(FieldCode::Composed, &composed.to_string());
         }
-        for number in catalogue_numbers(credits, self.title) {
-            lines.push_string(FieldCode::Catalogue, &number.search_text());
+        for number in catalog_numbers(credits, self.title) {
+            lines.push_string(FieldCode::Catalog, &number.search_text());
         }
 
         lines.extend(FieldCode::Genre, &credits.genres);
         lines.extend(FieldCode::Grouping, tag.get_strings(ItemKey::ContentGroup));
         lines.extend(FieldCode::Label, &credits.labels);
-        lines.extend(FieldCode::CatalogueNumber, &credits.catalog_numbers);
+        lines.extend(FieldCode::CatalogNumber, &credits.catalog_numbers);
         lines.extend(FieldCode::ReleaseType, &credits.release_types);
         lines.extend(FieldCode::Media, &credits.media);
 
@@ -423,13 +423,13 @@ pub(crate) fn field_values<'a>(
     })
 }
 
-// The catalogue numbers of a track: those of its work, or of its title,
+// The catalog numbers of a track: those of its work, or of its title,
 // which names the work when it has no work tag, e.g. "Partita no. 2 in D
 // minor, BWV 1004: V. Chaconne"
-pub(super) fn catalogue_numbers(
+pub(super) fn catalog_numbers(
     credits: &TrackCredits,
     title: Option<&str>,
-) -> Vec<catalogue::CatalogueNumber> {
+) -> Vec<catalog::CatalogNumber> {
     let names = [
         credits.work.as_deref(),
         credits.work_title.as_deref(),
@@ -438,7 +438,7 @@ pub(super) fn catalogue_numbers(
     let numbers = names
         .into_iter()
         .flatten()
-        .flat_map(catalogue::catalogue_numbers)
+        .flat_map(catalog::catalog_numbers)
         .collect();
     first_occurrences(numbers)
 }
@@ -446,8 +446,8 @@ pub(super) fn catalogue_numbers(
 // The numbers, each at its first place only. The ones seen are kept in a
 // set, rather than each compared with all the ones before it: a crafted
 // name can still give about a thousand numbers in the part of it that's
-// read (`catalogue::catalogue_numbers`)
-fn first_occurrences(numbers: Vec<catalogue::CatalogueNumber>) -> Vec<catalogue::CatalogueNumber> {
+// read (`catalog::catalog_numbers`)
+fn first_occurrences(numbers: Vec<catalog::CatalogNumber>) -> Vec<catalog::CatalogNumber> {
     let first: Vec<bool> = {
         let mut seen = BTreeSet::new();
         numbers.iter().map(|number| seen.insert(number)).collect()
@@ -731,26 +731,26 @@ mod tests {
         assert_eq!(fields, "ti\tsong\n");
     }
 
-    fn search_texts(numbers: &[catalogue::CatalogueNumber]) -> Vec<String> {
+    fn search_texts(numbers: &[catalog::CatalogNumber]) -> Vec<String> {
         numbers
             .iter()
-            .map(catalogue::CatalogueNumber::search_text)
+            .map(catalog::CatalogNumber::search_text)
             .collect()
     }
 
     #[test]
-    fn a_catalogue_number_named_again_keeps_its_first_place() {
+    fn a_catalog_number_named_again_keeps_its_first_place() {
         let credits = TrackCredits {
             work: Some("Sonatas, K. 380, K. 141".to_string()),
             work_title: Some("Sonatas: K. 141, K. 9, K. 141".to_string()),
             ..TrackCredits::default()
         };
-        let numbers = catalogue_numbers(&credits, Some("K. 9, K. 380, K. 27"));
+        let numbers = catalog_numbers(&credits, Some("K. 9, K. 380, K. 27"));
         assert_eq!(search_texts(&numbers), ["k 380", "k 141", "k 9", "k 27"]);
     }
 
     #[test]
-    fn a_title_that_names_many_catalogue_numbers_keeps_them_all_in_order() {
+    fn a_title_that_names_many_catalog_numbers_keeps_them_all_in_order() {
         // As many as fit in the 4 KiB of a name that are read
         let title = (1..=800).map(|n| format!("d{n}")).join(" ");
         assert!(title.len() < 4096);
@@ -758,7 +758,7 @@ mod tests {
             work: Some("D. 800, D. 7".to_string()),
             ..TrackCredits::default()
         };
-        let numbers = catalogue_numbers(&credits, Some(&title));
+        let numbers = catalog_numbers(&credits, Some(&title));
         let expected: Vec<String> = [800, 7]
             .into_iter()
             .chain((1..800).filter(|n| *n != 7))
@@ -768,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_numbers_are_kept_once_as_comparing_each_with_those_before_did() {
+    fn catalog_numbers_are_kept_once_as_comparing_each_with_those_before_did() {
         let names = [
             (0..1_000).map(|n| format!("BWV {}", n % 300)).join(", "),
             (0..1_000)
@@ -783,13 +783,10 @@ mod tests {
             work_title: Some(names[1].clone()),
             ..TrackCredits::default()
         };
-        let numbers = catalogue_numbers(&credits, Some(&names[2]));
+        let numbers = catalog_numbers(&credits, Some(&names[2]));
 
-        let mut expected: Vec<catalogue::CatalogueNumber> = Vec::new();
-        for number in names
-            .iter()
-            .flat_map(|name| catalogue::catalogue_numbers(name))
-        {
+        let mut expected: Vec<catalog::CatalogNumber> = Vec::new();
+        for number in names.iter().flat_map(|name| catalog::catalog_numbers(name)) {
             if !expected.contains(&number) {
                 expected.push(number);
             }

@@ -353,11 +353,11 @@ pub(crate) fn work_header_factory(
                 #[upgrade_or]
                 gdk::DragAction::empty(),
                 move |target, _, _| {
-                    // A drag that Esc cancelled still moves over the
+                    // A drag that Esc canceled still moves over the
                     // header on X11, see `utils::cancel_drag`
                     if header.start() > 0
                         || !can_move()
-                        || utils::is_drag_cancelled(target.current_drop().as_ref())
+                        || utils::is_drag_canceled(target.current_drop().as_ref())
                     {
                         content.remove_css_class("drop-above");
                         return gdk::DragAction::empty();
@@ -384,7 +384,7 @@ pub(crate) fn work_header_factory(
                 false,
                 move |target, value, _, _| {
                     content.remove_css_class("drop-above");
-                    if utils::is_drag_cancelled(target.current_drop().as_ref()) {
+                    if utils::is_drag_canceled(target.current_drop().as_ref()) {
                         return false;
                     }
                     let Ok(track) = value.get::<Track>() else {

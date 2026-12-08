@@ -431,7 +431,7 @@ impl WorkHierarchy {
 
     // The work and the movement to display. The plugin picks the work in
     // each path (`work_index`): the top-level one, or a part of it with a
-    // catalogue number of its own, like each Prelude and Fugue of The
+    // catalog number of its own, like each Prelude and Fugue of The
     // Well-Tempered Clavier. The movement names the levels below it, or the
     // section of the work the track has, which the work and movement tags
     // (`tags`) say. Returns `None` if the tags should be used instead: if
@@ -498,7 +498,7 @@ impl WorkHierarchy {
 
         let (first, depth) = paths.first()?;
         let work = first.get(*depth)?;
-        // Parts of different works, e.g. the same movement in two catalogues
+        // Parts of different works, e.g. the same movement in two catalogs
         if paths
             .iter()
             .any(|(path, index)| index != depth || path.get(*depth).is_none_or(|w| w.id != work.id))
@@ -1283,7 +1283,7 @@ mod tests {
             None
         );
 
-        // A part with a catalogue number of its own, which is the work
+        // A part with a catalog number of its own, which is the work
         let first = "Piano Sonata no. 1 in F minor, op. 2 no. 1";
         let set = hierarchy(
             "1. Allegro",
@@ -1440,7 +1440,7 @@ mod tests {
     #[test]
     fn work_hierarchy_is_ignored_when_it_does_not_fit() {
         // Parts of different works, e.g. the same movement in two
-        // catalogues
+        // catalogs
         assert_eq!(
             labels(&[
                 &[("t1", "Mass, T 1", None), ("a", "Benedictus", Some(5))],
@@ -1588,7 +1588,7 @@ mod tests {
     #[test]
     fn the_work_is_the_one_the_plugin_picks() {
         // A Prelude and Fugue of The Well-Tempered Clavier, which has a
-        // catalogue number of its own
+        // catalog number of its own
         let json = serde_json::json!({ "version": 1, "segments": [{ "work_index": 2, "path": [
             { "id": "wtc", "title": "The Well-Tempered Clavier",
               "name": "The Well-Tempered Clavier", "number": null },
@@ -1880,7 +1880,7 @@ mod tests {
             Some(vec![A.to_string()])
         );
 
-        // The work's names them too, for a song with a catalogue number of
+        // The work's names them too, for a song with a catalog number of
         // its own that is the work
         let artist = |name: &str| serde_json::json!([{ "id": name, "name": name }]);
         let work = |id: &str, composers, writers| {

@@ -1,5 +1,12 @@
 # SPDX-FileCopyrightText: 2022  Emmanuele Bassi
 # SPDX-License-Identifier: CC0-1.0
+[default]
+# American English, see the Writing section of AGENTS.md
+locale = "en-us"
+# Upstream's entries in CHANGES.md, from Amberol 2026.1 down, as Amberol
+# wrote them
+extend-ignore-re = ["(?s)\n## \\[2026\\.1\\] - 2026-04-05\n.*"]
+
 [files]
 extend-exclude = ["LICENSES/*", "po/*"]
 
@@ -20,3 +27,9 @@ TPE = "TPE"
 TPOS = "TPOS"
 # "C_reate", Create with its mnemonic on R, as Cancel has C
 reate = "reate"
+# British spellings that the en-us locale lets through
+grey = "gray"
+greyed = "grayed"
+greys = "grays"
+cancelled = "canceled"
+cancelling = "canceling"

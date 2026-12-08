@@ -68,7 +68,9 @@ impl Name {
     }
 }
 
-pub(super) fn parse(text: &str, mode: Mode) -> Query {
+// The query, and the version of the syntax its text needs, see
+// `search_query::syntax_of()`
+pub(super) fn parse(text: &str, mode: Mode) -> (Query, u32) {
     let mut parser = Parser {
         tokens: tokens(text),
         pos: 0,
@@ -79,6 +81,7 @@ pub(super) fn parse(text: &str, mode: Mode) -> Query {
         directive_in_search: false,
         directives: Directives::default(),
         directive_spans: Vec::new(),
+        syntax: 1,
     };
     let mut nodes = Vec::new();
     loop {
@@ -94,13 +97,14 @@ pub(super) fn parse(text: &str, mode: Mode) -> Query {
         }
     }
     let root = and(nodes);
-    Query {
+    let query = Query {
         needs: root.needs(),
         root,
         directives: parser.directives,
         problems: parser.problems,
         mode,
-    }
+    };
+    (query, parser.syntax)
 }
 
 struct Parser {
@@ -118,6 +122,8 @@ struct Parser {
     // Where the directives of a rule are, as far as it's read, but those
     // already found under a "-", NOT or OR, see `nested_directives()`
     directive_spans: Vec<Range<usize>>,
+    // The version of the syntax that the names read so far need
+    syntax: u32,
 }
 
 impl Parser {
@@ -332,6 +338,7 @@ impl Parser {
             }
             return match known {
                 Name::Field(field) => {
+                    self.syntax = self.syntax.max(Field::syntax_of_name(name));
                     let period = match at.map(|at| (field, Span::of_plays(at))) {
                         None => None,
                         Some((Field::Plays, Some(back))) => Some(Period::new(back)),
@@ -528,6 +535,7 @@ impl Parser {
             }
         } else {
             if let Some(field) = Field::from_name(&name) {
+                self.syntax = self.syntax.max(Field::syntax_of_name(&name));
                 Node::Has(field)
             } else {
                 self.problem(span, ProblemKind::UnknownField(name));

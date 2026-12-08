@@ -34,7 +34,7 @@ pub(crate) use eval::{Candidate, Context, plays_since};
 // recording dates of a work's tracks by
 pub(crate) use values::Span;
 pub(crate) use values::tagged_span;
-use values::{CatalogueTest, DateRange, NumberRange, PathTest};
+use values::{CatalogTest, DateRange, NumberRange, PathTest};
 
 use crate::{
     audio::{FieldCode, Flag},
@@ -43,17 +43,27 @@ use crate::{
 };
 
 // The version of the syntax that saved rules are written in, so that a
-// later one can read them as they were meant. Once a release has rules in
-// a version, raising it takes three more things, or every file saved
-// before would be unreadable: `rule_files::from_file_text()` reads
-// `1..=SYNTAX_VERSION`, `rule_files::file_text()` writes the lowest
-// version the rule needs (from a new `Query::syntax()`), so that a rule
-// without the new syntax stays readable by the older release, and a test
-// checks a file of rules in the older version against their printed text,
-// so that no later syntax changes what they mean. The tests in
-// `rule_files/tests.rs` that write `"syntax": 1` keep the 1: they stand for
-// the files already saved
-pub(crate) const SYNTAX_VERSION: u32 = 1;
+// later one can read them as they were meant. `rule_files::from_file_text()`
+// reads every version up to this one, and leaves a file in a later one
+// alone, as made by a newer release; `rule_files::file_text()` writes the
+// lowest version the rule's text needs (`syntax_of()`), so that a rule
+// without the newer syntax stays readable by the older releases.
+// `SYNTAX_1_RULES` in the tests holds rules as syntax 1 wrote them, with
+// what they print as now, so that no later syntax changes what they mean.
+// The tests in `rule_files/tests.rs` that write `"syntax": 1` keep the 1:
+// they stand for the files already saved.
+//
+// 2: `catalog:`, which syntax 1 calls `catalogue:`, a name still read (see
+// `Field::OLD_NAMES`), so that rules saved before keep working
+pub(crate) const SYNTAX_VERSION: u32 = 2;
+
+// The version of the syntax that a rule's text needs, from the names it
+// spells out. It's not kept in `Query`, whose equality tells a following
+// whether its rule changed (`Following::holds()`), which a rule written
+// with a field's old name and then with its new one hasn't
+pub(crate) fn syntax_of(text: &str) -> u32 {
+    parser::parse(text, Mode::Rule).1
+}
 
 // How deep parentheses can go
 const MAX_DEPTH: usize = 64;
@@ -79,7 +89,7 @@ pub(crate) struct Query {
 
 impl Query {
     pub(crate) fn parse(text: &str, mode: Mode) -> Self {
-        parser::parse(text, mode)
+        parser::parse(text, mode).0
     }
 
     // Whether it matches every track, as an empty search does, so that it
@@ -375,7 +385,7 @@ pub(crate) enum Test {
     // A value is in the range, for numbers and lengths
     Numbers(NumberRange),
     Dates(DateRange),
-    Catalogue(CatalogueTest),
+    Catalog(CatalogTest),
     Path(PathTest),
 }
 
@@ -403,7 +413,7 @@ pub(crate) enum Kind {
     // In whole seconds, written as `3:30` or `5min`
     Duration,
     Date,
-    Catalogue,
+    Catalog,
     Path,
 }
 
@@ -430,11 +440,11 @@ pub(crate) enum Field {
     Form,
     Key,
     Composed,
-    Catalogue,
+    Catalog,
     Genre,
     Grouping,
     Label,
-    CatalogueNumber,
+    CatalogNumber,
     ReleaseType,
     Media,
     Format,
@@ -479,11 +489,11 @@ impl Field {
         Self::Form,
         Self::Key,
         Self::Composed,
-        Self::Catalogue,
+        Self::Catalog,
         Self::Genre,
         Self::Grouping,
         Self::Label,
-        Self::CatalogueNumber,
+        Self::CatalogNumber,
         Self::ReleaseType,
         Self::Media,
         Self::Format,
@@ -527,11 +537,11 @@ impl Field {
             Self::Form => "form",
             Self::Key => "key",
             Self::Composed => "composed",
-            Self::Catalogue => "catalogue",
+            Self::Catalog => "catalog",
             Self::Genre => "genre",
             Self::Grouping => "grouping",
             Self::Label => "label",
-            Self::CatalogueNumber => "catno",
+            Self::CatalogNumber => "catno",
             Self::ReleaseType => "releasetype",
             Self::Media => "media",
             Self::Format => "format",
@@ -555,16 +565,40 @@ impl Field {
         }
     }
 
-    // A field by its name, ignoring ASCII case
+    // The names that fields had before a syntax renamed them, with that
+    // syntax. They're still read, in rules and searches alike, as a rule
+    // saved before keeps its text until it's edited, but never written or
+    // hinted
+    const OLD_NAMES: [(&'static str, Self, u32); 1] = [("catalogue", Self::Catalog, 2)];
+
+    // A field by its name, or by one of its `OLD_NAMES`, ignoring ASCII
+    // case
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|field| field.name().eq_ignore_ascii_case(name))
+            .or_else(|| {
+                Self::OLD_NAMES
+                    .into_iter()
+                    .find(|(old, _, _)| old.eq_ignore_ascii_case(name))
+                    .map(|(_, field, _)| field)
+            })
+    }
+
+    // The syntax that a field's name needs: the one that renamed the field
+    // to it, as the syntaxes before don't know the name
+    pub(super) fn syntax_of_name(name: &str) -> u32 {
+        Self::OLD_NAMES
+            .into_iter()
+            .filter(|(_, field, _)| field.name().eq_ignore_ascii_case(name))
+            .map(|(_, _, syntax)| syntax)
+            .max()
+            .unwrap_or(1)
     }
 
     pub(crate) fn kind(self) -> Kind {
         match self {
-            Self::Catalogue => Kind::Catalogue,
+            Self::Catalog => Kind::Catalog,
             Self::Path => Kind::Path,
             Self::Disc
             | Self::Track
@@ -617,11 +651,11 @@ impl Field {
             Self::Form => &[C::Form],
             Self::Key => &[C::Key],
             Self::Composed => &[C::Composed],
-            Self::Catalogue => &[C::Catalogue],
+            Self::Catalog => &[C::Catalog],
             Self::Genre => &[C::Genre],
             Self::Grouping => &[C::Grouping],
             Self::Label => &[C::Label],
-            Self::CatalogueNumber => &[C::CatalogueNumber],
+            Self::CatalogNumber => &[C::CatalogNumber],
             Self::ReleaseType => &[C::ReleaseType],
             Self::Media => &[C::Media],
             Self::Format => &[C::Format],
@@ -695,13 +729,13 @@ impl Field {
             Self::Form => i18n("The kind of work, e.g. cantata or symphony"),
             Self::Key => i18n("The key of the work or its movement, e.g. B minor"),
             Self::Composed => i18n("When the work was composed, if MusicBrainz says"),
-            Self::Catalogue => {
-                i18n("A catalogue number of the work, e.g. bwv1047, or a range: bwv1046..1051")
+            Self::Catalog => {
+                i18n("A catalog number of the work, e.g. bwv1047, or a range: bwv1046..1051")
             }
             Self::Genre => i18n("The genre"),
             Self::Grouping => i18n("The grouping"),
             Self::Label => i18n("The record label"),
-            Self::CatalogueNumber => i18n("The catalogue number of the release"),
+            Self::CatalogNumber => i18n("The catalog number of the release"),
             Self::ReleaseType => i18n("The kind of release, e.g. live or compilation"),
             Self::Media => i18n("The medium, e.g. CD or vinyl"),
             Self::Format => i18n("The file format, e.g. FLAC"),
@@ -1095,7 +1129,7 @@ pub(crate) enum ProblemKind {
     NotANumber(Field),
     NotADate(Field),
     NotALength(Field),
-    NotACatalogueNumber,
+    NotACatalogNumber,
     CantCompare(Field),
     ReversedRange,
     UnknownFlag(String),
@@ -1140,7 +1174,7 @@ impl Problem {
             K::NotANumber(_)
             | K::NotADate(_)
             | K::NotALength(_)
-            | K::NotACatalogueNumber
+            | K::NotACatalogNumber
             | K::CantCompare(_)
             | K::ReversedRange
             | K::UnknownFlag(_)
@@ -1190,8 +1224,8 @@ impl Problem {
                 "{field} takes a length, e.g. {field}3:30 or {field}>10min",
                 &[("field", &field_name(field))],
             ),
-            K::NotACatalogueNumber => i18n(
-                "catalogue: takes a catalogue number, e.g. catalogue:bwv1047, catalogue:op27 or catalogue:bwv",
+            K::NotACatalogNumber => i18n(
+                "catalog: takes a catalog number, e.g. catalog:bwv1047, catalog:op27 or catalog:bwv",
             ),
             // Translators: `{field}` must be left unmodified; it's expanded
             // to the name of a field of the search, e.g. "title:"

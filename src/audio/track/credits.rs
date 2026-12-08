@@ -20,7 +20,7 @@ pub(super) const MAX_CREDITS: usize = 500;
 // file could otherwise have rows of the lists of composers and performers
 // lay out megabytes of text. An artist or an album artist is kept whole, and
 // this is how much of it names are looked for in: the start of a longer one,
-// which no list of names is, as for the catalogue numbers of a name
+// which no list of names is, as for the catalog numbers of a name
 pub(super) const MAX_NAMES_LEN: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -305,7 +305,7 @@ impl TrackCredits {
         // The hierarchy has the numbers of every level, so the movement
         // includes them where they belong, whatever the work and movement
         // tags say; they only tell whether the track is a section of the
-        // work. A track of a whole part with a catalogue number of its
+        // work. A track of a whole part with a catalog number of its
         // own, a Prelude and Fugue in one track, is not a movement
         let tags = WorkTags {
             work: credits.work.as_deref(),

@@ -9,7 +9,7 @@ use super::*;
 // The id of a track, which names the cache of its waveform: that of its
 // file as it is now, so that files of the same name and tags, as tracks
 // ripped without tags in two folders, don't share one, and a file replaced
-// under its name gets one of its own, the old one ageing out of the cache.
+// under its name gets one of its own, the old one aging out of the cache.
 // The tracks of a CUE sheet share their file, and are told apart by the
 // `part` of it they play, from where to where, if not to its end: another
 // sheet of the file can number its tracks otherwise, and a sheet can be

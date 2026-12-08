@@ -70,7 +70,7 @@ use crate::{
         title_from_file_name, track_album as album_of_tag, track_artist, track_search_text,
         track_title,
     },
-    catalogue::{self, CatalogueNumber},
+    catalog::{self, CatalogNumber},
     cover_image::CoverImage,
     cue_sheet::{self, Claims, CueTrack, SplitSheet},
     i18n::i18n,

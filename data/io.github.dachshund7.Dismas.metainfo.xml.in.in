@@ -18,7 +18,7 @@
     <p>Features:</p>
     <ul>
       <li>an album grid of your music folders, with search and sorting, that follows changes to the files</li>
-      <li>search by any tag, such as the conductor, the orchestra or the label, or by fields such as composer:, year: and catalogue:</li>
+      <li>search by any tag, such as the conductor, the orchestra or the label, or by fields such as composer:, year: and catalog:</li>
       <li>the albums of a composer or a performer, picked from a list</li>
       <li>a Works page that lists the works of each composer and compares their recordings</li>
       <li>playlists, with M3U import and export</li>
@@ -165,7 +165,7 @@
           <li>Split albums ripped to a single file into their tracks by their CUE sheets</li>
           <li>Play the tracks you played recently, the most, or not lately, and mark favorites</li>
           <li>Resume each playlist where it was</li>
-          <li>Keep the tracks of a playlist whose files are missing, greyed out, until they're back</li>
+          <li>Keep the tracks of a playlist whose files are missing, grayed out, until they're back</li>
           <li>Read the Work Hierarchy plugin's tags from MP3, M4A and other formats too</li>
           <li>Add music folders, such as one on a second drive, and leave out folders in them</li>
           <li>Shuffle by what you've heard, keeping the movements of a work together</li>

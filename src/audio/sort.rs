@@ -864,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn composers_go_by_their_sort_names_then_by_catalogue_number() {
+    fn composers_go_by_their_sort_names_then_by_catalog_number() {
         let work = |name: &str, sort: &str, title: &str, album| {
             with(track(album, 1), |e| {
                 e.composers = vec![composer(name, sort)];
@@ -913,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_composers_main_catalogue_counts_each_work_once() {
+    fn a_composers_main_catalog_counts_each_work_once() {
         let work = |title: &str, album| {
             with(track(album, 1), |e| {
                 e.composers = vec![composer("Ludwig van Beethoven", "Beethoven, Ludwig van")];
@@ -922,7 +922,7 @@ mod tests {
             })
         };
         // Three recordings of a WoO work, and two works with opus numbers:
-        // the opus numbers are the main catalogue, which comes first
+        // the opus numbers are the main catalog, which comes first
         let entries = [
             work("Fur Elise, WoO 59", "A"),
             work("Fur Elise, WoO 59", "B"),

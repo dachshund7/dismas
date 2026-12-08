@@ -8,7 +8,7 @@
 //! where distances follow how different colors look, and the groups make
 //! three roles: the main color of the cover (`primary`), a second one for
 //! depth (`secondary`), and the accent color. A cover with no color that
-//! isn't grey has none of them, and keeps the system's colors.
+//! isn't gray has none of them, and keeps the system's colors.
 //!
 //! The colors of the window are made from those, for each color scheme,
 //! on the main thread (`ResolvedTheme::for_scheme`): the cover only gives
@@ -19,7 +19,7 @@
 
 use gtk::gdk;
 
-// Colors less chromatic than this, in OKLCH, look grey: they make none of
+// Colors less chromatic than this, in OKLCH, look gray: they make none of
 // the roles, and a cover with only such colors keeps the system's colors
 const MIN_CHROMA: f32 = 0.04;
 
@@ -27,7 +27,7 @@ const MIN_CHROMA: f32 = 0.04;
 // the accent color: a color that covers a sixteenth as much of the cover as
 // another has to be twice as chromatic to win over it. Tuned on the covers
 // of a library with `print_palettes` (`audio/cover_cache.rs`): above 0.25,
-// a main color that's nearly grey won over a vivid title
+// a main color that's nearly gray won over a vivid title
 const ACCENT_SHARE_WEIGHT: f32 = 0.25;
 
 // The main color is the one of a large part of the cover, so its share
@@ -86,15 +86,15 @@ const GAMUT_MARGIN: f32 = 0.85;
 
 // How vivid a color of the cover is, from how much of the chroma available
 // at its lightness and hue it has (`relative_chroma`): below the first, the
-// window's colors are grey, above the second, as chromatic as they get.
+// window's colors are gray, above the second, as chromatic as they get.
 // Measured so, a deep navy or burgundy, whose chroma is small, isn't made
-// grey, and a muted sepia stays muted. Tuned with `print_palettes`
+// gray, and a muted sepia stays muted. Tuned with `print_palettes`
 const VIBRANCY_START: f32 = 0.15;
 const VIBRANCY_END: f32 = 0.6;
 
 // A main color less vivid than this tints the window too little to see: a
 // chroma under 0.004 on the light window and 0.015 on its glow, which look
-// grey, and a little darker than the system's. A cover whose main color is
+// gray, and a little darker than the system's. A cover whose main color is
 // that muted keeps the window's own colors instead, and its accent color
 const MIN_VIBRANCY: f32 = 0.2;
 
@@ -126,7 +126,7 @@ pub(crate) struct Oklab {
     pub(crate) b: f32,
 }
 
-// The same in polar form: lightness, chroma (the distance from grey) and
+// The same in polar form: lightness, chroma (the distance from gray) and
 // hue, in degrees
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Oklch {
@@ -494,7 +494,7 @@ pub(crate) fn merge(mut clusters: Vec<Cluster>) -> Vec<Cluster> {
 }
 
 // The colors of a cover that "Match Cover Art" takes, see the top of the
-// file; all of them are `None` for a cover that's only greys
+// file; all of them are `None` for a cover that's only grays
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CoverTheme {
     // The main color of the cover, which the window is tinted with
@@ -773,7 +773,7 @@ impl ResolvedTheme {
                 c: c.min(max_srgb_chroma(ACCENT_BG_LIGHTNESS, h)),
                 h,
             };
-            // Against the glow, or a grey as light, as the surfaces are the
+            // Against the glow, or a gray as light, as the surfaces are the
             // system's without a main color, which have more contrast
             let against = surfaces.map_or_else(
                 || {
@@ -842,7 +842,7 @@ const COLOR_NAMES: [&str; 12] = [
     "accent",
 ];
 
-// How vivid a color of the cover is, from 0, grey, to 1, see
+// How vivid a color of the cover is, from 0, gray, to 1, see
 // `VIBRANCY_START`
 fn vibrancy(color: Oklch) -> f32 {
     smoothstep(VIBRANCY_START, VIBRANCY_END, relative_chroma(color))
@@ -1155,15 +1155,15 @@ mod tests {
     }
 
     #[test]
-    fn grey_covers_have_no_colors() {
+    fn gray_covers_have_no_colors() {
         assert_eq!(
             roles(&[(0x202020, 0.6), (0xd8d8d8, 0.3), (0x777779, 0.1)]),
             CoverTheme::default()
         );
         assert_eq!(roles(&[]), CoverTheme::default());
         assert_eq!(CoverTheme::from_samples(&[]), CoverTheme::default());
-        let greys: Vec<[u8; 3]> = (0..500).map(|i| [(i % 250) as u8; 3]).collect();
-        assert_eq!(CoverTheme::from_samples(&greys), CoverTheme::default());
+        let grays: Vec<[u8; 3]> = (0..500).map(|i| [(i % 250) as u8; 3]).collect();
+        assert_eq!(CoverTheme::from_samples(&grays), CoverTheme::default());
         assert_eq!(stylesheet(&CoverTheme::default()), "");
         assert_eq!(CoverTheme::default().stage_colors(), None);
     }
@@ -1266,7 +1266,7 @@ mod tests {
         assert_eq!(accent(&palette), Some(0x2fa686));
         assert_eq!(primary(&palette), Some(0x2fa686));
 
-        // Bach's Goldberg Variations (Pietro De Maria): a grey photo with a
+        // Bach's Goldberg Variations (Pietro De Maria): a gray photo with a
         // gold title, and a speck of red
         let palette = [
             (0xadadad, 0.737),

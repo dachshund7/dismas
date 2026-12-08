@@ -195,7 +195,7 @@ impl Window {
     // Makes a playlist with the tracks `source` gives, without selecting
     // it, so that what plays goes on. They're taken once the playlist is
     // named, as taking the selected albums leaves selection mode, and the
-    // selection would be lost if the dialog was cancelled
+    // selection would be lost if the dialog was canceled
     pub(super) fn add_to_new_playlist(&self, source: impl Fn(&Self) -> Option<Tracks> + 'static) {
         if self.imp().loads.get() > 0 {
             return;

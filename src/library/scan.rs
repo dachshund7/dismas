@@ -73,7 +73,7 @@ pub(super) struct TrackTags {
     pub(super) work: Option<WorkEntry>,
     // The conductors and performers, see `performer_entries()`
     pub(super) performers: Option<String>,
-    // The first record label, and the first catalogue number
+    // The first record label, and the first catalog number
     pub(super) label: Option<String>,
     pub(super) catalog_number: Option<String>,
     // The values the fields of the search look into, as in the queue, see

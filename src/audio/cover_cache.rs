@@ -62,7 +62,7 @@ impl CoverInfo {
     }
 
     // The colors that "Match Cover Art" takes, which are none for a cover
-    // that's only greys
+    // that's only grays
     pub(crate) fn theme(&self) -> CoverTheme {
         self.theme
     }
@@ -218,7 +218,7 @@ impl CoverCache {
                 )
             })
             .map(|picture| glib::Bytes::from(picture.data()));
-        // We always favour the cover art in the track metadata because it's going
+        // We always favor the cover art in the track metadata because it's going
         // to be in a hot cache; looking for a separate file will blow a bunch of
         // caches out of the water, which will slow down loading the track into the
         // queue model. The files are only read if the pictures don't decode
@@ -311,7 +311,7 @@ impl CoverCache {
             let info = image.as_ref().and_then(|image| {
                 debug!("Read the cover art for UUID: {}", cover.uuid);
                 // The colors we use for styling the UI, which every cover
-                // has, though they're none for a grey one
+                // has, though they're none for a gray one
                 let theme = image.theme();
                 let row_texture = image.thumbnail(ROW_COVER_SIZE)?.into_texture();
                 Some(CoverInfo {

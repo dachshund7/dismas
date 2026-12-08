@@ -67,7 +67,7 @@ pub(crate) fn store_export_folder(settings: &gio::Settings, folder: Option<&Musi
     }
 }
 
-// Asks for the export folder, and stores it; false if that was cancelled,
+// Asks for the export folder, and stores it; false if that was canceled,
 // or what to tell the user. It isn't resolved as a music folder is
 // (`library::resolve_folder()`), which would take the Music folder's own
 // path for the portal's, which the sandbox can only read

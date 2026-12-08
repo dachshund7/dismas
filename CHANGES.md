@@ -14,6 +14,12 @@ calendar versioning); earlier entries are from upstream Amberol.
 - DSF and DSDIFF files, of DSD audio, have all of their tags read, as MP3
   files do, so that their works, recording dates and performers show.
   Before, these were left out, and their format was named `audio/x-dsd`
+- The field for the catalog numbers of works is `catalog:`, and the Works
+  page's sort is Catalog, in American spelling like the rest of Dismas.
+  `catalogue:` still works, in searches and in smart playlists, whose rules
+  keep it until they're edited. Dismas 2026.12 lists a smart playlist whose
+  rule has `catalog:` as made by a newer version, and leaves its file as it
+  is
 
 ### Fixed
 
@@ -133,9 +139,9 @@ calendar versioning); earlier entries are from upstream Amberol.
   1717–1723, beside the number of its recordings, and in its tooltip,
   from the same dates as `composed:`
 - The sort button of the Works page sorts each composer's works by their
-  catalogue numbers, as before, or by when they were composed, with
+  catalog numbers, as before, or by when they were composed, with
   those without a date last. The queue's Composer sort and the rules'
-  `sort:composer` keep the catalogue order
+  `sort:composer` keep the catalog order
 - Track Information gives the track's length, as Length, the name the
   search syntax gives it; for a track of a CUE sheet, the length of its
   part of the file
@@ -187,9 +193,9 @@ calendar versioning); earlier entries are from upstream Amberol.
   include those of the work its movement is part of, such as the
   orchestrator of a suite, which the Arranger tag leaves out: Track Info
   names them, and `arranger:` and a plain search find them
-- Wagner's catalogue numbers, WWV, put his works in order on the Works
+- Wagner's catalog numbers, WWV, put his works in order on the Works
   page, and `catalogue:wwv` finds them
-- Catalogue numbers with the letter of a key, as Telemann's TWV 55:D15
+- Catalog numbers with the letter of a key, as Telemann's TWV 55:D15
   or Haydn's Hob. XVI:G1, go by their numbers in each key on the Works
   page, TWV 55:D2 before TWV 55:D15, and `catalogue:twv55:d` finds the
   works in D
@@ -198,7 +204,7 @@ calendar versioning); earlier entries are from upstream Amberol.
   lightness of its own in the light and the dark style, so that the text
   keeps its contrast on every cover: yellow covers tinted the light style
   strongly and were gone in the dark one, blue ones the other way round,
-  and a cover's colors could mix into grey. A cover too muted to tint
+  and a cover's colors could mix into gray. A cover too muted to tint
   anything, or mostly white paper, leaves the window as it is. The player
   has a glow of the cover's main color around the cover, and of its
   second color toward a corner, which follows the cover as the window
@@ -255,7 +261,7 @@ calendar versioning); earlier entries are from upstream Amberol.
 - In New Playlist, Save as Playlist… and Rename…, when the window got
   narrower or wider while the name was being typed, the whole name was
   selected and the keyboard focus left it, for Cancel once the window was
-  wide again, so Enter cancelled. The name now keeps the focus, the
+  wide again, so Enter canceled. The name now keeps the focus, the
   cursor and the selection, and screen readers name it. In Preferences,
   Pre-amp and Path in Exported Playlists had all of their text selected
   the same way, and now keep the cursor and the selection too
@@ -390,7 +396,7 @@ calendar versioning); earlier entries are from upstream Amberol.
   closed the work rather than opening the album, and Up and Down didn't
   move between the covers and the works
 - On X11, a track dragged over a work's header in the queue and
-  cancelled with Esc still moved to the top of the queue when let go
+  canceled with Esc still moved to the top of the queue when let go
 - In right-to-left languages, with the queue pane open, the zones for
   dropping files were over the pane, and a file dropped on the main area
   could only be added, not played
@@ -410,7 +416,7 @@ calendar versioning); earlier entries are from upstream Amberol.
 - `catalogue:` found nothing with an en dash, as in
   `catalogue:"BWV 1001–1006"`, which the tags have, only with a hyphen, and
   it took Hoboken's groups only in capitals: `catalogue:"hob. xvi"` was not
-  a catalogue number
+  a catalog number
 - On the album pages, a search with punctuation didn't find an album
   with an album artist whose title has it, such as "who's next" for The
   Who's Who's Next, or "well-tempered" and "st. matthew"
@@ -793,7 +799,7 @@ calendar versioning); earlier entries are from upstream Amberol.
 - Searches find curly quotes and long dashes when they're typed as plain
   ones, so "bach's" finds "Bach’s" and "kyrie - christe" finds "Kyrie –
   Christe", and they ignore how many spaces are between words
-- Searches find a catalogue number typed without its space, so "bwv1047"
+- Searches find a catalog number typed without its space, so "bwv1047"
   finds "BWV 1047", in the work or in the title
 - The album covers can be made larger or smaller, on the Albums, Tracks
   and Works pages, with the buttons at the top of the main menu, with
@@ -891,8 +897,8 @@ calendar versioning); earlier entries are from upstream Amberol.
   album says how many, and an album opened there lists only those tracks
 - A Works page, next to the tracks (Ctrl+4), lists the works of the
   albums under the names of their composers, with the number of their
-  recordings. A composer's works are in the order of their catalogue
-  numbers, BWV 1004 before BWV 1007: by the catalogue that most of them
+  recordings. A composer's works are in the order of their catalog
+  numbers, BWV 1004 before BWV 1007: by the catalog that most of them
   are in, then by any other, as Beethoven's WoO after his opus numbers,
   and then the works without a number, by title. It shares the albums'
   search and the composer and performer picked, so switching between the
@@ -919,7 +925,7 @@ calendar versioning); earlier entries are from upstream Amberol.
 - Track Information says when a track was recorded, from the
   `RECORDINGDATE` tag that the Work Hierarchy plugin writes from MusicBrainz
 - The tracks of an album show when it was made under its title, with its
-  record label and catalogue number
+  record label and catalog number
 - The player shows the year after the album, as in "Cello Suites · 1961"
 - Open Booklet opens the booklet of an album in the app for PDF files:
   from the menu of an album and of a track, the More menu of the player,
@@ -1003,7 +1009,7 @@ calendar versioning); earlier entries are from upstream Amberol.
   same album doesn't need one
 - The sort button in the playlist pane puts the playlist in order once,
   by album, artist, composer, title, year or file name, or reverses it.
-  Composers go by their sort names, and a composer's works by catalogue
+  Composers go by their sort names, and a composer's works by catalog
   number, as on the Works page. The movements of a work stay together, in
   their order. The toast's Undo, or Ctrl+Z, puts the order back. Sorting a
   shuffled playlist turns shuffle off, and Undo turns it back on
@@ -1091,7 +1097,7 @@ calendar versioning); earlier entries are from upstream Amberol.
   to four singers. A track that names more than five players and no group
   shows the performers in the album artist instead
 - With the tags of the Work Hierarchy plugin, a part of a collection that
-  has its own catalogue number, such as each Prelude and Fugue of The
+  has its own catalog number, such as each Prelude and Fugue of The
   Well-Tempered Clavier (BWV 846, BWV 847, …), is a work of its own, with
   its own header in the queue and the album view, and a track with a whole
   Prelude and Fugue in it is a track of its own rather than a movement of
@@ -1143,7 +1149,7 @@ calendar versioning); earlier entries are from upstream Amberol.
 - Composers written in one value, joined by " & " or " / ", as in "John
   Lennon & Paul McCartney", are each a composer of their own, in the
   Composers list, the works and the credits of the track
-- The folders of an album's discs are also recognised with more after the
+- The folders of an album's discs are also recognized with more after the
   number, as in "Disc 1 - Live" or "CD1 (Bonus)", and in a few other
   languages, as in "Disco 2" or "Disque 1", so that their tracks make one
   album without album tags, and find the cover in the album's folder
@@ -1254,12 +1260,12 @@ calendar versioning); earlier entries are from upstream Amberol.
   data folder was missing, such as after clearing it
 - A track that couldn't be played, such as one whose file was gone or with
   no decoder for its format, left the player showing it as playing, with
-  nothing heard; Dismas says so and goes on to the next track, and greys
+  nothing heard; Dismas says so and goes on to the next track, and grays
   out a track whose file is gone, as when its playlist opens without it
 - The tracks of a playlist that weren't found when it opened, such as
   those on a drive that wasn't plugged in, or that couldn't be read, were
   dropped from it for good at the next change to it; they stay in their
-  places, greyed out, and playback skips them until their files are back
+  places, grayed out, and playback skips them until their files are back
 - Removing many selected tracks at once froze the window for a while,
   and removing the playing track with the ones after it loaded each of
   them into the player in turn

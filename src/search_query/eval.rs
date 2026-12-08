@@ -170,7 +170,7 @@ fn eval_term(term: &Term, track: &Track) -> bool {
             values::tagged_span(value)
                 .is_some_and(|(start, end)| range.overlaps(start, end, track.now))
         }),
-        Test::Catalogue(test) => values.any(|value| test.matches(value)),
+        Test::Catalog(test) => values.any(|value| test.matches(value)),
         // Only the path has these
         Test::Path(_) => false,
     }

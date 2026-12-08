@@ -145,12 +145,12 @@ pub(crate) fn has_works(hidden: &[PathBuf]) -> bool {
 
 // How the Works page puts each composer's works in order, as in the
 // "work-sort" setting. Only the page: the queue's Composer sort and the
-// rules' sort:composer keep the catalogue order, so that a saved rule
+// rules' sort:composer keep the catalog order, so that a saved rule
 // picks the same tracks whatever the page shows
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkSort {
-    // By their catalogue numbers, see `work_orders()`
-    Catalogue,
+    // By their catalog numbers, see `work_orders()`
+    Catalog,
     // By when they were composed, see `by_composed()`
     Composed,
 }
@@ -159,7 +159,7 @@ impl WorkSort {
     pub(crate) fn from_nick(nick: &str) -> Self {
         match nick {
             "composed" => Self::Composed,
-            _ => Self::Catalogue,
+            _ => Self::Catalog,
         }
     }
 }
@@ -180,9 +180,9 @@ pub(crate) fn works(filter: &TrackFilter, hidden: &[PathBuf], sort: WorkSort) ->
 }
 
 // The works of each composer, which the Works page lists together, by when
-// they were composed, see `DateSpan::order()`, in catalogue order when
+// they were composed, see `DateSpan::order()`, in catalog order when
 // that's the same, and the works without a date after the others, in
-// catalogue order too. The composers stay in their order
+// catalog order too. The composers stay in their order
 fn by_composed(works: &mut [WorkInfo]) {
     for composer in works.chunk_by_mut(|a, b| a.composer_keys().eq(b.composer_keys())) {
         composer.sort_by_key(|work| (work.composed.is_none(), work.composed.map(DateSpan::order)));
@@ -588,19 +588,19 @@ fn split_recording_work<'a>(row: &'a WorkRow, listed: &HashMap<&'a str, &'a str>
     }
 }
 
-// Where a work goes among the works of its composers, by its catalogue
-// number: first the works in the catalogue that the most of them are in,
-// by their numbers, then the works in another catalogue, by it, and then
+// Where a work goes among the works of its composers, by its catalog
+// number: first the works in the catalog that the most of them are in,
+// by their numbers, then the works in another catalog, by it, and then
 // those without a number
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum CatalogueOrder {
+enum CatalogOrder {
     Main(Vec<(u32, String)>),
-    Other(CatalogueNumber),
+    Other(CatalogNumber),
     None,
 }
 
 // The works under their composers, sorted by the composers' sort names,
-// and the works of each by their catalogue numbers, then by name, "no. 2"
+// and the works of each by their catalog numbers, then by name, "no. 2"
 // before "no. 10"
 fn sort_works(works: Vec<WorkInfo>) -> Vec<WorkInfo> {
     let orders = {
@@ -622,12 +622,12 @@ fn sort_works(works: Vec<WorkInfo>) -> Vec<WorkInfo> {
 
 // A work to put in order among others, see `work_orders()`
 pub(crate) struct WorkToOrder<'a> {
-    // What tells the work apart, so that it counts once for the catalogue
+    // What tells the work apart, so that it counts once for the catalog
     // of its composers however many times it's there
     pub(crate) key: &'a str,
     pub(crate) composers: &'a [WorkComposer],
     pub(crate) name: &'a str,
-    // Its full title, whose catalogue numbers count when its name has none
+    // Its full title, whose catalog numbers count when its name has none
     pub(crate) title: Option<&'a str>,
 }
 
@@ -637,24 +637,24 @@ pub(crate) struct WorkOrder {
     no_composers: bool,
     first_composer: Option<glib::CollationKey>,
     composers: String,
-    catalogue: CatalogueOrder,
+    catalog: CatalogOrder,
     name: glib::FilenameCollationKey,
 }
 
 // Where each work goes among the others, as the Works page lists them: by
 // the sort name of their first composer, then their composers, those
-// without any last, and the works of each composer by their catalogue
+// without any last, and the works of each composer by their catalog
 // numbers, then by name. The playlist's Composer sort goes by it too, so
 // a composer's works are in the same order in both, unless the page sorts
 // them by when they were composed, see `WorkSort`
 pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
     // The numbers in the name of each work, or else in its full title
-    let numbers: Vec<Vec<CatalogueNumber>> = works
+    let numbers: Vec<Vec<CatalogNumber>> = works
         .iter()
         .map(|work| {
-            let numbers = catalogue::catalogue_numbers(work.name);
+            let numbers = catalog::catalog_numbers(work.name);
             match work.title {
-                Some(title) if numbers.is_empty() => catalogue::catalogue_numbers(title),
+                Some(title) if numbers.is_empty() => catalog::catalog_numbers(title),
                 _ => numbers,
             }
         })
@@ -664,9 +664,9 @@ pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
         .map(|work| work.composers.iter().map(|c| c.key.as_str()).join("\x1f"))
         .collect();
 
-    // The catalogue of each composer's works, the one the most of them are
+    // The catalog of each composer's works, the one the most of them are
     // in, as Dvořák's opus numbers or Beethoven's; an even count goes to
-    // the first in the list of catalogues, which is the same every time.
+    // the first in the list of catalogs, which is the same every time.
     // Each work counts once, as a playlist can have several recordings
     // of one
     let mut counted: HashSet<(&str, &str)> = HashSet::new();
@@ -676,8 +676,8 @@ pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
             continue;
         }
         let counts = counts.entry(composer).or_default();
-        for catalogue in numbers.iter().map(|n| n.catalogue).unique() {
-            *counts.entry(catalogue).or_default() += 1;
+        for catalog in numbers.iter().map(|n| n.catalog).unique() {
+            *counts.entry(catalog).or_default() += 1;
         }
     }
     let main: HashMap<&str, &'static str> = counts
@@ -691,12 +691,12 @@ pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
         .zip(&composers)
         .map(|((work, numbers), composer)| {
             let main = main.get(composer.as_str());
-            let catalogue = match numbers.iter().find(|n| Some(&n.catalogue) == main) {
-                Some(number) => CatalogueOrder::Main(number.order.clone()),
+            let catalog = match numbers.iter().find(|n| Some(&n.catalog) == main) {
+                Some(number) => CatalogOrder::Main(number.order.clone()),
                 None => numbers
                     .into_iter()
                     .next()
-                    .map_or(CatalogueOrder::None, CatalogueOrder::Other),
+                    .map_or(CatalogOrder::None, CatalogOrder::Other),
             };
             WorkOrder {
                 no_composers: work.composers.is_empty(),
@@ -705,7 +705,7 @@ pub(crate) fn work_orders(works: &[WorkToOrder]) -> Vec<WorkOrder> {
                     .first()
                     .map(|composer| glib::CollationKey::from(composer.sort.as_str())),
                 composers: composer.clone(),
-                catalogue,
+                catalog,
                 name: glib::FilenameCollationKey::from(work.name),
             }
         })
@@ -1265,7 +1265,7 @@ mod tests {
             recordings: 1,
             favorite: false,
         };
-        // In catalogue order
+        // In catalog order
         let mut works = [
             work("bwv565", "bach", None),
             work("bwv825", "bach", Some("1726/1731")),

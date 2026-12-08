@@ -418,7 +418,7 @@ fn a_range_still_being_typed_is_open_in_a_search_only() {
         ("year:1980..19", "year:1980.. by:work"),
         ("released:1986..1985", "released:1986.. by:work"),
         ("length:3:00..4:", "length:3:00.. by:work"),
-        ("catalogue:bwv1046..10", "catalogue:bwv1046.. by:work"),
+        ("catalog:bwv1046..10", "catalog:bwv1046.. by:work"),
     ] {
         // A search reads it as open, and a rule printed from the search
         // keeps it so, with the directives after it
@@ -545,15 +545,15 @@ fn parses_of_relative_dates_are_equal() {
 }
 
 #[test]
-fn catalogue_numbers_are_found_whatever_their_spacing() {
+fn catalog_numbers_are_found_whatever_their_spacing() {
     let candidate = track("", BACH);
-    assert!(finds("catalogue:bwv1047", &candidate));
-    assert!(finds("catalogue:\"BWV 1047\"", &candidate));
-    assert!(finds("catalogue:bwv", &candidate));
-    assert!(finds("catalogue:bwv1046..1051", &candidate));
-    assert!(!finds("catalogue:bwv1048..", &candidate));
-    assert!(!finds("catalogue:k", &candidate));
-    assert!(search("catalogue:nothing").has_errors());
+    assert!(finds("catalog:bwv1047", &candidate));
+    assert!(finds("catalog:\"BWV 1047\"", &candidate));
+    assert!(finds("catalog:bwv", &candidate));
+    assert!(finds("catalog:bwv1046..1051", &candidate));
+    assert!(!finds("catalog:bwv1048..", &candidate));
+    assert!(!finds("catalog:k", &candidate));
+    assert!(search("catalog:nothing").has_errors());
 }
 
 #[test]
@@ -981,7 +981,7 @@ const CORPUS: [&str; 25] = [
     "performer:==\"reinhard goebel\"",
     "year:1980..1990 length:>=5min",
     "released:-30d recorded:..1950",
-    "catalogue:bwv1046..1051 catalogue:op2",
+    "catalog:bwv1046..1051 catalog:op2",
     "path:bach/cantatas path:/music",
     "has:composer -has:work is:live is:favorite",
     "composer:(bach OR handel)",
@@ -1222,7 +1222,7 @@ fn every_problem_has_a_message() {
         "year:abc",
         "released:x",
         "length:x",
-        "catalogue:x",
+        "catalog:x",
         "title:<x",
         "year:2..1 x",
         "is:x",
@@ -1482,4 +1482,113 @@ fn per_takes_a_key_and_how_many_of_each() {
         kinds(&search("bach per:composer")),
         [ProblemKind::DirectiveInSearch]
     );
+}
+
+// Rules as syntax 1 saved them, `CORPUS` and the old name of `catalog:`,
+// which must keep what they mean: each prints as it did, but for the
+// fields that syntax 2 renamed
+const SYNTAX_1_RULES: [&str; 28] = [
+    "bach by:work",
+    "\"ach gott\" OR handel by:work",
+    "\"12\\\" version\" \"\\\\\" by:work",
+    "title:\"12\\\"\" composer:=\"a \\\"b\\\"\" by:work",
+    "a OR b c by:work",
+    "(a OR b) c by:work",
+    "-(a b) -c by:work",
+    "composer:Bach year:<1990 by:work",
+    "-composer:=bach by:work",
+    "title:\"Re: x\" \"re:x\" by:work",
+    "performer:=\"reinhard goebel\" by:work",
+    "year:1980..1990 length:>=5min by:work",
+    "released:-30d recorded:..1950 by:work",
+    "catalogue:bwv1046..1051 catalogue:op2 by:work",
+    "path:bach/cantatas path:/music by:work",
+    "has:composer -has:work is:live is:favorite by:work",
+    "composer:bach OR composer:handel by:work",
+    "\"-live\" \">2000\" by:work",
+    "title:\"=x\" title:\"(x)\" by:work",
+    "bach sort:-released,album pick:random limit:1h30min by:work",
+    "composer:bach is:favorite-album sort:-added limit:20 by:whole-album",
+    "pick:played,shuffle limit:2h by:whole-work",
+    "has:played sort:recorded,-plays pick:-played limit:100 by:track",
+    "plays@-26w:3.. -plays@-1m:0 sort:-plays@-1y,played pick:-plays@-52w limit:5 by:track",
+    "pick:shuffle per:composer=2 limit:2h by:whole-work",
+    "has:catalogue -catalogue:op2 by:work",
+    "(catalogue:bwv1047 OR catalogue:op27) composer:bach by:work",
+    "title:catalogue CATALOGUE:k331 by:album",
+];
+
+#[test]
+fn rules_saved_in_syntax_1_keep_their_meaning() {
+    for text in SYNTAX_1_RULES {
+        let query = rule(text);
+        assert!(
+            query.problems().is_empty(),
+            "{text}: {:?}",
+            query.problems()
+        );
+        assert_eq!(syntax_of(text), 1, "{text}");
+        // `catalogue:` and `has:catalogue` are `catalog:` and `has:catalog`
+        // now, but not the value of `title:catalogue`
+        let renamed = text
+            .replace("catalogue:", "catalog:")
+            .replace("CATALOGUE:", "catalog:")
+            .replace("has:catalogue", "has:catalog");
+        assert_eq!(query.to_text(), renamed, "{text}");
+        assert_eq!(rule(&renamed), query, "{text}");
+    }
+}
+
+#[test]
+fn a_fields_old_name_is_read_but_never_written_or_hinted() {
+    for (old, new) in [
+        ("catalogue:bwv1047", "catalog:bwv1047"),
+        ("CATALOGUE:bwv1047", "catalog:bwv1047"),
+        ("has:catalogue", "has:catalog"),
+        ("-catalogue:(bwv1047 OR op27)", "-catalog:(bwv1047 OR op27)"),
+    ] {
+        assert_eq!(search(old), search(new), "{old}");
+        assert_eq!(rule(old), rule(new), "{old}");
+        assert!(rule(old).problems().is_empty(), "{old}");
+    }
+    assert_eq!(
+        rule("catalogue:bwv1047").to_text(),
+        "catalog:bwv1047 by:work"
+    );
+    assert!(parser::Name::all().all(|name| name != "catalogue"));
+    assert_eq!(
+        kinds(&search("catalogu:bwv1047")),
+        [ProblemKind::DidYouMean {
+            typed: "catalogu".to_string(),
+            field: "catalog",
+        }]
+    );
+}
+
+#[test]
+fn a_rule_needs_syntax_2_only_where_it_spells_a_new_name() {
+    for text in [
+        "catalog:bwv1047",
+        "-catalog:bwv1047",
+        "catalog:(bwv1047 OR op27)",
+        "has:catalog",
+        "-has:catalog",
+        "CATALOG:bwv1047",
+        "composer:bach catalogue:op2 catalog:bwv sort:year by:album",
+    ] {
+        assert_eq!(syntax_of(text), 2, "{text}");
+        assert!(SYNTAX_VERSION >= syntax_of(text));
+    }
+    for text in [
+        "",
+        "bach",
+        "catalog",
+        "title:catalog",
+        "\"catalog:bwv1047\"",
+        "catalogue:bwv1047",
+        "has:catalogue",
+        "composer:catalog",
+    ] {
+        assert_eq!(syntax_of(text), 1, "{text}");
+    }
 }
