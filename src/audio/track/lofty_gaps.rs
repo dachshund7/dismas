@@ -240,6 +240,22 @@ mod tests {
         );
     }
 
+    // `still_unread_file_types` only knows the formats it lists, and lofty
+    // can learn one that isn't there, as DSF and DSDIFF came in 0.26. Every
+    // type lofty has, as its hidden `FileType::VARIANTS` lists them, must
+    // have a name; if lofty drops that list, this stops compiling rather
+    // than passing without a word
+    #[test]
+    fn every_file_type_lofty_reads_is_known() {
+        for &file_type in FileType::VARIANTS {
+            assert!(
+                crate::audio::track::format_name(file_type).is_some(),
+                "lofty now reads {file_type:?} files, rather than GStreamer: give the type an \
+                 arm in read_tagged_file and a name in format_name"
+            );
+        }
+    }
+
     // Some junk, then the header of an MP3 frame
     fn junk_then_frame_sync() -> Vec<u8> {
         let mut bytes = b"JUNK".repeat(16);

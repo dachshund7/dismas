@@ -2066,8 +2066,8 @@ dependencies = [
 
 [[package]]
 name = "lofty"
-version = "0.25.5"
-source = "git+https://github.com/dachshund7/lofty-rs?rev=fe371c518ed4c7d07a816227c0521f510d12e786#fe371c518ed4c7d07a816227c0521f510d12e786"
+version = "0.26.0"
+source = "git+https://github.com/dachshund7/lofty-rs?rev=2b500f92e4a56925d4616fb66a106f71810d96de#2b500f92e4a56925d4616fb66a106f71810d96de"
 dependencies = [
  "byteorder",
  "data-encoding",
@@ -2080,8 +2080,8 @@ dependencies = [
 
 [[package]]
 name = "lofty_attr"
-version = "0.13.0"
-source = "git+https://github.com/dachshund7/lofty-rs?rev=fe371c518ed4c7d07a816227c0521f510d12e786#fe371c518ed4c7d07a816227c0521f510d12e786"
+version = "0.14.0"
+source = "git+https://github.com/dachshund7/lofty-rs?rev=2b500f92e4a56925d4616fb66a106f71810d96de#2b500f92e4a56925d4616fb66a106f71810d96de"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2276,7 +2276,7 @@ dependencies = [
 [[package]]
 name = "ogg_pager"
 version = "0.8.0"
-source = "git+https://github.com/dachshund7/lofty-rs?rev=fe371c518ed4c7d07a816227c0521f510d12e786#fe371c518ed4c7d07a816227c0521f510d12e786"
+source = "git+https://github.com/dachshund7/lofty-rs?rev=2b500f92e4a56925d4616fb66a106f71810d96de#2b500f92e4a56925d4616fb66a106f71810d96de"
 dependencies = [
  "byteorder",
 ]

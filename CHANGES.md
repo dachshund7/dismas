@@ -11,7 +11,15 @@ calendar versioning); earlier entries are from upstream Amberol.
 
 ### Changed
 
+- DSF and DSDIFF files, of DSD audio, have all of their tags read, as MP3
+  files do, so that their works, recording dates and performers show.
+  Before, these were left out, and their format was named `audio/x-dsd`
+
 ### Fixed
+
+- A crafted AAC file of a few bytes, in a music folder, was read without
+  end at every start, keeping a processor core busy, and the scan of the
+  music folders never finished
 
 ### Removed
 

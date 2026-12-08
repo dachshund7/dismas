@@ -163,7 +163,15 @@ next one, so that the new versions are used for a month before they ship:
 - [ ] On a new release of lofty, rebase the fork's `chapter-depth-limit`
   commit onto it, push it, and pin the new hash in `Cargo.toml`'s
   `[patch.crates-io]`; or drop the patch once lofty limits how deep
-  chapter frames nest itself
+  chapter frames nest itself. Before pushing, tag the commit it replaces
+  as `chapter-depth-limit-<its lofty version>` and push the tag: the
+  Flatpak and a build from git fetch the pinned commit from GitHub, so a
+  release that pins it needs it kept on a branch or a tag. On a release
+  that `Cargo.toml`'s `lofty = "…"` doesn't allow, such as 0.26 after
+  0.25, move it too, or Cargo leaves the patch unused with only a warning
+  and builds lofty without the limit. `cargo update --verbose` doesn't
+  list lofty, as the patch replaces it: `cargo search lofty` gives the
+  latest release
 - [ ] Update the actions in `.github/workflows/`, in all the files
   together, to releases at least two weeks old: pinned to the release's
   commit, with the release in the comment. The Advisories workflow's zizmor

@@ -52,13 +52,15 @@ const RECORDING_DATE: &str = "recordingdate";
 // The synchronized lyrics of an ID3v2 tag, from a SYLT frame whose times
 // are in milliseconds, as those in MPEG frames would need the frame rate.
 // A frame of lyrics or of a transcription comes before the others, as
-// another can hold the chords, say
+// another can hold the chords, say. The frame is read in the mode the rest
+// of the tag was, as `parse_options` keeps lofty's default
 fn synced_lyrics(tag: &Id3v2Tag) -> Option<Vec<(Duration, String)>> {
+    let mode = ParseOptions::DEFAULT_PARSING_MODE;
     let frames: Vec<SynchronizedTextFrame> = tag
         .into_iter()
         .filter_map(|frame| match frame {
             Frame::Binary(binary) if binary.id().as_str() == "SYLT" => {
-                SynchronizedTextFrame::parse(&binary.data, binary.flags()).ok()
+                SynchronizedTextFrame::parse(&binary.data, mode, binary.flags()).ok()
             }
             _ => None,
         })
@@ -433,6 +435,15 @@ fn read_tagged_file(
         Some(FileType::Aac) => read(probe, options, |f: &AacFile| {
             LeftOut::id3v2(f.id3v2(), lyrics)
         }),
+        // DSD audio, whose tags are ID3v2. A DSDIFF file's text chunks
+        // only hold an artist, a title and comments, which `FileTags::new`
+        // takes when it has no ID3v2 tag
+        Some(FileType::Dsf) => read(probe, options, |f: &DsfFile| {
+            LeftOut::id3v2(f.id3v2(), lyrics)
+        }),
+        Some(FileType::Dff) => read(probe, options, |f: &DffFile| {
+            LeftOut::id3v2(f.id3v2(), lyrics)
+        }),
         Some(FileType::Mp4) => read(probe, options, |f: &Mp4File| LeftOut::mp4(f.ilst())),
         _ => probe.options(options).read().map(|f| {
             let left_out = LeftOut(ExtraComments::default(), Fills::default());
@@ -623,6 +634,92 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
+    // DSD silence, the idle pattern, a block of 4096 bytes for each of two
+    // channels
+    const DSD_SILENCE: [u8; 2 * 4096] = [0x69; 2 * 4096];
+
+    // A DSF file of a block of DSD64 in stereo, with no tag yet; its sizes
+    // are little-endian
+    fn write_test_dsf(path: &Path) {
+        let mut bytes = b"DSD ".to_vec();
+        bytes.extend(28u64.to_le_bytes());
+        bytes.extend((28 + 52 + 12 + DSD_SILENCE.len() as u64).to_le_bytes());
+        // Where the metadata starts, which none does
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(b"fmt ");
+        bytes.extend(52u64.to_le_bytes());
+        // Version 1, DSD raw, stereo in two channels, 2.8224 MHz, 1 bit
+        for field in [1, 0, 2, 2, 2_822_400, 1u32] {
+            bytes.extend(field.to_le_bytes());
+        }
+        // The samples of each channel, then the size of its blocks
+        bytes.extend((4096u64 * 8).to_le_bytes());
+        bytes.extend(4096u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend((12 + DSD_SILENCE.len() as u64).to_le_bytes());
+        bytes.extend(DSD_SILENCE);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    // A DSDIFF file of the same audio, with no tag yet; its sizes are
+    // big-endian, and a chunk of an odd size is padded to an even one
+    fn write_test_dff(path: &Path) {
+        fn chunk(id: &[u8; 4], content: &[u8]) -> Vec<u8> {
+            let mut bytes = id.to_vec();
+            bytes.extend((content.len() as u64).to_be_bytes());
+            bytes.extend(content);
+            if content.len() % 2 == 1 {
+                bytes.push(0);
+            }
+            bytes
+        }
+
+        let mut channels = 2u16.to_be_bytes().to_vec();
+        channels.extend(b"SLFTSRGT");
+        let mut compression = b"DSD ".to_vec();
+        compression.push(14);
+        compression.extend(b"not compressed");
+        let mut properties = b"SND ".to_vec();
+        properties.extend(chunk(b"FS  ", &2_822_400u32.to_be_bytes()));
+        properties.extend(chunk(b"CHNL", &channels));
+        properties.extend(chunk(b"CMPR", &compression));
+
+        let mut form = b"DSD ".to_vec();
+        form.extend(chunk(b"FVER", &0x0105_0000u32.to_be_bytes()));
+        form.extend(chunk(b"PROP", &properties));
+        form.extend(chunk(b"DSD ", &DSD_SILENCE));
+        std::fs::write(path, chunk(b"FRM8", &form)).unwrap();
+    }
+
+    // A crafted AAC file: an ADTS frame of 3 bytes and one of none, both
+    // shorter than their 7-byte headers, each followed by a header like its
+    // own, then a few frames of the usual kind. lofty 0.25 compared a frame
+    // with the header just after its own one, which matched, and took it to
+    // end where it said, at its own start for the second one, which it then
+    // read again and again without end: a file of a few bytes stopped the
+    // library's scan at every start
+    #[test]
+    fn an_aac_frame_shorter_than_its_header_doesnt_hang_the_read() {
+        let dir = std::env::temp_dir().join(format!("dismas-tags-adts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let aac = dir.join("Crafted.aac");
+        // AAC LC at 44.1 kHz in stereo, as in `write_test_aac`, of 3 bytes,
+        // then of none
+        let mut bytes = vec![0xFF, 0xF1, 0x50, 0x80, 0x00, 0x7F, 0xFC];
+        bytes.extend([0xFF, 0xF1, 0x50, 0x80, 0x00, 0x1F, 0xFC]);
+        for _ in 0..3 {
+            bytes.extend([0xFF, 0xF1, 0x50, 0x80, 0x02, 0x3F, 0xFC]);
+            bytes.extend([0; 10]);
+        }
+        std::fs::write(&aac, bytes).unwrap();
+
+        let read = crate::utils::within_seconds(move || read_file_tags(&aac, ReadOptions::SCAN));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Read by lofty, not GStreamer
+        assert_eq!(read.unwrap().format.as_deref(), Some("AAC"));
+    }
+
     #[test]
     fn id3v2_tags_give_their_labels_and_aac_files_their_extra_items() {
         let dir = std::env::temp_dir().join(format!("dismas-tags-label-{}", std::process::id()));
@@ -631,6 +728,10 @@ mod tests {
         crate::utils::write_test_wav(&wav, 1);
         let aac = dir.join("Track.aac");
         write_test_aac(&aac);
+        let dsf = dir.join("Track.dsf");
+        write_test_dsf(&dsf);
+        let dff = dir.join("Track.dff");
+        write_test_dff(&dff);
         // As MusicBrainz Picard writes them
         let mut id3v2 = Id3v2Tag::new();
         id3v2.set_title("Enigma Variations".to_string());
@@ -642,13 +743,15 @@ mod tests {
             ),
         ));
         let _ = id3v2.insert_user_text(RECORDING_DATE.to_string(), "1962-05-25".to_string());
-        crate::utils::write_test_id3v2(&wav, &id3v2, false);
-        crate::utils::write_test_id3v2(&aac, &id3v2, false);
+        let files = [&wav, &aac, &dsf, &dff];
+        for path in files {
+            crate::utils::write_test_id3v2(path, &id3v2, false);
+        }
 
-        let read = [&wav, &aac].map(|path| read_file_tags(path, ReadOptions::ALL));
+        let read = files.map(|path| read_file_tags(path, ReadOptions::ALL));
         let _ = std::fs::remove_dir_all(&dir);
-        for (read, format) in read.into_iter().zip(["WAV", "AAC"]) {
-            let read = read.unwrap();
+        for (read, format) in read.into_iter().zip(["WAV", "AAC", "DSF", "DSDIFF"]) {
+            let read = read.expect(format);
             assert_eq!(read.format.as_deref(), Some(format));
             assert_eq!(read.tag.title().as_deref(), Some("Enigma Variations"));
             assert_eq!(read.tag.get_string(ItemKey::Label), Some("EMI"));
