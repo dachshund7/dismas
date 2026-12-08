@@ -1,7 +1,17 @@
-Dismas
-======
+<p align="center">
+  <img src="./data/icons/hicolor/scalable/apps/io.github.dachshund7.Dismas.svg" height="128" alt="">
+</p>
 
-![Application icon](./data/icons/hicolor/scalable/apps/io.github.dachshund7.Dismas.svg)
+<h1 align="center">Dismas</h1>
+
+<p align="center">A music player for your local library and playlists, for Linux and GNOME.</p>
+
+<p align="center">
+  <a href="https://github.com/dachshund7/dismas/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/dachshund7/dismas/ci.yml?branch=main&label=CI"></a>
+  <a href="https://github.com/dachshund7/dismas/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/dachshund7/dismas?label=release"></a>
+  <a href="LICENSES/GPL-3.0-or-later.txt"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+  <a href="https://claude.com/claude-code"><img alt="Claude" src="https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff"></a>
+</p>
 
 A player for the music on your computer, with an album grid, a powerful
 search, playlists, and the works, movements and performers that classical
@@ -14,8 +24,9 @@ Emmanuele Bassi. It holds to these rules:
 - **It only reads your music.** Dismas never changes your music files or
   folders: it doesn't edit tags, rename or move files, or save covers next
   to your tracks. Its library, playlists, play history and caches stay in
-  `~/.local/share/dismas` and `~/.cache/dismas`, and the only file it writes
-  anywhere else is a playlist you export.
+  `~/.local/share/dismas` and `~/.cache/dismas`, and the only files it writes
+  anywhere else are playlists you export or choose to keep copies of in an
+  export folder.
 - **It doesn't need the network.** It has no accounts, no streaming and no
   telemetry, and it doesn't download covers, lyrics or biographies: everything
   it shows comes from your files. The Flatpak has no network access at all.
@@ -27,8 +38,7 @@ Emmanuele Bassi. It holds to these rules:
   style of the desktop, and fits in a window as narrow as 360 pixels, as on a
   phone.
 
-Features
---------
+## Features
 
 - **Album grid:** browse the albums in your music folders, sorted by artist,
   title, release date, first release, recording date or date added. Add
@@ -56,8 +66,9 @@ Features
   composers of your albums, and their conductors, ensembles, soloists and
   bands. Pick one to see their albums, or one of each to see where they meet.
 - **Works:** the Works page lists the works by composer, in the order of their
-  catalogue numbers, with how many recordings each has. Open one to compare
-  the albums it's recorded on, or go there from a movement with Go to Work.
+  catalogue numbers or when they were composed, with how many recordings each
+  has. Open one to compare the albums it's recorded on, or go there from a
+  movement with Go to Work.
 - **Classical music:** the queue and the album view show each work above its
   movements, and the player names the composers and the performers. Albums
   can be sorted by when they were recorded, and a work's recordings go by the
@@ -74,10 +85,13 @@ Features
   Navidrome read them, a playlist names its tracks by paths relative to it;
   for Plex and Jellyfin, a preference writes absolute paths, and a music
   folder can be given the path that a server, a phone or Windows knows it by.
-  Keep a Copy in the Export Folder keeps such a copy of a playlist up to date,
-  there or anywhere. A click on the Playlists page shows a playlist's tracks
-  in the pane while the music goes on. Each playlist resumes where it was,
-  when you switch back to it and when Dismas starts, and tracks whose files
+  Keep a Copy in the Export Folder keeps such a copy of a playlist or smart
+  playlist up to date, there or anywhere. A click on the Playlists page shows
+  a playlist's tracks in the pane while the music goes on. Each playlist
+  resumes where it was, when you switch back to it and when Dismas starts.
+  Files renamed or moved within the music folders keep their places in the
+  queue and playlists, their resume points, their play history and their
+  favorites (on ext4, Btrfs, XFS, F2FS, bcachefs and ZFS); tracks whose files
   are missing stay in their places, greyed out, until they're back, or until
   Find Missing Tracks finds where they moved in the music folders.
 - **Smart playlists:** Recently Played, Most Played and Not Heard Lately pick
@@ -93,16 +107,18 @@ Features
   The editor says what a rule finds as you type it, and Save Search as Smart
   Playlist… starts one from what the Albums or Works page shows. Once one
   without a `limit:` plays, the queue takes in the new tracks its rule picks,
-  such as an album you rip. The
+  such as an album you rip, and a playlist saved from it does too; with Keep
+  Going, a smart playlist with a `limit:` adds more tracks as the queue is
+  about to end. The
   [wiki](https://github.com/dachshund7/dismas/wiki/Search-syntax-examples#smart-playlists)
   explains the rules, with more examples.
 - **Favorites:** mark tracks, albums, works and recordings as favorites.
 - **Queue:** drag tracks to reorder them, or use Alt+Up and Alt+Down. Play
   Next puts a track after the playing one, or after the last movement of the
   work that's playing. Sort the playlist once by album, artist, composer,
-  title, file name, release date, first release or recording date, and undo
-  sorting or removing tracks with Ctrl+Z.
-  Drop files and albums between the tracks, where you want them.
+  title, file name, release date, first release or recording date, or reverse
+  its order, and undo sorting, removing tracks or replacing the queue with
+  Ctrl+Z. Drop files and albums between the tracks, where you want them.
 - **Gapless playback:** tracks play back to back, so movements and live
   recordings that run into each other aren't cut by a gap.
 - **Shuffle:** it goes by what you've heard. Tracks heard in the last few days
@@ -144,8 +160,7 @@ Features
   (F11) the player sits by itself over a blurred copy of the cover. Ctrl+plus
   and Ctrl+minus make the album covers and the lyrics larger or smaller.
 
-Screenshots
------------
+## Screenshots
 
 ![The player, with the queue showing the movements of each work under its name](./data/screenshots/dismas1.png)
 
@@ -160,70 +175,77 @@ Screenshots
 ![The player in a narrow window, in the colors of the cover](./data/screenshots/dismas3.png)
 ![The Playlists page in a narrow window, with the smart playlists](./data/screenshots/dismas2.png)
 
-Keyboard shortcuts
-------------------
+## Keyboard shortcuts
 
-| Shortcut                         | Action                                         |
-|----------------------------------|------------------------------------------------|
-| Space                            | Play / pause                                   |
-| Alt+← / Alt+→                    | Previous / next track                          |
-| Ctrl+← / Ctrl+→                  | Seek backward / forward                        |
-| Ctrl+↑ / Ctrl+↓                  | Volume up / down                               |
-| Ctrl+M                           | Mute or unmute                                 |
-| Ctrl+R                           | Change the repeat mode                         |
-| Ctrl+S                           | Shuffle, or put back the order from before     |
-| Ctrl+D                           | Mark or unmark the playing track as a favorite |
-| Ctrl+I                           | Track information                              |
-| Ctrl+Shift+L                     | Show or hide the lyrics                        |
-| Ctrl+C                           | Copy the details of the track with the focus, or else of the playing track |
-| Ctrl+1 to Ctrl+3                 | Player / albums / works                        |
-| Ctrl+T                           | Take only the matching tracks, or whole albums |
-| Ctrl+P                           | Playlists                                      |
-| Ctrl+F                           | Search where the focus is: the albums or works, or the playlist |
-| F5                               | Scan the music folders for changes             |
-| Ctrl+O / Ctrl+Shift+O            | Add tracks / a folder to the playlist          |
-| Ctrl+L                           | Remove all the tracks of the playlist          |
-| Ctrl+A                           | Select all the tracks or albums                |
-| Delete                           | Remove the selected tracks                     |
-| Alt+↑ / Alt+↓                    | Move the track with the focus up / down        |
-| Ctrl+Z                           | Undo                                           |
-| Menu or Shift+F10                | Open the menu of a track or an album           |
+| Shortcut                         | Action                                                                           |
+|----------------------------------|----------------------------------------------------------------------------------|
+| Space                            | Play / pause                                                                     |
+| Alt+← / Alt+→                    | Previous / next track                                                            |
+| Ctrl+← / Ctrl+→                  | Seek backward / forward                                                          |
+| Ctrl+↑ / Ctrl+↓                  | Volume up / down                                                                 |
+| Ctrl+M                           | Mute or unmute                                                                   |
+| Ctrl+R                           | Change the repeat mode                                                           |
+| Ctrl+S                           | Shuffle, or put back the order from before                                       |
+| Ctrl+D                           | Mark or unmark the playing track as a favorite                                   |
+| Ctrl+I                           | Track information                                                                |
+| Ctrl+Shift+L                     | Show or hide the lyrics                                                          |
+| Ctrl+C                           | Copy the details of the track with the focus, or else of the playing track       |
+| Ctrl+1 to Ctrl+3                 | Player / albums / works                                                          |
+| Ctrl+T                           | Take only the matching tracks, or whole albums                                   |
+| Ctrl+P                           | Playlists                                                                        |
+| Ctrl+F                           | Search where the focus is: the albums or works, or the playlist                  |
+| F5                               | Scan the music folders for changes                                               |
+| Ctrl+O / Ctrl+Shift+O            | Add tracks / a folder to the playlist                                            |
+| Ctrl+L                           | Remove all the tracks of the playlist                                            |
+| Ctrl+A                           | Select all the tracks or albums                                                  |
+| Delete                           | Remove the selected tracks                                                       |
+| Alt+↑ / Alt+↓                    | Move the track with the focus up / down                                          |
+| Ctrl+Z                           | Undo                                                                             |
+| Menu or Shift+F10                | Open the menu of a track, an album or a playlist                                 |
 | Ctrl+plus / Ctrl+minus           | Make the album covers or the lyrics larger / smaller; Ctrl and the mouse wheel too |
-| Ctrl+0                           | Album covers or lyrics at their normal size    |
+| Ctrl+0                           | Album covers or lyrics at their normal size                                      |
 | Esc                              | Cancel a drag, leave selection mode, hide the playlist pane, or leave fullscreen |
-| Page Up / Page Down / Home / End | Scroll the list under the pointer              |
-| F9                               | Show or hide the playlist pane                 |
-| F10                              | Main menu                                      |
-| F11                              | Fullscreen                                     |
-| Ctrl+,                           | Preferences                                    |
-| Ctrl+?                           | Keyboard shortcuts                             |
-| Ctrl+W                           | Close the window, or the dialog over it        |
-| Ctrl+Q                           | Quit                                           |
+| Page Up / Page Down / Home / End | Scroll the list under the pointer                                                |
+| F9                               | Show or hide the playlist pane                                                   |
+| F10                              | Main menu                                                                        |
+| F11                              | Fullscreen                                                                       |
+| Ctrl+,                           | Preferences                                                                      |
+| Ctrl+?                           | Keyboard shortcuts                                                               |
+| Ctrl+W                           | Close the window, or the dialog over it                                          |
+| Ctrl+Q                           | Quit                                                                             |
 
-Command line
-------------
+## Command line
 
 ```sh
 dismas FILE…           # open the files and folders in place of the queue, or
                        # add them to the selected playlist if Dismas is running
-dismas --add FILE…     # add them to the end of the selected playlist, without
-                       # bringing up the window of a running Dismas
-dismas --play FILE…    # play them in place of the queue, with an Undo
+dismas --add FILE…     # -a: add them to the end of the selected playlist,
+                       # without bringing up the window of a running Dismas
+dismas --play FILE…    # -p: play them in place of the queue, with an Undo
 ```
 
 Folders are read with their subfolders, and an M3U playlist gives its tracks,
-found as when it's imported. If Dismas isn't running, `--add` and
-`--play` start it and open the selected playlist first, as at any startup:
-`--add` then adds to that playlist, and the Undo of `--play` puts it back.
+found as when it's imported. If Dismas isn't running, `--add` and `--play`
+start it and open the selected playlist first, as at any startup: `--add`
+then adds to that playlist, and the Undo of `--play` puts it back.
 
-Installing and building
------------------------
+## Installing and building
 
-The releases after 2026.10 on GitHub come with a Flatpak, `dismas.flatpak`.
-Install it with `flatpak install --user dismas.flatpak`, which installs the
-GNOME runtime it needs from Flathub too. Dismas isn't on Flathub itself.
+### Flatpak
 
-They also come with a prebuilt tarball, `dismas-<version>-x86_64.tar.xz`,
+[Releases](https://github.com/dachshund7/dismas/releases) after 2026.10 on
+GitHub come with a Flatpak, `dismas.flatpak`. Install it with:
+
+```sh
+flatpak install --user dismas.flatpak
+```
+
+That installs the GNOME runtime it needs from Flathub too (provided Flathub
+is configured as a remote). Dismas isn't on Flathub itself.
+
+### Prebuilt tarball
+
+Releases also come with a prebuilt tarball, `dismas-<version>-x86_64.tar.xz`,
 for those who'd rather not use Flatpak, on distributions with GNOME 49's
 libraries or newer. Unpack it anywhere, and run `bin/dismas` in its folder.
 `./install.sh` adds it to your menu, and `./install.sh --uninstall` takes it
@@ -240,11 +262,14 @@ It's the same app as Dismas built from source, with the same settings,
 library and playlists, and `install.sh` doesn't replace a build from source
 installed in `~/.local`.
 
-Otherwise, you need to build Dismas from source. You'll need Meson, Ninja,
-Rust, `blueprint-compiler`, gettext, and the development files for gtk4 ≥
-4.19.5, libadwaita ≥ 1.8, GStreamer ≥ 1.20 (including plugins-bad), SQLite
-≥ 3.45.3, libseccomp and fontconfig. Decoding cover art needs the glycin
-loaders at run time, plus `bwrap` outside Flatpak.
+### Building from source
+
+To build Dismas from source, you'll need Meson, Ninja, Rust, a C compiler,
+`blueprint-compiler`, gettext, and the development files for GTK 4 ≥ 4.19.5,
+libadwaita ≥ 1.8, GStreamer ≥ 1.20 (including plugins-base and plugins-bad),
+SQLite ≥ 3.45.3, and on Linux, libseccomp and fontconfig. Decoding cover art
+needs the glycin loaders at run time, plus `bwrap` outside Flatpak, and
+playing FLAC, MP3 and WAV files needs GStreamer's plugins-good.
 
 ```sh
 meson setup _build                     # add -Dprofile=development for a debug build
@@ -273,23 +298,33 @@ regular Flatpak, with its own library, playlists, play history and settings.
 Each CI run on GitHub also makes one, as `dismas-devel.flatpak` in the run's
 artifacts; install it with `flatpak install --user dismas-devel.flatpak`.
 
+### Migrating from Amberol
+
 Dismas can be installed next to Amberol. On its first run, if Amberol is
 installed, Dismas takes the settings that both apps have and that were changed
 in Amberol: the window size, Match Cover Art, ReplayGain and background
 playback. Amberol's own settings are left alone, and the queue it saved isn't
 brought over.
 
+### Debug logs
+
 For a full debug log, run:
 
-    RUST_BACKTRACE=1 RUST_LOG=dismas=debug meson devenv -C _build ./src/dismas
+```sh
+RUST_BACKTRACE=1 RUST_LOG=dismas=debug meson devenv -C _build ./src/dismas
+```
 
 or, once it's installed:
 
-    RUST_BACKTRACE=1 RUST_LOG=dismas=debug dismas
+```sh
+RUST_BACKTRACE=1 RUST_LOG=dismas=debug dismas
+```
 
 or, for the Flatpak:
 
-    flatpak run --env=RUST_BACKTRACE=1 --env=RUST_LOG=dismas=debug io.github.dachshund7.Dismas
+```sh
+flatpak run --env=RUST_BACKTRACE=1 --env=RUST_LOG=dismas=debug io.github.dachshund7.Dismas
+```
 
 ### Flatpak limitations
 
@@ -322,15 +357,13 @@ Dismas installed without Flatpak can:
   installed without Flatpak. It can't reach Amberol's settings, so it doesn't
   copy them on its first run.
 
-Contributing
-------------
+## Contributing
 
 See the [contribution guide](./CONTRIBUTING.md). Contributions made with AI
 tools are welcome, and so are translations: strings added in Dismas appear in
 English until someone translates them.
 
-Why is it called "Dismas"?
---------------------------
+## Why is it called "Dismas"?
 
 It's named after [Jan Dismas
 Zelenka](https://en.wikipedia.org/wiki/Jan_Dismas_Zelenka) (1679–1745), the
@@ -338,10 +371,9 @@ Czech Baroque composer who worked at the court in Dresden. Its icon is the
 Katholische Hofkirche in Dresden, the church of the Catholic court that
 Zelenka wrote his church music for.
 
-Copyright and licensing
------------------------
+## Copyright and licensing
 
-Copyright 2022  Emmanuele Bassi, and the contributors to Amberol and Dismas
+Copyright 2022 Emmanuele Bassi, and the contributors to Amberol and Dismas
 
 Released under the terms of the GNU General Public License, either version 3.0
 or, at your option, any later version.
