@@ -1587,7 +1587,7 @@ The first release of Dismas, a fork of Amberol's development version after
 ### Changed
 
 - Replaced unmaintained mpris-player crate with mpris-server [!150]
-- Replaced deprecated gstreamer-player with gstreamer-play [!152]
+- Replaced deprecated gsteamer-player with gstreamer-play [!152]
 - Translation updates
 
 ### Fixed
@@ -1617,6 +1617,8 @@ The first release of Dismas, a fork of Amberol's development version after
 
 - Support higher scaling factors in the cover image [#344]
 - Update application metadata [!145, !157, !164]
+
+### Removed
 
 ## [0.10.3] - 2023-05-23
 
@@ -1674,7 +1676,7 @@ The first release of Dismas, a fork of Amberol's development version after
   - Belarusian
   - French
   - Korean
-  - Friulian
+  - Friulan
   - Czech
 
 ### Changed
@@ -1703,6 +1705,7 @@ The first release of Dismas, a fork of Amberol's development version after
   - Indonesian
   - Occitan
   - Lithuanian
+  - Occitan
   - Galician
   - Finnish
   - Basque
@@ -1727,13 +1730,15 @@ The first release of Dismas, a fork of Amberol's development version after
 - Fix waveform overdrawing [!124]
 - Improve the readability of the drop overlay [#288]
 
+### Removed
+
 ## [0.9.2] - 2022-12-10
 
 ### Added
 
 - Allow continuous seeking on the waveform widget [#99]
 - New translations
-  - Icelandic
+  - Icelanding
   - Hungarian
   - British English
   - Greek
@@ -1847,7 +1852,7 @@ The first release of Dismas, a fork of Amberol's development version after
 
 ### Fixed
 
-- Add the directory MIME type to the list of supported types [#202]
+- Add the directory MIME type to the list of supported typs [#202]
 - Explicitly remove action bar background [!95]
 - Make sure to maintain aspect ratio of cover art pixbuf [#208]
 
@@ -1901,7 +1906,7 @@ The first release of Dismas, a fork of Amberol's development version after
   - Finnish
   - Portuguese
   - Nepali
-
+  
 ### Changed
 
 - Flip the waveform channels [!76]
@@ -1928,6 +1933,8 @@ The first release of Dismas, a fork of Amberol's development version after
 - Start playing when selecting the current row
 - Set min-height for the song details [#155]
 - Restore queue actions once loading ends [#160]
+
+### Removed
 
 ## [0.7.0] - 2022-06-03
 
