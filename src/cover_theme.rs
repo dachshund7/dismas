@@ -164,7 +164,10 @@ impl Oklab {
     }
 
     pub(crate) fn lch(self) -> Oklch {
-        let h = self.b.atan2(self.a).to_degrees();
+        // In f64: f32's atan2 calls glibc's atan2f, which glibc 2.43 gave a
+        // new symbol version, so a build on it would need glibc 2.43, newer
+        // than the tarball allows (MAX_GLIBC in build-aux/make-tarball.sh)
+        let h = f64::from(self.b).atan2(f64::from(self.a)).to_degrees() as f32;
         Oklch {
             l: self.l,
             c: self.a.hypot(self.b),
