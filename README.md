@@ -258,8 +258,8 @@ out again. It needs, from your distribution:
 - glibc 2.39 or later
 - GTK 4.20 or later and libadwaita 1.8 or later
 - GStreamer 1.20 or later, with the base, good and bad plugins, an AAC
-  decoder for M4A files (in the bad plugins or gst-libav), and for WMA
-  files, the ugly plugins and gst-libav
+  decoder for M4A files (in the bad plugins or gst-libav), for WMA files,
+  the ugly plugins and gst-libav, and for DSF and DSDIFF files, gst-libav
 - the glycin loaders and `bwrap`, to read the covers
 - SQLite 3.45.3 or later, libseccomp and fontconfig
 

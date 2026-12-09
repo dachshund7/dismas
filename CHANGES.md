@@ -9,6 +9,9 @@ calendar versioning); earlier entries are from upstream Amberol.
 
 ### Added
 
+- File managers offer Dismas to open DSF and DSDIFF files, which play
+  with gst-libav
+
 ### Changed
 
 - DSF and DSDIFF files, of DSD audio, have all of their tags read, as MP3

@@ -43,8 +43,8 @@ pub(crate) struct ExtraComments {
 // writes the tags it has no standard field for as a Vorbis comment of that
 // name in capitals, an APE item of that name capitalized ("Work_Hierarchy")
 // in Monkey's Audio, WavPack and Musepack files, a "TXXX" frame described
-// by it in MP3, AIFF, WAV and AAC files, and a "----:com.apple.iTunes:" atom
-// named after it in MP4 files
+// by it in MP3, AIFF, WAV, AAC, DSF and DSDIFF files, and a
+// "----:com.apple.iTunes:" atom named after it in MP4 files
 const WORK_HIERARCHY: &str = "work_hierarchy";
 
 // The name of the tag with the recording date, written the same way
