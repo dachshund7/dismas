@@ -257,8 +257,9 @@ out again. It needs, from your distribution:
 
 - glibc 2.39 or later
 - GTK 4.20 or later and libadwaita 1.8 or later
-- GStreamer 1.20 or later, with the base, good and bad plugins, and for
-  WMA files, the ugly plugins and gst-libav
+- GStreamer 1.20 or later, with the base, good and bad plugins, an AAC
+  decoder for M4A files (in the bad plugins or gst-libav), and for WMA
+  files, the ugly plugins and gst-libav
 - the glycin loaders and `bwrap`, to read the covers
 - SQLite 3.45.3 or later, libseccomp and fontconfig
 
@@ -275,7 +276,8 @@ libadwaita ≥ 1.8, GStreamer ≥ 1.20 (including plugins-base and plugins-bad)
 and SQLite ≥ 3.45.3. On Linux, it also needs the development files for
 libseccomp and fontconfig, and at run time the glycin loaders and, outside
 Flatpak, `bwrap`, to decode the covers. GStreamer's plugins-good play FLAC,
-MP3, WAV and M4A files, and give ReplayGain and the waveform.
+MP3 and WAV files, and give ReplayGain and the waveform. They read M4A files
+too, but playing them needs an AAC decoder, from plugins-bad or gst-libav.
 
 ```sh
 meson setup _build                     # add -Dprofile=development for a debug build
