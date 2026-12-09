@@ -1592,3 +1592,47 @@ fn a_rule_needs_syntax_2_only_where_it_spells_a_new_name() {
         assert_eq!(syntax_of(text), 1, "{text}");
     }
 }
+
+// Each name that a rule can spell, so that one a later syntax adds or
+// renames gets that syntax on saving, whatever the name is
+#[test]
+fn a_rule_needs_the_syntax_that_brought_in_each_name_it_spells() {
+    let mut rules: Vec<(String, u32)> = Vec::new();
+    for field in Field::ALL {
+        rules.push((format!("has:{}", field.name()), field.since()));
+        rules.push((format!("{}:x", field.name()), field.since()));
+        if let Some((SortBy::Field(_), since)) = SortBy::from_name(field.name()) {
+            let syntax = since.max(Directive::Sort.since());
+            rules.push((format!("sort:{}", field.name()), syntax));
+        }
+    }
+    for (old, _, since) in Field::OLD_NAMES {
+        rules.push((format!("has:{old}"), since));
+    }
+    for flag in IsFlag::ALL {
+        rules.push((format!("is:{}", flag.name()), flag.since()));
+    }
+    for by in SortBy::NAMED {
+        let syntax = by.since().max(Directive::Sort.since());
+        rules.push((format!("sort:{}", by.name()), syntax));
+        let syntax = by.since().max(Directive::Pick.since());
+        rules.push((format!("pick:{}", by.name()), syntax));
+    }
+    rules.push((
+        "sort:plays@-26w".to_string(),
+        SortBy::from_name("plays@-26w").unwrap().1,
+    ));
+    for key in PerKey::ALL {
+        let syntax = key.since().max(Directive::Per.since());
+        rules.push((format!("per:{}", key.name()), syntax));
+    }
+    rules.push(("limit:10".to_string(), Directive::Limit.since()));
+    for unit in Unit::ALL {
+        let syntax = unit.since().max(Directive::By.since());
+        rules.push((format!("by:{}", unit.name()), syntax));
+    }
+    for (text, since) in rules {
+        assert!((1..=SYNTAX_VERSION).contains(&since), "{text}: {since}");
+        assert_eq!(syntax_of(&text), since, "{text}");
+    }
+}

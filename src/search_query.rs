@@ -47,7 +47,11 @@ use crate::{
 // reads every version up to this one, and leaves a file in a later one
 // alone, as made by a newer release; `rule_files::file_text()` writes the
 // lowest version the rule's text needs (`syntax_of()`), so that a rule
-// without the newer syntax stays readable by the older releases.
+// without the newer syntax stays readable by the older releases. Each name
+// the syntax reads (fields, `is:` flags, directives, and the keys of
+// `sort:`, `pick:`, `per:` and `by:`) has a `since()` with the syntax that
+// brought it in, and a field's old names are in `Field::OLD_NAMES`; other
+// syntax that a later version adds raises `Parser::syntax` where it's read.
 // `SYNTAX_1_RULES` in the tests holds rules as syntax 1 wrote them, with
 // what they print as now, so that no later syntax changes what they mean.
 // The tests in `rule_files/tests.rs` that write `"syntax": 1` keep the 1:
@@ -565,35 +569,84 @@ impl Field {
         }
     }
 
-    // The names that fields had before a syntax renamed them, with that
-    // syntax. They're still read, in rules and searches alike, as a rule
-    // saved before keeps its text until it's edited, but never written or
-    // hinted
-    const OLD_NAMES: [(&'static str, Self, u32); 1] = [("catalogue", Self::Catalog, 2)];
+    // The syntax that brought in the field's name, see `SYNTAX_VERSION`:
+    // the one that added the field, or the one that renamed it, whose old
+    // name goes in `OLD_NAMES`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Catalog => 2,
+            Self::Title
+            | Self::Artist
+            | Self::AlbumArtist
+            | Self::Album
+            | Self::Composer
+            | Self::Lyricist
+            | Self::Arranger
+            | Self::Performer
+            | Self::Conductor
+            | Self::Ensemble
+            | Self::Soloist
+            | Self::Role
+            | Self::People
+            | Self::Work
+            | Self::Movement
+            | Self::Collection
+            | Self::Form
+            | Self::Key
+            | Self::Composed
+            | Self::Genre
+            | Self::Grouping
+            | Self::Label
+            | Self::CatalogNumber
+            | Self::ReleaseType
+            | Self::Media
+            | Self::Format
+            | Self::MusicBrainzId
+            | Self::Path
+            | Self::Year
+            | Self::Disc
+            | Self::Track
+            | Self::Recorded
+            | Self::Original
+            | Self::Released
+            | Self::Length
+            | Self::SampleRate
+            | Self::BitDepth
+            | Self::Bitrate
+            | Self::Channels
+            | Self::Added
+            | Self::Plays
+            | Self::Played
+            | Self::Favorited => 1,
+        }
+    }
+
+    // The names that fields had before a syntax renamed them, each with the
+    // syntax that brought it in, as a name that's renamed again needs the
+    // syntax that gave it. They're still read, in rules and searches alike,
+    // as a rule saved before keeps its text until it's edited, but never
+    // written or hinted
+    const OLD_NAMES: [(&'static str, Self, u32); 1] = [("catalogue", Self::Catalog, 1)];
 
     // A field by its name, or by one of its `OLD_NAMES`, ignoring ASCII
     // case
     pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::named(name).map(|(field, _)| field)
+    }
+
+    // A field as `from_name()` finds it, with the syntax that brought in
+    // the name it goes by
+    fn named(name: &str) -> Option<(Self, u32)> {
         Self::ALL
             .into_iter()
             .find(|field| field.name().eq_ignore_ascii_case(name))
+            .map(|field| (field, field.since()))
             .or_else(|| {
                 Self::OLD_NAMES
                     .into_iter()
                     .find(|(old, _, _)| old.eq_ignore_ascii_case(name))
-                    .map(|(_, field, _)| field)
+                    .map(|(_, field, since)| (field, since))
             })
-    }
-
-    // The syntax that a field's name needs: the one that renamed the field
-    // to it, as the syntaxes before don't know the name
-    pub(super) fn syntax_of_name(name: &str) -> u32 {
-        Self::OLD_NAMES
-            .into_iter()
-            .filter(|(_, field, _)| field.name().eq_ignore_ascii_case(name))
-            .map(|(_, _, syntax)| syntax)
-            .max()
-            .unwrap_or(1)
     }
 
     pub(crate) fn kind(self) -> Kind {
@@ -815,6 +868,19 @@ impl IsFlag {
             .find(|flag| flag.name().eq_ignore_ascii_case(name))
     }
 
+    // The syntax that brought in its name, see `SYNTAX_VERSION`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Favorite
+            | Self::FavoriteAlbum
+            | Self::FavoriteWork
+            | Self::Tagged(
+                Flag::Movement | Flag::Arrangement | Flag::Live | Flag::Partial | Flag::Lossless,
+            )
+            | Self::Missing => 1,
+        }
+    }
+
     pub(crate) fn description(self) -> String {
         match self {
             Self::Favorite => i18n("Tracks marked with the heart"),
@@ -879,9 +945,7 @@ impl Per {
             Some((name, count)) => (name, count.parse().ok()?),
             None => (text, 1),
         };
-        let key = PerKey::ALL
-            .into_iter()
-            .find(|key| key.name().eq_ignore_ascii_case(name))?;
+        let key = PerKey::from_name(name)?;
         (1..=MAX_PER)
             .contains(&count)
             .then_some(Self { key, count })
@@ -923,6 +987,19 @@ impl PerKey {
             Self::Composer => "composer",
             Self::Album => "album",
             Self::Work => "work",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|key| key.name().eq_ignore_ascii_case(name))
+    }
+
+    // The syntax that brought in its name, see `SYNTAX_VERSION`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Artist | Self::AlbumArtist | Self::Composer | Self::Album | Self::Work => 1,
         }
     }
 }
@@ -988,28 +1065,48 @@ impl SortBy {
         })
     }
 
-    fn from_name(name: &str) -> Option<Self> {
+    // A key by its name, with the syntax that brought in the name, which
+    // for a field is the field's, as it may go by an old name
+    fn from_name(name: &str) -> Option<(Self, u32)> {
         if let Some((field, span)) = name.split_once('@') {
             return field
                 .eq_ignore_ascii_case(Field::Plays.name())
                 .then(|| Span::of_plays(span).map(Self::PlaysSince))
-                .flatten();
+                .flatten()
+                .map(|by| (by, by.since()));
         }
         Self::NAMED
             .into_iter()
             .find(|by| by.name().eq_ignore_ascii_case(name))
+            .map(|by| (by, by.since()))
             // As `year:` goes on to the dates the Recorded sort goes by
             .or_else(|| {
-                name.eq_ignore_ascii_case("year")
-                    .then_some(Self::Date(DateKind::Recorded))
+                name.eq_ignore_ascii_case(Field::Year.name())
+                    .then_some((Self::Date(DateKind::Recorded), Field::Year.since()))
             })
             .or_else(|| {
-                Field::from_name(name)
-                    .filter(|field| {
+                Field::named(name)
+                    .filter(|(field, _)| {
                         matches!(field.kind(), Kind::Number | Kind::Duration | Kind::Date)
                     })
-                    .map(Self::Field)
+                    .map(|(field, since)| (Self::Field(field), since))
             })
+    }
+
+    // The syntax that brought in its name, see `SYNTAX_VERSION`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Album
+            | Self::Artist
+            | Self::Composer
+            | Self::Title
+            | Self::Date(DateKind::Recorded | DateKind::OriginalRelease | DateKind::Released)
+            | Self::FileName
+            | Self::Random
+            | Self::Shuffle => 1,
+            Self::Field(field) => field.since(),
+            Self::PlaysSince(_) => Field::Plays.since(),
+        }
     }
 
     // Whether it's an order with nothing left for a key after it to
@@ -1069,6 +1166,13 @@ impl Unit {
             .find(|unit| unit.name().eq_ignore_ascii_case(name))
     }
 
+    // The syntax that brought in its name, see `SYNTAX_VERSION`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Work | Self::Album | Self::Track | Self::WholeAlbum | Self::WholeWork => 1,
+        }
+    }
+
     // What it takes as one, for the help on the syntax
     pub(crate) fn description(self) -> String {
         match self {
@@ -1112,6 +1216,13 @@ impl Directive {
         Self::ALL
             .into_iter()
             .find(|directive| directive.name().eq_ignore_ascii_case(name))
+    }
+
+    // The syntax that brought in its name, see `SYNTAX_VERSION`
+    const fn since(self) -> u32 {
+        match self {
+            Self::Sort | Self::Pick | Self::Per | Self::Limit | Self::By => 1,
+        }
     }
 }
 

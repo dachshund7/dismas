@@ -145,10 +145,12 @@ impl Parser {
         self.problems.push(Problem { span, kind });
     }
 
-    // Takes note of a field's name as the text spells it, whether in a
-    // term, `has:` or a key of `sort:` or `pick:`, for the syntax it needs
-    fn spelled(&mut self, field_name: &str) {
-        self.syntax = self.syntax.max(Field::syntax_of_name(field_name));
+    // Takes note of the syntax that a name the text spells needs: a
+    // field's, in a term, `has:` or a key of `sort:` or `pick:`, as the
+    // name it goes by gives it (`Field::named()`), or a flag's, a
+    // directive's or one of a directive's keys'
+    fn spelled(&mut self, since: u32) {
+        self.syntax = self.syntax.max(since);
     }
 
     // A problem only rules have
@@ -344,7 +346,7 @@ impl Parser {
             }
             return match known {
                 Name::Field(field) => {
-                    self.spelled(name);
+                    self.spelled(Field::named(name).map_or(1, |(_, since)| since));
                     let period = match at.map(|at| (field, Span::of_plays(at))) {
                         None => None,
                         Some((Field::Plays, Some(back))) => Some(Period::new(back)),
@@ -530,6 +532,7 @@ impl Parser {
         let name = value.text();
         if is {
             if let Some(flag) = IsFlag::from_name(&name) {
+                self.spelled(flag.since());
                 if flag == IsFlag::Missing && self.mode == Mode::Rule {
                     self.problem(span, ProblemKind::MissingInRule);
                     return Node::All;
@@ -540,8 +543,8 @@ impl Parser {
                 Node::All
             }
         } else {
-            if let Some(field) = Field::from_name(&name) {
-                self.spelled(&name);
+            if let Some((field, since)) = Field::named(&name) {
+                self.spelled(since);
                 Node::Has(field)
             } else {
                 self.problem(span, ProblemKind::UnknownField(name));
@@ -560,6 +563,7 @@ impl Parser {
             return;
         }
         self.directive_spans.push(span.clone());
+        self.spelled(directive.since());
         let text = value.text();
         let bad = || ProblemKind::BadDirective(directive.name());
         let ok = match directive {
@@ -570,12 +574,9 @@ impl Parser {
                     &mut self.directives.pick
                 };
                 match sort_keys(&text, list) {
-                    Some(keys) => {
+                    Some((keys, since)) => {
                         list.extend(keys);
-                        for key in text.split(',') {
-                            let key = key.trim_start_matches('-');
-                            self.spelled(key.split('@').next().unwrap_or_default());
-                        }
+                        self.spelled(since);
                         true
                     }
                     None => false,
@@ -583,6 +584,9 @@ impl Parser {
             }
             Directive::Per => {
                 let per = super::Per::from_text(&text);
+                if let Some(per) = per {
+                    self.spelled(per.key.since());
+                }
                 self.directives.per = per.or(self.directives.per);
                 per.is_some()
             }
@@ -599,6 +603,9 @@ impl Parser {
             }
             Directive::By => {
                 let unit = Unit::from_name(&text);
+                if let Some(unit) = unit {
+                    self.spelled(unit.since());
+                }
                 self.directives.by = unit.unwrap_or(self.directives.by);
                 unit.is_some()
             }
@@ -644,12 +651,14 @@ impl Parser {
 }
 
 // The keys of `sort:` or `pick:`, e.g. "-added,album", to go after the
-// `earlier` ones of the same directive; none if one isn't known, or if a
-// random order isn't the last, or has a "-", which would mean nothing
-fn sort_keys(text: &str, earlier: &[SortKey]) -> Option<Vec<SortKey>> {
+// `earlier` ones of the same directive, and the syntax their names need;
+// none if one isn't known, or if a random order isn't the last, or has a
+// "-", which would mean nothing
+fn sort_keys(text: &str, earlier: &[SortKey]) -> Option<(Vec<SortKey>, u32)> {
     if text.is_empty() {
         return None;
     }
+    let mut syntax = 1;
     let keys: Vec<SortKey> = text
         .split(',')
         .map(|key| {
@@ -657,7 +666,9 @@ fn sort_keys(text: &str, earlier: &[SortKey]) -> Option<Vec<SortKey>> {
                 Some(name) => (true, name),
                 None => (false, key),
             };
-            SortBy::from_name(name).map(|by| SortKey { by, descending })
+            let (by, since) = SortBy::from_name(name)?;
+            syntax = syntax.max(since);
+            Some(SortKey { by, descending })
         })
         .collect::<Option<_>>()?;
     let all: Vec<&SortKey> = earlier.iter().chain(&keys).collect();
@@ -665,7 +676,7 @@ fn sort_keys(text: &str, earlier: &[SortKey]) -> Option<Vec<SortKey>> {
         .iter()
         .enumerate()
         .any(|(i, key)| key.by.is_random() && (key.descending || i + 1 < all.len()));
-    (!misplaced).then_some(keys)
+    (!misplaced).then_some((keys, syntax))
 }
 
 // Whether a word starts with the name of a field, a flag or a directive and

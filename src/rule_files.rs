@@ -145,9 +145,9 @@ impl SmartRule {
     }
 
     // Whether the queue it plays in takes more of its tracks as it ends,
-    // which only a rule with a limit does, see `Window::top_up_queue()`. A
-    // rule without one put all its tracks in the queue, which Repeat All
-    // plays again
+    // which only a rule with `limit:` or `per:` does, see
+    // `Window::top_up_queue()`. A rule with neither put all its tracks in
+    // the queue, which Repeat All plays again
     pub(crate) fn is_endless(&self) -> bool {
         self.endless
             && self
