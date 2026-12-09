@@ -1336,7 +1336,7 @@ fn m3u_line(file: &gio::File) -> Option<String> {
         _ => String::from(file.uri()),
     };
     // A line break would split the entry in two, as in the URI of a
-    // file that GIO can't read, which it keeps as it was given
+    // file that GIO can't read, which its local VFS keeps as it was given
     if line.contains(['\n', '\r']) {
         warn!("Unable to save {line:?} in a playlist");
         return None;
@@ -1667,8 +1667,17 @@ mod tests {
 
     #[test]
     fn format_skips_line_breaks() {
-        let files = [gio::File::for_uri("x-unknown://a\nb")];
-        assert_eq!(format_m3u(&files), "#EXTM3U\n");
+        // GIO's local VFS keeps the URI of a scheme it doesn't know as it
+        // was given, line break and all, so the track is skipped; gvfs
+        // escapes it ("x-unknown://a%0Ab/"), which a line can hold
+        let file = gio::File::for_uri("x-unknown://a\nb");
+        let uri = file.uri();
+        let expected = if uri.contains('\n') {
+            String::from("#EXTM3U\n")
+        } else {
+            format!("#EXTM3U\n{uri}\n")
+        };
+        assert_eq!(format_m3u(&[file]), expected);
         let files = [gio::File::for_path("/music/a\nb.opus")];
         assert_eq!(
             exported(&files, &mut export_paths(Path::new("/music"))).0,
