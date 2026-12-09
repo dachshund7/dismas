@@ -573,7 +573,8 @@ impl Parser {
                     Some(keys) => {
                         list.extend(keys);
                         for key in text.split(',') {
-                            self.spelled(key.trim_start_matches('-'));
+                            let key = key.trim_start_matches('-');
+                            self.spelled(key.split('@').next().unwrap_or_default());
                         }
                         true
                     }
