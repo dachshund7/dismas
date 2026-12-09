@@ -401,6 +401,26 @@ fn read_tagged_file(
     probe: Probe<BufReader<File>>,
     read_options: ReadOptions,
 ) -> Result<(TaggedFile, LeftOut), FileParseError> {
+    let options = read_options.parse_options();
+    match probe.file_type().and_then(reader) {
+        Some(read) => read(probe, options, read_options.lyrics),
+        None => probe.options(options).read().map(|f| {
+            let left_out = LeftOut(ExtraComments::default(), Fills::default());
+            (f, left_out)
+        }),
+    }
+}
+
+// Reads a file of one type, from the probe, with its options and whether
+// to read the synchronized lyrics
+type Reader =
+    fn(Probe<BufReader<File>>, ParseOptions, bool) -> Result<(TaggedFile, LeftOut), FileParseError>;
+
+// How a type of file is read with what lofty leaves out of its tag. None
+// for a type lofty's own read takes, which loses the items in
+// `ExtraComments`, so every type lofty reads has one
+// (`every_file_type_lofty_reads_is_known`)
+fn reader(file_type: FileType) -> Option<Reader> {
     fn read<F: AudioFile + Into<TaggedFile>>(
         probe: Probe<BufReader<File>>,
         options: ParseOptions,
@@ -411,51 +431,82 @@ fn read_tagged_file(
         Ok((file.into(), left_out))
     }
 
-    let options = read_options.parse_options();
-    let lyrics = read_options.lyrics;
-    match probe.file_type() {
-        Some(FileType::Opus) => read(probe, options, |f: &OpusFile| {
-            LeftOut::vorbis(Some(f.vorbis_comments()))
-        }),
-        Some(FileType::Vorbis) => read(probe, options, |f: &VorbisFile| {
-            LeftOut::vorbis(Some(f.vorbis_comments()))
-        }),
-        Some(FileType::Speex) => read(probe, options, |f: &SpeexFile| {
-            LeftOut::vorbis(Some(f.vorbis_comments()))
-        }),
-        Some(FileType::Flac) => read(probe, options, |f: &FlacFile| {
-            LeftOut::vorbis(f.vorbis_comments())
-        }),
-        Some(FileType::Ape) => read(probe, options, |f: &ApeFile| LeftOut::ape(f.ape())),
-        Some(FileType::WavPack) => read(probe, options, |f: &WavPackFile| LeftOut::ape(f.ape())),
-        Some(FileType::Mpc) => read(probe, options, |f: &MpcFile| LeftOut::ape(f.ape())),
-        Some(FileType::Mpeg) => read(probe, options, |f: &MpegFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
-        Some(FileType::Aiff) => read(probe, options, |f: &AiffFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
-        Some(FileType::Wav) => read(probe, options, |f: &WavFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
-        Some(FileType::Aac) => read(probe, options, |f: &AacFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
+    let reader: Reader = match file_type {
+        FileType::Opus => |probe, options, _| {
+            read(probe, options, |f: &OpusFile| {
+                LeftOut::vorbis(Some(f.vorbis_comments()))
+            })
+        },
+        FileType::Vorbis => |probe, options, _| {
+            read(probe, options, |f: &VorbisFile| {
+                LeftOut::vorbis(Some(f.vorbis_comments()))
+            })
+        },
+        FileType::Speex => |probe, options, _| {
+            read(probe, options, |f: &SpeexFile| {
+                LeftOut::vorbis(Some(f.vorbis_comments()))
+            })
+        },
+        FileType::Flac => |probe, options, _| {
+            read(probe, options, |f: &FlacFile| {
+                LeftOut::vorbis(f.vorbis_comments())
+            })
+        },
+        FileType::Ape => {
+            |probe, options, _| read(probe, options, |f: &ApeFile| LeftOut::ape(f.ape()))
+        }
+        FileType::WavPack => {
+            |probe, options, _| read(probe, options, |f: &WavPackFile| LeftOut::ape(f.ape()))
+        }
+        FileType::Mpc => {
+            |probe, options, _| read(probe, options, |f: &MpcFile| LeftOut::ape(f.ape()))
+        }
+        FileType::Mpeg => |probe, options, lyrics| {
+            read(probe, options, |f: &MpegFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
+        FileType::Aiff => |probe, options, lyrics| {
+            read(probe, options, |f: &AiffFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
+        FileType::Wav => |probe, options, lyrics| {
+            read(probe, options, |f: &WavFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
+        FileType::Aac => |probe, options, lyrics| {
+            read(probe, options, |f: &AacFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
         // DSD audio, whose tags are ID3v2. A DSDIFF file's text chunks
         // only hold an artist, a title and comments, which `FileTags::new`
         // takes when it has no ID3v2 tag
-        Some(FileType::Dsf) => read(probe, options, |f: &DsfFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
-        Some(FileType::Dff) => read(probe, options, |f: &DffFile| {
-            LeftOut::id3v2(f.id3v2(), lyrics)
-        }),
-        Some(FileType::Mp4) => read(probe, options, |f: &Mp4File| LeftOut::mp4(f.ilst())),
-        _ => probe.options(options).read().map(|f| {
-            let left_out = LeftOut(ExtraComments::default(), Fills::default());
-            (f, left_out)
-        }),
-    }
+        FileType::Dsf => |probe, options, lyrics| {
+            read(probe, options, |f: &DsfFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
+        FileType::Dff => |probe, options, lyrics| {
+            read(probe, options, |f: &DffFile| {
+                LeftOut::id3v2(f.id3v2(), lyrics)
+            })
+        },
+        FileType::Mp4 => {
+            |probe, options, _| read(probe, options, |f: &Mp4File| LeftOut::mp4(f.ilst()))
+        }
+        _ => return None,
+    };
+    Some(reader)
+}
+
+// Whether `read_tagged_file` reads a type of file with what lofty leaves
+// out of its tag
+#[cfg(test)]
+pub(super) fn has_reader(file_type: FileType) -> bool {
+    reader(file_type).is_some()
 }
 
 // The artists of a track, if the tags name any

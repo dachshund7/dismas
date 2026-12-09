@@ -287,11 +287,21 @@ pub(crate) fn make_test_pipe(path: &std::path::Path) {
 // makes endless, fails the test rather than stopping the whole run
 #[cfg(test)]
 pub(crate) fn within_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    within(5, f)
+}
+
+// As `within_seconds`, with a limit of its own, for work that takes
+// seconds in a debug build on a slow machine, but minutes when it goes
+// wrong
+#[cfg(test)]
+pub(crate) fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(f()));
     receiver
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("it didn't return within 5 s, as when it waits on a named pipe")
+        .recv_timeout(std::time::Duration::from_secs(seconds))
+        .unwrap_or_else(|_| {
+            panic!("it didn't return within {seconds} s, as when it waits on a named pipe")
+        })
 }
 
 // A WAV file of silence, 8000 bytes a second

@@ -550,7 +550,10 @@ pub(crate) fn cache_dir() -> PathBuf {
 
 // The cover files are written one at a time, so that a write that removes
 // its album's previous files can't remove one written meanwhile for a
-// cover read since
+// cover read since. One lock for all the albums, not one each: only the
+// player writes them, one as each track starts, and all into the same
+// folder, so a write that a slow file system holds up would hold up the
+// next album's as much without the lock
 static WRITING: Mutex<()> = Mutex::new(());
 
 // Writes a cover to a file named after the album and a hash of the

@@ -221,14 +221,14 @@ mod tests {
     #[test]
     fn still_unread_file_types() {
         // `FileType` is `#[non_exhaustive]`, so a type that lofty learns
-        // would otherwise go to the `_` arm of `read_tagged_file` without
-        // a word, and lose the items in `ExtraComments`
+        // goes to the `_` arm of `tags::reader` without a word, and its
+        // files lose the items in `ExtraComments`
         for ext in UNREAD_EXTENSIONS {
             assert_eq!(
                 FileType::from_ext(ext),
                 None,
                 "lofty now knows .{ext}, whose files it reads rather than GStreamer: give its \
-                 FileType an arm in read_tagged_file and a name in format_name, and drop it \
+                 FileType an arm in tags::reader and a name in format_name, and drop it \
                  from UNREAD_EXTENSIONS"
             );
         }
@@ -236,22 +236,29 @@ mod tests {
             FileType::from_buffer(&ogg_flac_header()),
             None,
             "lofty now reads Ogg FLAC, rather than GStreamer: give its FileType an arm in \
-             read_tagged_file and a name in format_name"
+             tags::reader and a name in format_name"
         );
     }
 
     // `still_unread_file_types` only knows the formats it lists, and lofty
     // can learn one that isn't there, as DSF and DSDIFF came in 0.26. Every
     // type lofty has, as its hidden `FileType::VARIANTS` lists them, must
-    // have a name; if lofty drops that list, this stops compiling rather
-    // than passing without a word
+    // have a name, and a reader that keeps what lofty leaves out of its
+    // tag, or a work hierarchy and a recording date are lost without a
+    // word; if lofty drops that list, this stops compiling rather than
+    // passing without a word
     #[test]
     fn every_file_type_lofty_reads_is_known() {
         for &file_type in FileType::VARIANTS {
             assert!(
                 crate::audio::track::format_name(file_type).is_some(),
+                "lofty now reads {file_type:?} files, rather than GStreamer: give the type a \
+                 name in format_name"
+            );
+            assert!(
+                crate::audio::track::tags::has_reader(file_type),
                 "lofty now reads {file_type:?} files, rather than GStreamer: give the type an \
-                 arm in read_tagged_file and a name in format_name"
+                 arm in tags::reader"
             );
         }
     }
@@ -491,11 +498,22 @@ mod tests {
     // cut short. The fork (`[patch.crates-io]` in Cargo.toml) finds the
     // equal frame through an index instead; this test checks that it's
     // still in use, for one tag of many frames and for many tags of a frame
-    // each, as without it either read takes minutes in a debug build
+    // each, as without it either read takes minutes in a debug build, and
+    // a second with it
     #[test]
     fn many_distinct_id3v2_frames_read_in_linear_time() {
+        // Removes the folder of the test's files, megabytes of them, when
+        // the test ends, a failed one too
+        struct Folder(std::path::PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
         let dir = std::env::temp_dir().join(format!("dismas-many-frames-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _folder = Folder(dir.clone());
         let tag = |frames: &[u8]| {
             let mut tag = b"ID3\x04\0\0".to_vec();
             tag.extend(synchsafe(frames.len()));
@@ -524,11 +542,11 @@ mod tests {
             }
             std::fs::write(&path, bytes).unwrap();
 
-            let read =
-                crate::utils::within_seconds(move || read_file_tags(&path, ReadOptions::SCAN));
+            // Far more than the read takes, so that a slow machine doesn't
+            // fail it, and far less than it takes without the fork
+            let read = crate::utils::within(30, move || read_file_tags(&path, ReadOptions::SCAN));
             reads.push((tag_each, read));
         }
-        let _ = std::fs::remove_dir_all(&dir);
         for (tag_each, read) in reads {
             let read = read.unwrap();
             assert_eq!(read.format.as_deref(), Some("MP3"), "tag each: {tag_each}");
