@@ -7,6 +7,8 @@ calendar versioning); earlier entries are from upstream Amberol.
 
 ## [unreleased]
 
+## [2026.12.1] - 2026-12-08
+
 ### Added
 
 - File managers offer Dismas to open DSF and DSDIFF files, which play
@@ -42,8 +44,6 @@ calendar versioning); earlier entries are from upstream Amberol.
   controls could show no cover for its tracks until Dismas was restarted,
   when the file of the old cover was written last and removed the new
   one's. A cover's file is now left alone by the writes of older covers
-
-### Removed
 
 ## [2026.12] - 2026-12-08
 

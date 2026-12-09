@@ -98,6 +98,17 @@
   </kudos>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2026.12.1" date="2026-12-08">
+      <description>
+        <p>The tags of DSF and DSDIFF files, the catalog: field in American spelling, and fixes for crafted files and changed covers.</p>
+        <ul>
+          <li>Open DSF and DSDIFF files from the file manager, and see their works, recording dates and performers</li>
+          <li>Find works by their catalog number with catalog:, which still takes catalogue:</li>
+          <li>Read crafted AAC files and MP3 files of many tags at once, where the scan of the music folders could hang or take minutes</li>
+          <li>Show an album's new cover in the desktop's media controls after it changes</li>
+        </ul>
+      </description>
+    </release>
     <release version="2026.12" date="2026-12-08">
       <description>
         <p>Smart playlists of your own, files that keep their places and plays when renamed, works by key and by when they were composed, and colors taken anew from the cover.</p>
