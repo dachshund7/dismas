@@ -13,7 +13,8 @@ calendar versioning); earlier entries are from upstream Amberol.
 
 - DSF and DSDIFF files, of DSD audio, have all of their tags read, as MP3
   files do, so that their works, recording dates and performers show.
-  Before, these were left out, and their format was named `audio/x-dsd`
+  Before, these were left out, and their format was named `audio/x-dsd`.
+  The library is read again once
 - The field for the catalog numbers of works is `catalog:`, and the Works
   page's sort is Catalog, in American spelling like the rest of Dismas.
   `catalogue:` still works, in searches and in smart playlists, whose rules
