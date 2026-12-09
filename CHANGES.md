@@ -32,7 +32,8 @@ calendar versioning); earlier entries are from upstream Amberol.
   now names both
 - A crafted AAC file of a few bytes, in a music folder, was read without
   end at every start, keeping a processor core busy, and the scan of the
-  music folders never finished
+  music folders never finished. Such a file is now read at once, like any
+  other
 - A crafted file with ID3v2 tags, such as an MP3 file, in a music folder
   took minutes to read at every start when its tags held many frames, as
   each frame read was compared with all the ones before it. A tag of a few
