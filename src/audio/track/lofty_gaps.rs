@@ -483,6 +483,63 @@ mod tests {
         );
     }
 
+    // lofty 0.26 compares each ID3v2 frame it reads with every frame kept
+    // before it, to replace an equal one, and the frames of a second tag in
+    // the same file (MP3, AIFF, WAV, AAC, DSDIFF) with every frame of the
+    // first. A tag of 40,000 distinct frames, 750 kB, took 4 seconds to
+    // read, and one of a few megabytes minutes, which `utils::guarded` can't
+    // cut short. The fork (`[patch.crates-io]` in Cargo.toml) finds the
+    // equal frame through an index instead; this test checks that it's
+    // still in use, for one tag of many frames and for many tags of a frame
+    // each, as without it either read takes minutes in a debug build
+    #[test]
+    fn many_distinct_id3v2_frames_read_in_linear_time() {
+        let dir = std::env::temp_dir().join(format!("dismas-many-frames-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tag = |frames: &[u8]| {
+            let mut tag = b"ID3\x04\0\0".to_vec();
+            tag.extend(synchsafe(frames.len()));
+            tag.extend(frames);
+            tag
+        };
+        let mut reads = Vec::new();
+        for tag_each in [false, true] {
+            let path = dir.join(format!("Nimrod-{tag_each}.mp3"));
+            let mut frames = id3v2_frame(b"TIT2", b"\x03Nimrod");
+            let mut bytes = Vec::new();
+            // Each tag costs more to read than a frame does
+            let count = if tag_each { 40_000 } else { 100_000 };
+            for n in 0..count {
+                if tag_each {
+                    bytes.extend(tag(&frames));
+                    frames.clear();
+                }
+                // UTF-8, a description of its own, then the value
+                frames.extend(id3v2_frame(b"TXXX", format!("\x03{n}\0v").as_bytes()));
+            }
+            bytes.extend(tag(&frames));
+            for _ in 0..40 {
+                bytes.extend([0xFF, 0xFB, 0x90, 0x64]);
+                bytes.extend([0; 413]);
+            }
+            std::fs::write(&path, bytes).unwrap();
+
+            let read =
+                crate::utils::within_seconds(move || read_file_tags(&path, ReadOptions::SCAN));
+            reads.push((tag_each, read));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        for (tag_each, read) in reads {
+            let read = read.unwrap();
+            assert_eq!(read.format.as_deref(), Some("MP3"), "tag each: {tag_each}");
+            assert_eq!(
+                read.tag.title().as_deref(),
+                Some("Nimrod"),
+                "tag each: {tag_each}"
+            );
+        }
+    }
+
     #[test]
     fn still_no_composer_sort_in_vorbis_comments_or_ape_tags() {
         let mut comments = VorbisComments::default();

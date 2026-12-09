@@ -29,6 +29,10 @@ calendar versioning); earlier entries are from upstream Amberol.
 - A crafted AAC file of a few bytes, in a music folder, was read without
   end at every start, keeping a processor core busy, and the scan of the
   music folders never finished
+- A crafted file with ID3v2 tags, such as an MP3 file, in a music folder
+  took minutes to read at every start when its tags held many frames, as
+  each frame read was compared with all the ones before it. A tag of a few
+  megabytes is now read in well under a second
 - After an album's cover changed while Dismas ran, the desktop's media
   controls could show no cover for its tracks until Dismas was restarted,
   when the file of the old cover was written last and removed the new

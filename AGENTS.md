@@ -47,7 +47,7 @@ CI (`.github/workflows/`) builds and tests in `fedora:45`, as Ubuntu's GTK is to
 Files in the music folders can be crafted and are scanned at every start, so a read that crashes or hangs would do so at every start. Every read keeps to these rules:
 
 - Dismas never writes to music files; `clippy.toml` bans lofty's write API, and tests write tags with lofty only through `utils::write_test_id3v2`.
-- Tags are only read through `read_file_tags` (`audio/track/tags.rs`); `audio/track/lofty_gaps.rs` fills in what lofty misreads, each gap with a canary test. lofty is patched with one commit (`[patch.crates-io]` in `Cargo.toml`); RELEASING.md says how to upgrade it.
+- Tags are only read through `read_file_tags` (`audio/track/tags.rs`); `audio/track/lofty_gaps.rs` fills in what lofty misreads, each gap with a canary test. lofty is patched with two commits (`[patch.crates-io]` in `Cargo.toml`); RELEASING.md says how to upgrade it.
 - Files lofty can't read are read by GStreamer's Discoverer in a sandboxed child process (`audio/track/discovered.rs`, `sandbox.rs`). A call the sandbox doesn't allow fails with ENOSYS, a file it doesn't grant with EACCES: grant what GStreamer or glibc needs in `sandbox.rs`, after tracing `dismas --discover-file covers <file>`.
 - Each read of an untrusted file goes through `utils::guarded`, which catches a panic, and opens it with `utils::open_regular_file`, never `File::open`, as a named pipe would block.
 - Everything read from a file has a limit on its size, count or time (the `MAX_*` constants), and no work grows faster than what the file holds. A new reader needs one too.
