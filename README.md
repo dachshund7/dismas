@@ -11,9 +11,11 @@
   <a href="https://claude.com/claude-code"><img alt="Claude" src="https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff"></a>
 </p>
 
-A player for the music on your computer, with an album grid, a search of
-every tag, playlists, and the works, movements and performers that classical
-music needs. It's written in Rust with GTK4 and libadwaita.
+A player for the music on your computer, written in Rust with GTK4. Browse your
+library by album, composer, performer or work, search every tag, and keep
+playlists or write smart playlists from your files and play history. For
+classical music, Dismas keeps each work's movements together, shows the
+composers and performers, and lets you compare recordings.
 
 Dismas is a fork of [Amberol](https://gitlab.gnome.org/World/amberol) by
 Emmanuele Bassi. It holds to these rules:
